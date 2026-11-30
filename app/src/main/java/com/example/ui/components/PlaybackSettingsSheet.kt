@@ -1,0 +1,925 @@
+package com.example.ui.components
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.core.content.ContextCompat
+import com.example.data.player.AtmosphereEngineSnapshot
+import com.example.data.player.UsbDacSignalSnapshot
+import com.example.model.AtmosphereType
+import com.example.model.DjMode
+import com.example.model.PlaybackSettings
+import com.example.ui.theme.DefaultZuneOrange
+import com.example.ui.theme.DefaultZunePink
+import com.example.ui.theme.PlexGold
+import com.example.ui.theme.ZuneAmber
+import com.example.ui.theme.ZuneCyan
+import com.example.ui.theme.ZuneDarkBackground
+import com.example.ui.theme.ZuneGreen
+import com.example.ui.theme.ZunePink
+import com.example.ui.theme.ZuneSurface
+import com.example.ui.theme.ZuneSurfaceHighlight
+import com.example.ui.theme.ZuneSurfaceVariant
+import com.example.ui.theme.ZuneTextPrimary
+import com.example.ui.theme.ZuneTextSecondary
+import com.example.ui.theme.ZuneTextTertiary
+import com.example.ui.theme.ZuneThemeColorController
+import com.example.ui.theme.ZuneWhite
+import com.example.ui.screens.ZuneAccentChoice
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun PlaybackSettingsSheet(
+    settings: PlaybackSettings,
+    onUpdateSettings: (PlaybackSettings) -> Unit,
+    onTestTransition: () -> Unit,
+    onDismiss: () -> Unit,
+    usbDacSnapshot: UsbDacSignalSnapshot = UsbDacSignalSnapshot(),
+    onRescanUsbDac: () -> Unit = {},
+    atmosphereSnapshot: AtmosphereEngineSnapshot = AtmosphereEngineSnapshot(),
+    onCollectAtmospherePacks: () -> Unit = {},
+    onPreviewSecondaryEffect: () -> Unit = {}
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ZuneDarkBackground,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(ZuneSurfaceVariant)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            // --- HEADER ---
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Sound & Atmosphere",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = ZuneWhite,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.5).sp
+                    )
+                    Text(
+                        text = "Ambient background, transitions & audio quality",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneTextSecondary
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_playback_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = ZuneTextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // =========================================================================
+            // 0. ACCENT COLOR (Interactive Rainbow Bar)
+            // =========================================================================
+            SheetSectionHeader(title = "Appearance & Accent Color")
+            ZuneRainbowColorBar(modifier = Modifier.fillMaxWidth())
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // =========================================================================
+            // 0B. PROGRESS BAR DESIGN (Simple, Pixel Wavy, Plexamp Pitch Diagram)
+            // =========================================================================
+            SheetSectionHeader(title = "Progress Bar Design")
+            ProgressBarStyleSelectorCard(
+                selectedStyle = settings.progressBarStyle,
+                onSelectStyle = { style ->
+                    onUpdateSettings(settings.copy(progressBarStyle = style))
+                }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // =========================================================================
+            // 1. AMBIENT SOUNDSCAPE
+            // =========================================================================
+            SheetSectionHeader(title = "Ambient Soundscape")
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ZuneSurface),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AtmosphereType.entries.forEach { atm ->
+                            val isSelected = settings.selectedAtmosphere == atm
+                            val iconEmoji = when (atm) {
+                                AtmosphereType.NONE -> "🎵"
+                                AtmosphereType.RAINING -> "🌧️"
+                                AtmosphereType.BEACH_SIDE -> "🌊"
+                                AtmosphereType.FIREPLACE -> "🔥"
+                                AtmosphereType.NIGHT_FOREST -> "🌲"
+                            }
+                            val label = when (atm) {
+                                AtmosphereType.NONE -> "Off"
+                                AtmosphereType.RAINING -> "Rain"
+                                AtmosphereType.BEACH_SIDE -> "Beach"
+                                AtmosphereType.FIREPLACE -> "Fireplace"
+                                AtmosphereType.NIGHT_FOREST -> "Forest"
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        onUpdateSettings(settings.copy(selectedAtmosphere = atm))
+                                    },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) ZunePink else ZuneSurfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(text = iconEmoji, fontSize = 16.sp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) ZuneWhite else ZuneTextPrimary,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = settings.selectedAtmosphere != AtmosphereType.NONE) {
+                        Column(modifier = Modifier.padding(top = 16.dp)) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = ZuneSurfaceHighlight.copy(alpha = 0.55f)
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = null,
+                                        tint = ZuneTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Atmosphere Volume",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = ZuneTextPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "${(settings.atmosphereVolume * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PlexGold,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Slider(
+                                value = settings.atmosphereVolume,
+                                onValueChange = { vol ->
+                                    onUpdateSettings(settings.copy(atmosphereVolume = vol))
+                                },
+                                valueRange = 0.05f..1.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = PlexGold,
+                                    activeTrackColor = PlexGold,
+                                    inactiveTrackColor = ZuneSurfaceHighlight
+                                ),
+                                modifier = Modifier.testTag("atmosphere_volume_slider")
+                            )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Visual Effects",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = ZuneWhite,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Subtle weather animations and soft artwork glow",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ZuneTextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.dynamicEffectsEnabled,
+                                    onCheckedChange = { dyn ->
+                                        onUpdateSettings(
+                                            settings.copy(
+                                                dynamicEffectsEnabled = dyn,
+                                                dynamicBackdropBlurEnabled = dyn
+                                            )
+                                        )
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = ZuneWhite,
+                                        checkedTrackColor = ZunePink,
+                                        uncheckedThumbColor = ZuneTextTertiary,
+                                        uncheckedTrackColor = ZuneSurfaceHighlight
+                                    ),
+                                    modifier = Modifier.testTag("dynamic_effects_switch")
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            val crossfadeMixText = if (settings.crossfadeEnabled) {
+                                "Crossfade Mix: ${settings.crossfadeDurationSeconds}s Bridge Swell • ${atmosphereSnapshot.activePatternLabel}"
+                            } else {
+                                "Track Boundary Mix • ${atmosphereSnapshot.activePatternLabel}"
+                            }
+                            Text(
+                                text = crossfadeMixText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZuneCyan,
+                                modifier = Modifier
+                                    .padding(bottom = 4.dp)
+                                    .testTag("atmosphere_crossfade_mix_status")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = onTestTransition,
+                                    modifier = Modifier.testTag("test_transition_effect_button")
+                                ) {
+                                    Text(
+                                        text = "Preview Variation",
+                                        color = ZunePink,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onCollectAtmospherePacks,
+                                    modifier = Modifier.testTag("collect_atmosphere_packs_button")
+                                ) {
+                                    Text(
+                                        text = if (atmosphereSnapshot.isCollectingPacks) "Updating Audio…" else "Refresh Audio",
+                                        color = ZuneTextSecondary,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // =========================================================================
+            // 2. SOUND & PLAYBACK
+            // =========================================================================
+            SheetSectionHeader(title = "Sound & Playback")
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ZuneSurface),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("playback_sheet_bit_perfect_dac_card")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Row 1: Smooth Crossfade
+                    SheetToggleRow(
+                        icon = Icons.Default.GraphicEq,
+                        iconColor = ZunePink,
+                        title = "Smooth Crossfade",
+                        subtitle = "Blend songs together seamlessly",
+                        checked = settings.crossfadeEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(crossfadeEnabled = enabled))
+                        },
+                        switchTestTag = "crossfade_toggle_switch"
+                    )
+
+                    AnimatedVisibility(visible = settings.crossfadeEnabled) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 64.dp, end = 16.dp, bottom = 14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(2, 4, 6, 8, 12).forEach { seconds ->
+                                    val isSelected = settings.crossfadeDurationSeconds == seconds
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSelected) ZunePink else ZuneSurfaceVariant)
+                                            .clickable {
+                                                onUpdateSettings(settings.copy(crossfadeDurationSeconds = seconds))
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${seconds}s",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isSelected) ZuneWhite else ZuneTextSecondary,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+
+                            Slider(
+                                value = settings.crossfadeDurationSeconds.toFloat(),
+                                onValueChange = { dur ->
+                                    onUpdateSettings(settings.copy(crossfadeDurationSeconds = dur.roundToInt()))
+                                },
+                                valueRange = 2f..12f,
+                                steps = 9,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = ZunePink,
+                                    activeTrackColor = ZunePink,
+                                    inactiveTrackColor = ZuneSurfaceHighlight
+                                ),
+                                modifier = Modifier.testTag("crossfade_duration_slider")
+                            )
+                        }
+                    }
+
+                    SheetDivider()
+
+                    // Row 2: Smart Shuffle
+                    SheetToggleRow(
+                        icon = Icons.Default.Shuffle,
+                        iconColor = ZuneGreen,
+                        title = "Smart Shuffle",
+                        subtitle = "Prioritize songs you love when shuffling",
+                        checked = settings.smartShuffleEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(smartShuffleEnabled = enabled))
+                        },
+                        switchTestTag = "smart_shuffle_toggle_switch"
+                    )
+
+                    SheetDivider()
+
+                    // Row 2b: Guest DJ Modes (Plexamp-inspired queue sequencing)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("guest_dj_modes_section")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ZuneCyan.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "Guest DJ Modes",
+                                    tint = ZuneCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Guest DJ Mode",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = settings.djMode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ZuneTextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (settings.djMode != DjMode.OFF) ZuneCyan.copy(alpha = 0.20f) else ZuneSurfaceVariant
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = settings.djMode.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (settings.djMode != DjMode.OFF) ZuneCyan else ZuneTextSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(DjMode.entries) { mode ->
+                                val isSelected = settings.djMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isSelected) ZuneCyan.copy(alpha = 0.22f) else ZuneSurfaceVariant
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSelected) ZuneCyan else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            onUpdateSettings(settings.copy(djMode = mode))
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("dj_mode_option_${mode.id}")
+                                ) {
+                                    Text(
+                                        text = mode.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) ZuneCyan else ZuneTextSecondary,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SheetDivider()
+
+                    // Row 3: Lossless Audio
+                    SheetToggleRow(
+                        icon = Icons.Default.HighQuality,
+                        iconColor = PlexGold,
+                        title = "Lossless Audio",
+                        subtitle = "Original studio quality without compression",
+                        checked = settings.bitPerfectStreamingEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(bitPerfectStreamingEnabled = enabled))
+                        },
+                        switchTestTag = "bit_perfect_streaming_toggle_switch"
+                    )
+
+                    SheetDivider()
+
+                    // Row 3b: Adaptive Network Audio Quality (when Lossless is not forced)
+                    AnimatedVisibility(visible = !settings.bitPerfectStreamingEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SheetToggleRow(
+                                icon = Icons.Default.CloudSync,
+                                iconColor = ZuneCyan,
+                                title = "Adaptive Network Quality",
+                                subtitle = "Understand network speed and use Plex Ogg (Opus/Vorbis) transcoding when Lossless Bit-Perfect is off",
+                                checked = settings.adaptiveAudioStreamingEnabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(adaptiveAudioStreamingEnabled = enabled))
+                                },
+                                switchTestTag = "adaptive_network_quality_switch"
+                            )
+                            SheetDivider()
+                        }
+                    }
+
+                    // Row 3c: Automatic Server-Side Transcoding on Mobile Data (saves data unless track is available offline)
+                    SheetToggleRow(
+                        icon = Icons.Default.CloudSync,
+                        iconColor = ZuneGreen,
+                        title = "Automatic Server-Side Transcoding on Mobile Data",
+                        subtitle = "Automatically transcode non-offline tracks server-side (${settings.mobileDataMaxBitrateKbps} kbps Ogg) on mobile data for consistent playback without excessive data usage",
+                        checked = settings.alwaysTranscodeOnMobileData,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(alwaysTranscodeOnMobileData = enabled))
+                        },
+                        switchTestTag = "mobile_data_always_transcode_switch"
+                    )
+
+                    AnimatedVisibility(visible = settings.alwaysTranscodeOnMobileData) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Mobile Data Bitrate Cap",
+                                    color = ZuneTextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "${settings.mobileDataMaxBitrateKbps} kbps Ogg",
+                                    color = ZuneGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val bitrateOptions = listOf(64, 96, 128, 192, 256)
+                                bitrateOptions.forEach { kbps ->
+                                    val isSelected = settings.mobileDataMaxBitrateKbps == kbps
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (isSelected) ZuneGreen.copy(alpha = 0.22f)
+                                                else Color.White.copy(alpha = 0.05f)
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (isSelected) ZuneGreen else Color.White.copy(alpha = 0.1f),
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable {
+                                                onUpdateSettings(settings.copy(mobileDataMaxBitrateKbps = kbps))
+                                            }
+                                            .padding(vertical = 8.dp)
+                                            .testTag("mobile_data_bitrate_${kbps}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${kbps}k",
+                                            color = if (isSelected) ZuneGreen else ZuneWhite.copy(alpha = 0.75f),
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SheetDivider()
+
+                    // Row 4: USB Audio Accessory
+                    val usbSubtitle = if (usbDacSnapshot.isUsbDacConnected) {
+                        "Connected: ${usbDacSnapshot.activeDeviceName}"
+                    } else {
+                        "Automatically switch to USB-C headphones or external DACs"
+                    }
+                    SheetToggleRow(
+                        icon = Icons.Default.Headphones,
+                        iconColor = ZuneCyan,
+                        title = "USB Audio Accessory",
+                        subtitle = usbSubtitle,
+                        checked = settings.usbDacSupportEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(usbDacSupportEnabled = enabled))
+                        },
+                        switchTestTag = "usb_dac_support_toggle_switch"
+                    )
+
+                    AnimatedVisibility(visible = settings.usbDacSupportEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SheetDivider()
+                            SheetToggleRow(
+                                icon = Icons.Default.AutoAwesome,
+                                iconColor = ZuneGreen,
+                                title = "Automatic Lossless on USB",
+                                subtitle = "Use original quality automatically when USB audio is connected",
+                                checked = settings.usbDacAutoBitPerfect,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(usbDacAutoBitPerfect = enabled))
+                                },
+                                switchTestTag = "usb_dac_auto_bit_perfect_switch"
+                            )
+                            SheetDivider()
+                            SheetToggleRow(
+                                icon = Icons.Default.Headphones,
+                                iconColor = ZunePink,
+                                title = "Pause When Unplugged",
+                                subtitle = "Pause music immediately if headphones are disconnected",
+                                checked = settings.usbDacUnplugAutoPause,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(usbDacUnplugAutoPause = enabled))
+                                },
+                                switchTestTag = "usb_dac_unplug_pause_switch"
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // =========================================================================
+            // 3. LOCK SCREEN & CONTROLS
+            // =========================================================================
+            SheetSectionHeader(title = "Lock Screen & Controls")
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ZuneSurface),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("playback_sheet_system_media_card")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SheetToggleRow(
+                        icon = Icons.Default.Notifications,
+                        iconColor = ZunePink,
+                        title = "Playback Notification",
+                        subtitle = "Control music from your phone's notification shade",
+                        checked = settings.notificationPlayerEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(notificationPlayerEnabled = enabled))
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (!granted) {
+                                    try {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        },
+                        switchTestTag = "notification_player_toggle_switch"
+                    )
+
+                    SheetDivider()
+
+                    SheetToggleRow(
+                        icon = Icons.Default.Lock,
+                        iconColor = ZuneCyan,
+                        title = "Show on Lock Screen",
+                        subtitle = "Display album artwork and current song on your lock screen",
+                        checked = settings.lockScreenInfoEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(lockScreenInfoEnabled = enabled))
+                        },
+                        switchTestTag = "lock_screen_info_toggle_switch"
+                    )
+
+                    SheetDivider()
+
+                    SheetToggleRow(
+                        icon = Icons.Default.Visibility,
+                        iconColor = PlexGold,
+                        title = "Keep Screen On (Now Playing)",
+                        subtitle = "Prevent the display from sleeping while on the Now Playing screen",
+                        checked = settings.keepScreenOnNowPlaying,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(keepScreenOnNowPlaying = enabled))
+                        },
+                        switchTestTag = "keep_screen_on_now_playing_switch"
+                    )
+
+                    SheetDivider()
+
+                    SheetToggleRow(
+                        icon = Icons.Default.Watch,
+                        iconColor = ZuneGreen,
+                        title = "Watch & Headphone Controls",
+                        subtitle = "Play, pause, and skip songs from your watch or headphones",
+                        checked = settings.watchControlEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(watchControlEnabled = enabled))
+                        },
+                        switchTestTag = "watch_control_toggle_switch"
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SheetSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        color = ZuneTextSecondary,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
+    )
+}
+
+@Composable
+private fun SheetDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+        thickness = 0.5.dp,
+        color = ZuneSurfaceHighlight.copy(alpha = 0.55f)
+    )
+}
+
+@Composable
+private fun SheetSettingIcon(
+    icon: ImageVector,
+    backgroundColor: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(backgroundColor.copy(alpha = 0.20f))
+            .border(
+                width = 1.dp,
+                color = backgroundColor.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(9.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = backgroundColor,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SheetToggleRow(
+    icon: ImageVector,
+    iconColor: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SheetSettingIcon(icon = icon, backgroundColor = iconColor)
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = ZuneWhite,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = ZuneTextSecondary
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ZuneWhite,
+                checkedTrackColor = iconColor,
+                uncheckedThumbColor = ZuneTextTertiary,
+                uncheckedTrackColor = ZuneSurfaceHighlight
+            ),
+            modifier = Modifier.testTag(switchTestTag)
+        )
+    }
+}

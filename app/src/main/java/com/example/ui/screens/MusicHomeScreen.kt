@@ -1,0 +1,1674 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.data.local.FavoriteTrackEntity
+import com.example.data.local.PinnedItemEntity
+import com.example.data.local.PlayHistoryEntity
+import com.example.model.Album
+import com.example.model.Artist
+import com.example.model.PivotSection
+import com.example.model.Playlist
+import com.example.model.PlexServerConfig
+import com.example.model.QuickMix
+import com.example.model.Track
+import com.example.ui.animation.rememberZuneKineticFlingBehavior
+import com.example.ui.animation.rememberZuneKineticScrollState
+import com.example.ui.animation.zuneHorizontalCarousel
+import com.example.ui.animation.zuneKineticScrollContainer
+import com.example.ui.animation.zuneParallaxLayer
+import com.example.ui.animation.zuneTilt
+import com.example.ui.components.ZuneCollectionPivot
+import com.example.ui.components.ZunePullToRefreshBox
+import com.example.ui.components.ZuneSearchBar
+import com.example.ui.components.formatTime
+import com.example.ui.theme.PlexGold
+import com.example.ui.theme.ZuneAmber
+import com.example.ui.theme.ZuneDarkBackground
+import com.example.ui.theme.ZuneGreen
+import com.example.ui.theme.ZuneOrange
+import com.example.ui.theme.ZunePink
+import com.example.ui.theme.ZuneSurface
+import com.example.ui.theme.ZuneSurfaceHighlight
+import com.example.ui.theme.ZuneSurfaceVariant
+import com.example.ui.theme.ZuneTextPrimary
+import com.example.ui.theme.ZuneTextSecondary
+import com.example.ui.theme.ZuneTextTertiary
+import com.example.ui.theme.ZuneWhite
+
+@Composable
+fun MusicHomeScreen(
+    serverConfig: PlexServerConfig,
+    pinnedItems: List<PinnedItemEntity>,
+    quickMixes: List<QuickMix>,
+    allTracks: List<Track>,
+    allAlbums: List<Album>,
+    allArtists: List<Artist>,
+    playlists: List<Playlist> = emptyList(),
+    favoriteTracks: List<FavoriteTrackEntity> = emptyList(),
+    recentlyAddedAlbums: List<Album> = emptyList(),
+    recentlyAddedTracks: List<Track> = emptyList(),
+    recentlyPlayedTracks: List<Track> = emptyList(),
+    history: List<PlayHistoryEntity>,
+    cachedMetadataCount: Int = 0,
+    isOfflineBrowseMode: Boolean = false,
+    cachedRecentlyPlayedAlbums: List<Album> = emptyList(),
+    cachedRecentlyPlayedArtists: List<Artist> = emptyList(),
+    onToggleOfflineBrowse: () -> Unit = {},
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onNavigateSection: (PivotSection) -> Unit,
+    onSelectAlbum: (Album) -> Unit,
+    onSelectArtist: (Artist) -> Unit,
+    onUnpin: (String) -> Unit,
+    activeDjMode: com.example.model.DjMode = com.example.model.DjMode.OFF,
+    onSelectDjMode: ((com.example.model.DjMode) -> Unit)? = null,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    var universalQuery by rememberSaveable { mutableStateOf("") }
+    val kineticState = rememberZuneKineticScrollState()
+    val kineticFling = rememberZuneKineticFlingBehavior(kineticState)
+
+    // Merge local play history with Room-cached and Plex server recently played tracks so both local and remote plays appear offline
+    val combinedRecentlyPlayed = remember(history, recentlyPlayedTracks) {
+        val localTracks = history.take(40).map { entry -> entry.toModel() }
+        (recentlyPlayedTracks + localTracks).distinctBy { it.ratingKey.ifBlank { it.id } }.take(40)
+    }
+
+    val effectiveRecentPlayedAlbums = remember(cachedRecentlyPlayedAlbums, combinedRecentlyPlayed, allAlbums) {
+        if (cachedRecentlyPlayedAlbums.isNotEmpty()) {
+            cachedRecentlyPlayedAlbums.distinctBy { it.id.ifBlank { it.ratingKey } }
+        } else {
+            val albumNames = combinedRecentlyPlayed.map { it.album.trim().lowercase() }.toSet()
+            allAlbums.asSequence()
+                .filter { it.title.trim().lowercase() in albumNames }
+                .distinctBy { it.id.ifBlank { it.ratingKey } }
+                .take(15)
+                .toList()
+        }
+    }
+
+    val effectiveRecentPlayedArtists = remember(cachedRecentlyPlayedArtists, combinedRecentlyPlayed, allArtists) {
+        if (cachedRecentlyPlayedArtists.isNotEmpty()) {
+            cachedRecentlyPlayedArtists.distinctBy { it.id.ifBlank { it.ratingKey } }
+        } else {
+            val artistNames = combinedRecentlyPlayed.map { it.artist.trim().lowercase() }.toSet()
+            allArtists.asSequence()
+                .filter { it.name.trim().lowercase() in artistNames }
+                .distinctBy { it.id.ifBlank { it.ratingKey } }
+                .take(15)
+                .toList()
+        }
+    }
+
+    val effectiveNewAlbums = remember(recentlyAddedAlbums, allAlbums) {
+        recentlyAddedAlbums.ifEmpty { allAlbums.take(15) }.distinctBy { it.id.ifBlank { it.ratingKey } }
+    }
+
+    val effectiveNewTracks = remember(recentlyAddedTracks, allTracks) {
+        recentlyAddedTracks.ifEmpty { allTracks.take(15) }.distinctBy { it.ratingKey.ifBlank { it.id } }
+    }
+
+    val effectiveQuickMixes = remember(
+        quickMixes,
+        allTracks,
+        recentlyAddedTracks,
+        combinedRecentlyPlayed,
+        favoriteTracks,
+        effectiveNewAlbums
+    ) {
+        if (quickMixes.isNotEmpty()) {
+            quickMixes
+        } else {
+            val favModels = favoriteTracks.map { fav ->
+                Track(
+                    id = fav.ratingKey,
+                    ratingKey = fav.ratingKey,
+                    title = fav.title,
+                    artist = fav.artist,
+                    album = fav.album,
+                    durationMs = fav.durationMs,
+                    streamUrl = fav.streamUrl,
+                    thumbUrl = fav.thumbUrl,
+                    artistThumbUrl = fav.artistThumbUrl,
+                    isFavorite = true
+                )
+            }
+            com.example.viewmodel.ZuneViewModel.buildSonicMixes(
+                allTracks = allTracks,
+                recentAdded = recentlyAddedTracks,
+                recentPlayed = combinedRecentlyPlayed,
+                favoriteTracks = favModels,
+                fallbackAlbums = effectiveNewAlbums
+            )
+        }
+    }
+
+    // Universal search matches across Artists, Albums, and Tracks — evaluated lazily ONLY when universalQuery is non-blank
+    val matchedArtists = remember(universalQuery, allArtists, effectiveRecentPlayedArtists) {
+        if (universalQuery.isBlank()) {
+            emptyList()
+        } else {
+            (allArtists.asSequence() + effectiveRecentPlayedArtists.asSequence())
+                .filter { it.name.contains(universalQuery, ignoreCase = true) }
+                .distinctBy { it.name.lowercase() }
+                .take(8)
+                .toList()
+        }
+    }
+    val matchedAlbums = remember(universalQuery, allAlbums, effectiveRecentPlayedAlbums) {
+        if (universalQuery.isBlank()) {
+            emptyList()
+        } else {
+            (allAlbums.asSequence() + effectiveRecentPlayedAlbums.asSequence())
+                .filter {
+                    it.title.contains(universalQuery, ignoreCase = true) ||
+                        it.artist.contains(universalQuery, ignoreCase = true)
+                }
+                .distinctBy { "${it.title.lowercase()}_${it.artist.lowercase()}" }
+                .take(10)
+                .toList()
+        }
+    }
+    val matchedTracks = remember(universalQuery, allTracks, combinedRecentlyPlayed) {
+        if (universalQuery.isBlank()) {
+            emptyList()
+        } else {
+            (allTracks.asSequence() + combinedRecentlyPlayed.asSequence())
+                .filter {
+                    it.title.contains(universalQuery, ignoreCase = true) ||
+                        it.artist.contains(universalQuery, ignoreCase = true) ||
+                        it.album.contains(universalQuery, ignoreCase = true)
+                }
+                .distinctBy { it.ratingKey.ifBlank { it.id } }
+                .take(20)
+                .toList()
+        }
+    }
+
+    ZunePullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        testTag = "music_home_pull_to_refresh",
+        modifier = modifier
+            .fillMaxSize()
+            .background(ZuneDarkBackground)
+    ) {
+        LazyColumn(
+            flingBehavior = kineticFling,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ZuneDarkBackground)
+                .zuneKineticScrollContainer(kineticState)
+                .testTag("music_home_kinetic_list"),
+            contentPadding = PaddingValues(bottom = 96.dp)
+        ) {
+        // Subtle Server Connection Indicator (no 'connect to plex' banner on Music tab)
+        item(key = "home_subtle_server_indicator") {
+            SubtleServerConnectionIndicator(
+                config = serverConfig,
+                cachedMetadataCount = cachedMetadataCount.coerceAtLeast(combinedRecentlyPlayed.size),
+                isOfflineBrowseMode = isOfflineBrowseMode,
+                onToggleOfflineBrowse = onToggleOfflineBrowse
+            )
+        }
+
+        // Universal Zune Quickplay Search Bar
+        item(key = "home_universal_search") {
+            ZuneSearchBar(
+                query = universalQuery,
+                onQueryChange = { universalQuery = it },
+                placeholder = "Universal search: artists, albums, songs...",
+                testTag = "universal_search_field"
+            )
+        }
+
+        if (universalQuery.isNotBlank()) {
+            // Instant Universal Search Results (Zune Metro Grouped View)
+            item(key = "universal_search_results") {
+                UniversalSearchResultsSection(
+                    query = universalQuery,
+                    artists = matchedArtists,
+                    albums = matchedAlbums,
+                    tracks = matchedTracks,
+                    onSelectArtist = onSelectArtist,
+                    onSelectAlbum = onSelectAlbum,
+                    onPlayTrack = onPlayTrack
+                )
+            }
+        } else {
+            // 1. Zune "RECENTLY PLAYED" Filmstrip (Plexamp + Local Spins)
+            item(key = "home_recently_played") {
+                val recentPlayedListState = rememberLazyListState()
+                val recentPlayedOfflineState = rememberLazyListState()
+                Column(modifier = Modifier.padding(top = 14.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zuneParallaxLayer(depthFactor = 0.55f)
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = PlexGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "recently played",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = (-0.5).sp
+                            )
+                        }
+
+                        if (combinedRecentlyPlayed.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .zuneTilt(
+                                        scaleDown = 0.93f,
+                                        onClick = {
+                                            onPlayTrack(combinedRecentlyPlayed.first(), combinedRecentlyPlayed)
+                                        }
+                                    )
+                                    .testTag("play_recently_played_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                color = ZuneSurfaceHighlight
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = PlexGold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "RESUME FLOW",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PlexGold,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (combinedRecentlyPlayed.isNotEmpty()) {
+                        Text(
+                            text = "ROOM OFFLINE METADATA CACHE • ${combinedRecentlyPlayed.size} SONGS • ${effectiveRecentPlayedAlbums.size} ALBUMS • ${effectiveRecentPlayedArtists.size} ARTISTS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isOfflineBrowseMode) ZuneAmber else ZuneTextTertiary,
+                            letterSpacing = 1.2.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .zuneParallaxLayer(depthFactor = 0.65f)
+                                .padding(horizontal = 20.dp, vertical = 2.dp)
+                        )
+                        LazyRow(
+                            state = recentPlayedListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .zuneHorizontalCarousel(
+                                    state = recentPlayedListState,
+                                    id = "home_recently_played_tracks"
+                                )
+                                .zuneParallaxLayer(depthFactor = 0.95f)
+                                .testTag("recently_played_tracks_row")
+                        ) {
+                            items(
+                                items = combinedRecentlyPlayed,
+                                key = { "recent_played_${it.ratingKey.ifBlank { it.id }}" }
+                            ) { trackMatch ->
+                                ZuneTrackTile(
+                                    track = trackMatch,
+                                    badgeText = if (trackMatch.viewCount > 0) "${trackMatch.viewCount}×" else "CACHED",
+                                    badgeColor = PlexGold,
+                                    onClick = { onPlayTrack(trackMatch, combinedRecentlyPlayed) }
+                                )
+                            }
+                        }
+
+                        // Offline-Browsable Recently Played Albums & Artists strip
+                        if (effectiveRecentPlayedAlbums.isNotEmpty() || effectiveRecentPlayedArtists.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "RECENTLY PLAYED ALBUMS & ARTISTS (OFFLINE BROWSABLE)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZuneTextTertiary,
+                                letterSpacing = 1.2.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .zuneParallaxLayer(depthFactor = 0.70f)
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                            )
+                            LazyRow(
+                                state = recentPlayedOfflineState,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .zuneHorizontalCarousel(
+                                        state = recentPlayedOfflineState,
+                                        id = "home_recently_played_offline"
+                                    )
+                                    .zuneParallaxLayer(depthFactor = 1.05f)
+                                    .testTag("recently_played_offline_row")
+                            ) {
+                                items(
+                                    items = effectiveRecentPlayedAlbums.take(10),
+                                    key = { "cached_recent_alb_${it.id}" }
+                                ) { alb ->
+                                    Surface(
+                                        modifier = Modifier
+                                            .width(168.dp)
+                                            .zuneTilt(scaleDown = 0.94f, onClick = { onSelectAlbum(alb) })
+                                            .testTag("cached_recent_album_${alb.id}"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = ZuneSurfaceVariant
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Brush.linearGradient(listOf(ZunePink, ZuneOrange))),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                com.example.ui.components.ZuneArtworkImage(
+                                                    primaryUrl = alb.thumbUrl,
+                                                    contentDescription = alb.title,
+                                                    modifier = Modifier.matchParentSize(),
+                                                    contentScale = ContentScale.Crop,
+                                                    artworkType = com.example.ui.components.ZuneArtworkType.ALBUM,
+                                                    ratingKey = alb.ratingKey.ifBlank { alb.id },
+                                                    title = alb.title,
+                                                    artistName = alb.artist,
+                                                    albumTitle = alb.title
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.matchParentSize(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Album,
+                                                            contentDescription = null,
+                                                            tint = ZuneWhite,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = alb.title,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = ZuneWhite,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${alb.artist} • ${alb.trackCount} trk",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = PlexGold,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                items(
+                                    items = effectiveRecentPlayedArtists.take(10),
+                                    key = { "cached_recent_art_${it.id}" }
+                                ) { art ->
+                                    Surface(
+                                        modifier = Modifier
+                                            .width(156.dp)
+                                            .zuneTilt(scaleDown = 0.94f, onClick = { onSelectArtist(art) })
+                                            .testTag("cached_recent_artist_${art.id}"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = ZuneSurfaceVariant
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Brush.linearGradient(listOf(PlexGold, ZunePink))),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                com.example.ui.components.ZuneArtworkImage(
+                                                    primaryUrl = art.thumbUrl,
+                                                    contentDescription = art.name,
+                                                    modifier = Modifier.matchParentSize(),
+                                                    contentScale = ContentScale.Crop,
+                                                    artworkType = com.example.ui.components.ZuneArtworkType.ARTIST,
+                                                    ratingKey = art.ratingKey.ifBlank { art.id },
+                                                    title = art.name,
+                                                    artistName = art.name
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.matchParentSize(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Person,
+                                                            contentDescription = null,
+                                                            tint = ZuneWhite,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = art.name,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = ZuneWhite,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${art.trackCount} cached songs",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ZunePink,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = ZuneSurfaceVariant
+                        ) {
+                            Text(
+                                text = "Tracks you play on Plexamp or Zune are automatically cached in Room SQLite so you can browse your recently played songs, albums, and artists offline.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Zune "RECENTLY ADDED" Hub (New Albums & Fresh Tracks)
+            item(key = "home_recently_added") {
+                val recentAddedAlbumsState = rememberLazyListState()
+                val freshTracksState = rememberLazyListState()
+                Column(modifier = Modifier.padding(top = 20.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zuneParallaxLayer(depthFactor = 0.60f)
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable { onNavigateSection(PivotSection.RECENTLY_ADDED) }
+                                .testTag("navigate_recently_added_section")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NewReleases,
+                                contentDescription = null,
+                                tint = ZunePink,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "recently added",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = (-0.5).sp
+                            )
+                        }
+
+                        if (effectiveNewTracks.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .zuneTilt(
+                                        scaleDown = 0.93f,
+                                        onClick = {
+                                            onPlayTrack(effectiveNewTracks.first(), effectiveNewTracks)
+                                        }
+                                    )
+                                    .testTag("play_recently_added_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                color = ZunePink.copy(alpha = 0.22f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = ZunePink,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "PLAY NEW",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZunePink,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Recently Added Albums Carousel
+                    if (effectiveNewAlbums.isNotEmpty()) {
+                        LazyRow(
+                            state = recentAddedAlbumsState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .zuneHorizontalCarousel(
+                                    state = recentAddedAlbumsState,
+                                    id = "home_recently_added_albums"
+                                )
+                                .zuneParallaxLayer(depthFactor = 1.0f)
+                                .testTag("recently_added_albums_row")
+                        ) {
+                            items(
+                                items = effectiveNewAlbums,
+                                key = { "recent_album_${it.id}" }
+                            ) { album ->
+                                ZuneRecentAlbumCard(
+                                    album = album,
+                                    onClick = { onSelectAlbum(album) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Freshly Added Tracks Quick Strip
+                    if (effectiveNewTracks.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "FRESH TRACK IMPORTS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            letterSpacing = 1.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .zuneParallaxLayer(depthFactor = 0.72f)
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
+                        LazyRow(
+                            state = freshTracksState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .zuneHorizontalCarousel(
+                                    state = freshTracksState,
+                                    id = "home_fresh_track_imports"
+                                )
+                                .zuneParallaxLayer(depthFactor = 1.12f)
+                                .testTag("fresh_track_imports_row")
+                        ) {
+                            items(
+                                items = effectiveNewTracks.take(15),
+                                key = { "recent_added_trk_${it.ratingKey.ifBlank { it.id }}" }
+                            ) { trk ->
+                                ZuneTrackTile(
+                                    track = trk,
+                                    badgeText = "NEW",
+                                    badgeColor = ZunePink,
+                                    onClick = { onPlayTrack(trk, effectiveNewTracks) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Quick Mixes (Plexamp Sonic Adventure & Smart Stations)
+            item(key = "home_sonic_mixes") {
+                val sonicMixesListState = rememberLazyListState()
+                Column(modifier = Modifier.padding(top = 20.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zuneParallaxLayer(depthFactor = 0.65f)
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "sonic mix",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = ZuneWhite,
+                            fontWeight = FontWeight.Light,
+                            letterSpacing = (-0.5).sp
+                        )
+                        Text(
+                            text = "PLEXAMP SMART STATIONS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZunePink,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+
+                    if (effectiveQuickMixes.isNotEmpty()) {
+                        LazyRow(
+                            state = sonicMixesListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .zuneHorizontalCarousel(
+                                    state = sonicMixesListState,
+                                    id = "home_sonic_mixes_row"
+                                )
+                                .zuneParallaxLayer(depthFactor = 1.08f)
+                                .testTag("sonic_mixes_row")
+                        ) {
+                            items(effectiveQuickMixes, key = { it.id }) { mix ->
+                                QuickMixCard(
+                                    mix = mix,
+                                    onPlay = {
+                                        if (mix.tracks.isNotEmpty()) {
+                                            onPlayTrack(mix.tracks.first(), mix.tracks)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = ZuneSurfaceVariant
+                        ) {
+                            Text(
+                                text = "Sonic Mix stations (Smart Shuffle, Library Radio, Fresh Crates, Heavy Rotation) automatically populate as soon as your Plex library or offline cache loads.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Zune "PINS" Hub Section
+            item(key = "home_pins") {
+                Column(modifier = Modifier.padding(top = 20.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = null,
+                                tint = ZunePink,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "pins",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = (-0.5).sp
+                            )
+                        }
+
+                        Text(
+                            text = "${pinnedItems.size} PINNED TILES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            letterSpacing = 1.sp
+                        )
+                    }
+
+                    if (pinnedItems.isNotEmpty()) {
+                        val chunked = pinnedItems.chunked(2)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            chunked.forEach { rowPins ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowPins.forEach { pin ->
+                                        ZunePinTile(
+                                            pin = pin,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                when (pin.itemType) {
+                                                    "ALBUM" -> {
+                                                        val rawId = pin.itemId.removePrefix("album:")
+                                                        val match = allAlbums.firstOrNull { it.id == rawId }
+                                                        if (match != null) {
+                                                            onSelectAlbum(match)
+                                                        } else {
+                                                            val trks = allTracks.filter { it.album.contains(pin.title, true) }
+                                                            if (trks.isNotEmpty()) onPlayTrack(trks.first(), trks)
+                                                        }
+                                                    }
+                                                    "ARTIST" -> {
+                                                        val rawId = pin.itemId.removePrefix("artist:")
+                                                        val match = allArtists.firstOrNull { it.id == rawId }
+                                                        if (match != null) {
+                                                            onSelectArtist(match)
+                                                        } else {
+                                                            val trks = allTracks.filter { it.artist.contains(pin.title, true) }
+                                                            if (trks.isNotEmpty()) onPlayTrack(trks.first(), trks)
+                                                        }
+                                                    }
+                                                    "MIX" -> {
+                                                        val rawId = pin.itemId.removePrefix("mix:")
+                                                        val match = effectiveQuickMixes.firstOrNull { it.id == rawId } ?: effectiveQuickMixes.firstOrNull()
+                                                        if (match != null && match.tracks.isNotEmpty()) {
+                                                            onPlayTrack(match.tracks.first(), match.tracks)
+                                                        }
+                                                    }
+                                                    "PLAYLIST" -> {
+                                                        onNavigateSection(PivotSection.PLAYLISTS)
+                                                    }
+                                                    else -> {
+                                                        if (allTracks.isNotEmpty()) onPlayTrack(allTracks.first(), allTracks)
+                                                    }
+                                                }
+                                            },
+                                            onUnpin = { onUnpin(pin.itemId) }
+                                        )
+                                    }
+                                    if (rowPins.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = ZuneSurfaceVariant
+                        ) {
+                            Text(
+                                text = "Pin your favorite albums, artists, or mixes for instant access on Quickplay.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Zune Panoramic Navigation & Playback Controls
+            item(key = "home_quick_actions") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (allTracks.isNotEmpty()) {
+                                    val shuffled = allTracks.shuffled()
+                                    onPlayTrack(shuffled.first(), shuffled)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("shuffle_all_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = ZunePink),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shuffle,
+                                contentDescription = "Shuffle",
+                                tint = ZuneWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("shuffle all", color = ZuneWhite, fontWeight = FontWeight.Bold)
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .zuneTilt(
+                                    scaleDown = 0.94f,
+                                    onClick = { onNavigateSection(PivotSection.SONGS) }
+                                )
+                                .testTag("browse_songs_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = ZuneSurfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "${allTracks.size} songs",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "swipe →",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZunePink,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun UniversalSearchResultsSection(
+    query: String,
+    artists: List<Artist>,
+    albums: List<Album>,
+    tracks: List<Track>,
+    onSelectArtist: (Artist) -> Unit,
+    onSelectAlbum: (Album) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "SEARCH RESULTS FOR \"${query.uppercase()}\"",
+            style = MaterialTheme.typography.labelSmall,
+            color = PlexGold,
+            letterSpacing = 1.5.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 20.dp)
+        )
+
+        if (artists.isEmpty() && albums.isEmpty() && tracks.isEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = ZuneSurfaceVariant
+            ) {
+                Text(
+                    text = "No matching artists, albums, or tracks found for \"$query\".",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ZuneTextSecondary,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
+
+        // Matching Artists
+        if (artists.isNotEmpty()) {
+            val searchArtistsState = rememberLazyListState()
+            Column {
+                Text(
+                    text = "artists (${artists.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ZuneWhite,
+                    fontWeight = FontWeight.Light,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                LazyRow(
+                    state = searchArtistsState,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.zuneHorizontalCarousel(
+                        state = searchArtistsState,
+                        id = "home_search_artists_row"
+                    )
+                ) {
+                    items(artists, key = { "search_art_${it.id}" }) { artist ->
+                        Surface(
+                            modifier = Modifier
+                                .width(150.dp)
+                                .zuneTilt(scaleDown = 0.94f, onClick = { onSelectArtist(artist) }),
+                            shape = RoundedCornerShape(12.dp),
+                            color = ZuneSurfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(ZunePink, ZuneOrange))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    com.example.ui.components.ZuneArtworkImage(
+                                        primaryUrl = artist.thumbUrl,
+                                        contentDescription = artist.name,
+                                        modifier = Modifier.matchParentSize(),
+                                        contentScale = ContentScale.Crop,
+                                        artworkType = com.example.ui.components.ZuneArtworkType.ARTIST,
+                                        ratingKey = artist.ratingKey.ifBlank { artist.id },
+                                        title = artist.name,
+                                        artistName = artist.name
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.matchParentSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = artist.name.take(1).uppercase(),
+                                                color = ZuneWhite,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = artist.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = ZuneWhite,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${artist.albumCount} albums",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZunePink
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Matching Albums
+        if (albums.isNotEmpty()) {
+            val searchAlbumsState = rememberLazyListState()
+            Column {
+                Text(
+                    text = "albums (${albums.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ZuneWhite,
+                    fontWeight = FontWeight.Light,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                LazyRow(
+                    state = searchAlbumsState,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.zuneHorizontalCarousel(
+                        state = searchAlbumsState,
+                        id = "home_search_albums_row"
+                    )
+                ) {
+                    items(albums, key = { "search_alb_${it.id}" }) { album ->
+                        ZuneRecentAlbumCard(
+                            album = album,
+                            onClick = { onSelectAlbum(album) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Matching Tracks
+        if (tracks.isNotEmpty()) {
+            Column {
+                Text(
+                    text = "songs (${tracks.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ZuneWhite,
+                    fontWeight = FontWeight.Light,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                tracks.forEach { track ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zuneTilt(scaleDown = 0.97f, onClick = { onPlayTrack(track, tracks) })
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ZuneSurfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            com.example.ui.components.ZuneArtworkImage(
+                                primaryUrl = track.thumbUrl,
+                                contentDescription = track.title,
+                                modifier = Modifier.matchParentSize(),
+                                contentScale = ContentScale.Crop,
+                                artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
+                                ratingKey = track.ratingKey.ifBlank { track.id },
+                                title = track.title,
+                                artistName = track.artist,
+                                albumTitle = track.album
+                            ) {
+                                Box(
+                                    modifier = Modifier.matchParentSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = ZunePink
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${track.artist} • ${track.album}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = formatTime(track.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZuneTrackTile(
+    track: Track,
+    badgeText: String,
+    badgeColor: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(122.dp)
+            .zuneTilt(scaleDown = 0.94f, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(122.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(ZuneSurfaceVariant)
+        ) {
+            com.example.ui.components.ZuneArtworkImage(
+                primaryUrl = track.thumbUrl,
+                contentDescription = track.album,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+                artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
+                ratingKey = track.ratingKey.ifBlank { track.id },
+                title = track.title,
+                artistName = track.artist,
+                albumTitle = track.album
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Brush.linearGradient(listOf(ZunePink, ZuneOrange))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = track.title.take(1).uppercase(),
+                        color = ZuneWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 28.sp
+                    )
+                }
+            }
+
+            Surface(
+                color = ZuneDarkBackground.copy(alpha = 0.8f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = badgeColor,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = track.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = ZuneWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = track.artist,
+            style = MaterialTheme.typography.bodySmall,
+            color = ZuneTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
+private fun ZuneRecentAlbumCard(
+    album: Album,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(136.dp)
+            .zuneTilt(scaleDown = 0.94f, onClick = onClick)
+            .testTag("recent_album_${album.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .size(136.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(ZuneSurfaceVariant)
+        ) {
+            com.example.ui.components.ZuneArtworkImage(
+                primaryUrl = album.thumbUrl,
+                contentDescription = album.title,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+                artworkType = com.example.ui.components.ZuneArtworkType.ALBUM,
+                ratingKey = album.ratingKey.ifBlank { album.id },
+                title = album.title,
+                artistName = album.artist,
+                albumTitle = album.title
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Brush.linearGradient(listOf(ZunePink, ZuneOrange))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = album.title.take(1).uppercase(),
+                        color = ZuneWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 30.sp
+                    )
+                }
+            }
+
+            Surface(
+                color = ZuneDarkBackground.copy(alpha = 0.82f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = if (album.year > 0) album.year.toString() else "NEW",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ZunePink,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = album.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = ZuneWhite,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = album.artist,
+            style = MaterialTheme.typography.bodySmall,
+            color = ZuneTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
+fun ZunePinTile(
+    pin: PinnedItemEntity,
+    onClick: () -> Unit,
+    onUnpin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .height(115.dp)
+            .zuneTilt(scaleDown = 0.95f, onClick = onClick)
+            .testTag("pin_tile_${pin.itemId}"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = ZuneSurfaceVariant)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    if (pin.thumbUrl.isNotEmpty()) {
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            listOf(Color(pin.colorHex), Color(pin.colorHex).copy(alpha = 0.45f), ZuneSurfaceVariant)
+                        )
+                    }
+                )
+        ) {
+            val pinArtType = when (pin.itemType.uppercase()) {
+                "ARTIST" -> com.example.ui.components.ZuneArtworkType.ARTIST
+                "ALBUM" -> com.example.ui.components.ZuneArtworkType.ALBUM
+                else -> com.example.ui.components.ZuneArtworkType.TRACK
+            }
+            com.example.ui.components.ZuneArtworkImage(
+                primaryUrl = pin.thumbUrl,
+                contentDescription = pin.title,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+                artworkType = pinArtType,
+                ratingKey = pin.itemId.substringAfter(":", pin.itemId),
+                title = pin.title,
+                artistName = if (pinArtType == com.example.ui.components.ZuneArtworkType.ARTIST) pin.title else pin.subtitle,
+                albumTitle = if (pinArtType == com.example.ui.components.ZuneArtworkType.ALBUM) pin.title else ""
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0xCC000000))
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = when (pin.itemType) {
+                                "ALBUM" -> Icons.Default.Album
+                                "ARTIST" -> Icons.Default.Person
+                                "MIX" -> Icons.Default.Radio
+                                else -> Icons.Default.PlaylistPlay
+                            },
+                            contentDescription = null,
+                            tint = PlexGold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = pin.itemType,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PlexGold,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(ZuneWhite.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Play Pin",
+                            tint = ZuneWhite,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = pin.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ZuneWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = pin.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneWhite.copy(alpha = 0.8f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SubtleServerConnectionIndicator(
+    config: PlexServerConfig,
+    cachedMetadataCount: Int = 0,
+    isOfflineBrowseMode: Boolean = false,
+    onToggleOfflineBrowse: () -> Unit = {}
+) {
+    // Only display a whisper-quiet Zune status line when connected or when browsing offline cache;
+    // never show a "connect to plex" banner on the Music tab.
+    if (!config.isConnected && !isOfflineBrowseMode && cachedMetadataCount == 0) {
+        return
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .testTag("music_subtle_server_indicator"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isOfflineBrowseMode -> ZuneAmber.copy(alpha = 0.85f)
+                            config.isConnected -> ZuneGreen.copy(alpha = 0.85f)
+                            else -> ZuneTextTertiary.copy(alpha = 0.6f)
+                        }
+                    )
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = when {
+                    isOfflineBrowseMode -> "offline cache • $cachedMetadataCount songs"
+                    config.isConnected -> {
+                        val serverLabel = config.serverName.ifBlank { "plex" }.lowercase()
+                        val libLabel = config.selectedSectionNames.takeIf { it.isNotBlank() }?.let { " • ${it.lowercase()}" }.orEmpty()
+                        "connected • $serverLabel$libLabel"
+                    }
+                    else -> "cached • $cachedMetadataCount songs"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = ZuneTextTertiary,
+                fontSize = 10.sp,
+                letterSpacing = 0.6.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (cachedMetadataCount > 0 || isOfflineBrowseMode || config.isConnected) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                modifier = Modifier
+                    .zuneTilt(scaleDown = 0.94f, onClick = onToggleOfflineBrowse)
+                    .testTag("toggle_offline_browse_button"),
+                shape = RoundedCornerShape(8.dp),
+                color = if (isOfflineBrowseMode) ZuneAmber.copy(alpha = 0.18f) else Color.Transparent
+            ) {
+                Text(
+                    text = if (isOfflineBrowseMode) "offline on" else "offline cache",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isOfflineBrowseMode) ZuneAmber else ZuneTextTertiary.copy(alpha = 0.75f),
+                    fontWeight = if (isOfflineBrowseMode) FontWeight.SemiBold else FontWeight.Normal,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun QuickMixCard(
+    mix: QuickMix,
+    onPlay: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .width(220.dp)
+            .height(145.dp)
+            .zuneTilt(scaleDown = 0.95f, onClick = onPlay)
+            .testTag("quick_mix_${mix.id}"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = ZuneSurfaceVariant)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(mix.colorPrimary).copy(alpha = 0.85f),
+                            Color(mix.colorSecondary).copy(alpha = 0.5f),
+                            ZuneSurfaceVariant
+                        )
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = "SONIC FLOW",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ZuneWhite.copy(alpha = 0.8f),
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(ZuneWhite.copy(alpha = 0.25f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Play Mix",
+                            tint = ZuneWhite,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = mix.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ZuneWhite,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = mix.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneWhite.copy(alpha = 0.75f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+<resources>
+    <string name="app_name">ZuneAmp</string>
+    <string name="tab_settings">settings</string>
+    <string name="tab_settings_subtitle">plex &amp; preferences</string>
+    <string name="settings_header_title">settings</string>
+    <string name="settings_header_subtitle">plex connections • delta sync • preferences</string>
+    <string name="settings_section_plex_connections">plex connections</string>
+    <string name="settings_subsection_active_server">active server connection</string>
+    <string name="settings_subsection_libraries_delta">music libraries &amp; delta sync</string>
+    <string name="settings_subsection_server_accounts">server accounts &amp; link</string>
+    <string name="settings_subsection_more_settings">playback &amp; offline cache</string>
+    <string name="music_subtle_connected_prefix">connected</string>
+    <string name="delta_sync_button_label">Quick Delta Sync</string>
+    <string name="full_rescan_button_label">Full Rescan</string>
+    <string name="notification_channel_name">ZuneAmp Media Playback</string>
+    <string name="notification_channel_description">Android notification window player, lock screen playback info, and smartwatch media session</string>
+    <string name="settings_system_media_section_title">SYSTEM MEDIA, LOCK SCREEN &amp; WATCH</string>
+    <string name="settings_system_media_section_subtitle">Optional Android notification window player, lock screen info &amp; watch remote control</string>
+    <string name="settings_notification_player_title">Notification Window Player</string>
+    <string name="settings_notification_player_subtitle">Make the player visible in the Android notification window with transport controls and scrub bar</string>
+    <string name="settings_lock_screen_info_title">Lock Screen Playback Info</string>
+    <string name="settings_lock_screen_info_subtitle">Show current track title, artist, album, duration, and artwork on the lock screen</string>
+    <string name="settings_watch_control_title">Smartwatch &amp; Wear OS Control</string>
+    <string name="settings_watch_control_subtitle">Bridge MediaSession transport &amp; custom Shuffle/Repeat/Heart actions to paired watches and headsets</string>
+    <string name="watch_remote_preview_title">WATCH &amp; LOCK SCREEN REMOTE CONSOLE</string>
+    <string name="settings_bit_perfect_section_title">BIT-PERFECT STREAMING &amp; USB DAC</string>
+    <string name="settings_bit_perfect_section_subtitle">Optional 1:1 direct source streaming, 0.0 dB unity gain bypass &amp; external USB DAC hardware routing</string>
+    <string name="settings_bit_perfect_title">Bit-Perfect Streaming</string>
+    <string name="settings_bit_perfect_subtitle">Force 1:1 lossless direct source streams, lock digital volume at 0.0 dB unity gain, and bypass crossfade/atmosphere DSP</string>
+    <string name="settings_usb_dac_support_title">USB DAC Hardware Support</string>
+    <string name="settings_usb_dac_support_subtitle">Detect external USB Audio Class DACs, route playback directly to USB hardware, and request Android 14+ bit-perfect mixer mode</string>
+    <string name="settings_usb_dac_auto_bit_perfect_title">Auto Bit-Perfect on USB DAC</string>
+    <string name="settings_usb_dac_auto_bit_perfect_subtitle">Automatically engage bit-perfect DSP bypass whenever an external USB DAC is connected</string>
+    <string name="settings_usb_dac_unplug_pause_title">Pause on USB DAC Unplug</string>
+    <string name="settings_usb_dac_unplug_pause_subtitle">Automatically pause playback if an active USB DAC is disconnected to prevent sudden speaker output</string>
+    <string name="usb_dac_signal_console_title">USB DAC &amp; BIT-PERFECT SIGNAL CHAIN</string>
+</resources>
+

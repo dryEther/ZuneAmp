@@ -1,0 +1,6 @@
+{
+  "name": "Zune for Plexamp",
+  "description": "A Zune-inspired music player for Plex and Plexamp with iconic typography, pivot panoramic browsing, and dynamic artist backdrops.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

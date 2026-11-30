@@ -1,0 +1,3225 @@
+package com.example.data.player
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Looper
+import android.util.Log
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.data.local.TrackListeningHabitEntity
+import com.example.model.Album
+import com.example.model.AtmosphereTransitionVariant
+import com.example.model.AtmosphereType
+import com.example.model.DjMode
+import com.example.model.PlaybackSettings
+import com.example.model.PlaybackState
+import com.example.model.RepeatMode
+import com.example.model.Track
+import com.example.model.VisualizerMode
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * Robust MusicPlayerManager powered by AndroidX Media3 ExoPlayer with aggressive LoadControl
+ * pre-buffering (250ms playback threshold, 60s max buffer, 30s back-buffer), app-focus connection
+ * and audio warm-up, OkHttp-backed local proxy/cache, bit-perfect USB DAC routing, and Zune soundscapes.
+ */
+class MusicPlayerManager(private val context: Context) {
+
+    private val playerScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    @Volatile
+    private var exoPlayer: ExoPlayer? = null
+    private var progressJob: Job? = null
+    private var streamLoadJob: Job? = null
+
+    private inline fun runOnPlayerMainThread(crossinline block: () -> Unit) {
+        val mainLooper = try { Looper.getMainLooper() } catch (_: Exception) { null }
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            block()
+        } else {
+            playerScope.launch {
+                block()
+            }
+        }
+    }
+
+    private val httpClient: OkHttpClient = getSharedHttpClient()
+
+    val audioCacheManager = PlexAudioCacheManager(context, httpClient)
+    var onActiveServerHealed: ((healedUrl: String) -> Unit)? = null
+    private var activeServerUrl: String = ""
+    private var activeToken: String = ""
+    private var candidateUrls: List<String> = emptyList()
+
+    /**
+     * Aggressive LoadControl mirroring Spotify and Plexamp low-latency streaming:
+     * - bufferForPlaybackMs = 250ms: Starts rendering audio decoders in ~0.25s rather than 2.5s+
+     * - bufferForPlaybackAfterRebufferMs = 1,000ms: Rapid resumption upon network blips
+     * - minBufferMs = 15,000ms: Keeps 15s in memory ahead of read head
+     * - maxBufferMs = 60,000ms: Sustained deep buffer for train / tunnel / packet loss resilience
+     * - backBufferDurationMs = 30,000ms: Retains 30s in memory for instantaneous zero-latency rewinds
+     */
+    val adaptiveLoadControl = AdaptiveTransitLoadControl()
+    val networkMonitor = NetworkConnectivityMonitor(context)
+
+    private val okHttpDataSourceFactory = OkHttpDataSource.Factory(httpClient)
+        .setUserAgent("Zune-Plexamp/1.0 (Android)")
+
+    private val mediaSourceFactory = DefaultMediaSourceFactory(context)
+        .setDataSourceFactory(okHttpDataSourceFactory)
+
+    private val _playbackState = MutableStateFlow(PlaybackState())
+    val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
+
+    init {
+        ensureServerCredentialsLoaded()
+
+        audioCacheManager.onCandidateRouteRecovered = { healedUrl ->
+            val normalizedOrigin = com.example.data.remote.PlexApiClient.normalizeServerUrl(healedUrl)
+            if (normalizedOrigin.isNotBlank() && normalizedOrigin != activeServerUrl) {
+                activeServerUrl = normalizedOrigin
+                onActiveServerHealed?.invoke(normalizedOrigin)
+            }
+        }
+        audioCacheManager.onResolveFreshStreamUrl = { key ->
+            resolveDirectPartUrlByRatingKey(key)?.also { resolved ->
+                onStreamUrlResolved?.invoke(key, resolved)
+            }
+        }
+        audioCacheManager.onTransferBandwidthSample = { bytesTransferred, durationMs ->
+            networkMonitor.recordTransferSample(bytesTransferred, durationMs)
+        }
+        audioCacheManager.onSlowStreamDetected = { ttfbMs ->
+            networkMonitor.recordSlowResponseOrStall(ttfbMs = ttfbMs, isRebufferStall = false)
+        }
+
+        networkMonitor.onNetworkSwitched = { oldState, newState ->
+            handleNetworkSwitch(oldState, newState)
+        }
+        networkMonitor.onAdaptiveBitrateChanged = { _, _ ->
+            val track = _playbackState.value.currentTrack
+            val nextRate = resolveTargetBitrateForTrack(track)
+            val label = resolveQualityLabelForTrack(track, nextRate)
+            _playbackState.update {
+                it.copy(
+                    effectiveAudioBitrateKbps = nextRate,
+                    adaptiveAudioQualityLabel = label
+                )
+            }
+        }
+        networkMonitor.onAggressiveBufferOpportunityChanged = { shouldBufferAggressively, netState ->
+            adaptiveLoadControl.setAggressiveRecoveryBuffering(shouldBufferAggressively)
+            _playbackState.update {
+                it.copy(
+                    isTransitBufferingActive = shouldBufferAggressively || netState.type == NetworkType.CELLULAR || netState.isMetered
+                )
+            }
+            if (shouldBufferAggressively) {
+                Log.i(
+                    "MusicPlayerManager",
+                    "Signal history mostly weak (${(netState.weakSignalRatio * 100).toInt()}% weak) and network is now good (level=${netState.signalLevel}); buffering aggressively!"
+                )
+                prefetchNextTrackInQueue(maxLookahead = 6)
+            }
+        }
+
+        val currentNet = networkMonitor.connectivityState.value
+        val isTransit = currentNet.type == NetworkType.CELLULAR || currentNet.isMetered
+        adaptiveLoadControl.setTransitMode(isTransit)
+        adaptiveLoadControl.setAggressiveRecoveryBuffering(currentNet.shouldBufferAggressively)
+        _playbackState.update {
+            it.copy(
+                networkType = currentNet.type.label,
+                isTransitBufferingActive = isTransit || currentNet.shouldBufferAggressively
+            )
+        }
+    }
+
+    private fun ensureServerCredentialsLoaded() {
+        if (activeServerUrl.isNotBlank() && activeToken.isNotBlank()) return
+        try {
+            val storage = com.example.data.local.PlexServerStorage(context)
+            val activeServer = storage.getActiveServer() ?: return
+            if (activeServerUrl.isBlank()) {
+                activeServerUrl = com.example.data.remote.PlexApiClient.normalizeServerUrl(activeServer.serverUrl)
+            }
+            if (activeToken.isBlank()) {
+                activeToken = activeServer.token.trim()
+            }
+            if (candidateUrls.isEmpty()) {
+                val allServers = storage.getAllServers()
+                candidateUrls = allServers
+                    .map { com.example.data.remote.PlexApiClient.normalizeServerUrl(it.serverUrl) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun updateActiveServer(serverUrl: String, token: String, candidates: List<String> = emptyList()) {
+        activeServerUrl = com.example.data.remote.PlexApiClient.normalizeServerUrl(serverUrl)
+        activeToken = token.trim()
+        candidateUrls = candidates
+            .map { com.example.data.remote.PlexApiClient.normalizeServerUrl(it) }
+            .filter { it.isNotBlank() }
+    }
+
+
+
+    private var originalQueue: List<Track> = emptyList()
+    private var libraryCatalog: List<Track> = emptyList()
+    @Volatile
+    private var libraryIndexByKey: Map<String, Track> = emptyMap()
+    private var djQueueJob: Job? = null
+    private var listeningHabitsMap: Map<String, TrackListeningHabitEntity> = emptyMap()
+    private var currentAttemptUrl: String? = null
+    private var fallbackAttemptCount: Int = 0
+    private var isNaturalCompletion: Boolean = false
+    var onStreamUrlResolved: ((ratingKey: String, directUrl: String) -> Unit)? = null
+    var onTrackStarted: ((Track) -> Unit)? = null
+    var onTrackSkipped: ((track: Track, listenedMs: Long) -> Unit)? = null
+    var onTrackCompleted: ((track: Track, listenedMs: Long) -> Unit)? = null
+    var onRemoteToggleFavorite: ((Track) -> Unit)? = null
+    var onPlaybackModesChanged: ((shuffle: Boolean, repeatMode: RepeatMode) -> Unit)? = null
+    var onDjQueuePopulated: ((djMode: DjMode, queue: List<Track>, summary: String) -> Unit)? = null
+
+    val persistentClientIdentifier: String by lazy {
+        com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
+    }
+
+    /**
+     * Single persistent Plex media session identifier reused across all track changes, transcode
+     * streams, and metadata fetches so the Plex server reuses a single playback session without
+     * repetitive session handshakes.
+     */
+    val persistentMediaSessionId: String by lazy {
+        com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
+    }
+
+    /**
+     * Unified LRU disk cache manager for album artwork and track metadata so metadata enrichment
+     * and artwork lookups remain O(1) even when the local library index is very large.
+     */
+    val libraryCacheManager: com.example.data.local.LibraryCacheManager by lazy {
+        com.example.data.local.LibraryCacheManager.getInstance(context)
+    }
+
+    private val atmosphereEngine = AtmosphereAudioEngine(context)
+    val atmosphereSnapshot: StateFlow<AtmosphereEngineSnapshot> = atmosphereEngine.snapshot
+    private var currentSettings: PlaybackSettings = PlaybackSettings()
+    private var crossfadeTriggeredForCurrentTrack: Boolean = false
+    @Volatile
+    private var lastTrackLoadRealtimeMs: Long = 0L
+    @Volatile
+    private var activeLoadedMediaId: String = ""
+    @Volatile
+    private var completedTrackMediaId: String = ""
+    @Volatile
+    private var prefetchedNextForCurrentTrack: Boolean = false
+    @Volatile
+    private var transcodeSeekOffsetMs: Long = 0L
+
+    companion object {
+        @Volatile
+        private var sharedHttpClientInstance: OkHttpClient? = null
+
+        /**
+         * Shared process-wide OkHttpClient with a persistent keep-alive ConnectionPool so
+         * MusicPlayerManager, ExoPlayer OkHttpDataSource, and PlexAudioCacheManager reuse
+         * existing TCP/TLS sockets to the Plex server without repetitive connection handshakes.
+         */
+        fun getSharedHttpClient(): OkHttpClient {
+            val existing = sharedHttpClientInstance
+            if (existing != null) return existing
+            return synchronized(this) {
+                sharedHttpClientInstance ?: OkHttpClient.Builder()
+                    .connectTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .retryOnConnectionFailure(true)
+                    .connectionPool(okhttp3.ConnectionPool(8, 10, TimeUnit.MINUTES))
+                    .build()
+                    .also { sharedHttpClientInstance = it }
+            }
+        }
+
+        /**
+         * Cycles RepeatMode in standard order: OFF -> ALL -> ONE -> OFF.
+         */
+        fun cycleRepeatMode(current: RepeatMode): RepeatMode = when (current) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+
+        private val KBPS_PARSE_REGEX = Regex("(\\d{2,5})\\s*kbps", RegexOption.IGNORE_CASE)
+
+        /**
+         * Determines whether [track] is a lossless or high-bitrate uncompressed source
+         * (e.g. FLAC, ALAC, WAV, AIFF, DSD, PCM, 24-bit/32-bit, or > 320 kbps).
+         */
+        fun isLosslessTrack(track: Track): Boolean {
+            val upperFormat = track.format.uppercase()
+            val upperBitrate = track.bitrate.uppercase()
+            val lowerUrl = track.streamUrl.lowercase().substringBefore('?')
+            if (upperFormat.contains("FLAC") || upperFormat.contains("ALAC") ||
+                upperFormat.contains("WAV") || upperFormat.contains("AIFF") ||
+                upperFormat.contains("DSD") || upperFormat.contains("PCM") ||
+                upperFormat.contains("LOSSLESS") || upperFormat.contains("HI-RES") ||
+                upperBitrate.contains("FLAC") || upperBitrate.contains("ALAC") ||
+                upperBitrate.contains("WAV") || upperBitrate.contains("AIFF") ||
+                upperBitrate.contains("DSD") || upperBitrate.contains("PCM") ||
+                upperBitrate.contains("LOSSLESS") || upperBitrate.contains("HI-RES") ||
+                upperBitrate.contains("24-BIT") || upperBitrate.contains("32-BIT") ||
+                lowerUrl.endsWith(".flac") || lowerUrl.endsWith(".wav") ||
+                lowerUrl.endsWith(".alac") || lowerUrl.endsWith(".aiff") ||
+                lowerUrl.endsWith(".aif") || lowerUrl.endsWith(".dsf") ||
+                lowerUrl.endsWith(".dff") || lowerUrl.endsWith(".ape") ||
+                lowerUrl.endsWith(".wv")
+            ) {
+                return true
+            }
+            val parsedKbps = KBPS_PARSE_REGEX.find(track.bitrate)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            return parsedKbps > 320
+        }
+
+        private fun isSameTrack(a: Track, b: Track): Boolean {
+            val aKey = a.ratingKey.ifBlank { a.id }
+            val bKey = b.ratingKey.ifBlank { b.id }
+            return (aKey.isNotBlank() && aKey == bKey) || (a.id.isNotBlank() && a.id == b.id)
+        }
+
+        /**
+         * Builds the ordered playback queue for the given [shuffle] and [smartShuffle] states,
+         * keeping [anchorTrack] at index 0 when shuffling and restoring [originalQueue] order when unshuffled.
+         */
+        fun buildOrderedQueue(
+            originalQueue: List<Track>,
+            anchorTrack: Track?,
+            shuffle: Boolean,
+            smartShuffle: Boolean,
+            habitsByRatingKey: Map<String, TrackListeningHabitEntity> = emptyMap(),
+            random: kotlin.random.Random = kotlin.random.Random.Default
+        ): Pair<List<Track>, String> {
+            if (originalQueue.isEmpty()) return emptyList<Track>() to ""
+            if (!shuffle) {
+                return originalQueue.map { it.copy(smartShuffleReason = "") } to ""
+            }
+            if (smartShuffle && habitsByRatingKey.isNotEmpty()) {
+                val smartResult = SmartShuffleEngine.buildSmartShuffleQueue(
+                    tracks = originalQueue,
+                    anchorTrack = anchorTrack,
+                    habitsByRatingKey = habitsByRatingKey
+                )
+                return smartResult.orderedQueue to smartResult.summary
+            }
+
+            val cleanTracks = originalQueue.map { it.copy(smartShuffleReason = "") }
+            val anchor = anchorTrack?.let { target ->
+                cleanTracks.firstOrNull { isSameTrack(it, target) } ?: target.copy(smartShuffleReason = "")
+            }
+            val remaining = if (anchor != null) {
+                var removedAnchor = false
+                cleanTracks.filter { item ->
+                    if (!removedAnchor && isSameTrack(item, anchor)) {
+                        removedAnchor = true
+                        false
+                    } else {
+                        true
+                    }
+                }
+            } else {
+                cleanTracks
+            }
+
+            var shuffledRemaining = remaining.shuffled(random)
+            if (remaining.size >= 2 && shuffledRemaining == remaining) {
+                shuffledRemaining = remaining.drop(1) + remaining.first()
+            }
+            val ordered = if (anchor != null) {
+                listOf(anchor) + shuffledRemaining
+            } else {
+                shuffledRemaining
+            }
+            return ordered to ""
+        }
+
+        /**
+         * Resolves the next queue index when advancing manually ([isNaturalCompletion] = false)
+         * or automatically at track end ([isNaturalCompletion] = true).
+         * Returns null when playback should stop at the end of the queue (RepeatMode.OFF).
+         */
+        fun resolveNextTrackIndex(
+            queueSize: Int,
+            currentIndex: Int,
+            repeatMode: RepeatMode,
+            isNaturalCompletion: Boolean = false
+        ): Int? {
+            if (queueSize <= 0) return null
+            val safeCurrent = currentIndex.coerceIn(0, queueSize - 1)
+            if (isNaturalCompletion && repeatMode == RepeatMode.ONE) {
+                return safeCurrent
+            }
+            val nextIndex = safeCurrent + 1
+            return when {
+                nextIndex < queueSize -> nextIndex
+                repeatMode == RepeatMode.ALL || repeatMode == RepeatMode.ONE -> 0
+                else -> null
+            }
+        }
+
+        /**
+         * Resolves the target queue index when pressing Previous:
+         * - If positionMs > 3000ms, returns [currentIndex] (restarts current track).
+         * - If currentIndex > 0, steps back to currentIndex - 1.
+         * - If at index 0 and repeatMode == RepeatMode.ALL, wraps around to queueSize - 1.
+         * - Otherwise returns 0.
+         */
+        fun resolvePreviousTrackIndex(
+            queueSize: Int,
+            currentIndex: Int,
+            positionMs: Long,
+            repeatMode: RepeatMode
+        ): Int {
+            if (queueSize <= 0) return -1
+            val safeCurrent = currentIndex.coerceIn(0, queueSize - 1)
+            if (positionMs > 3000L) return safeCurrent
+            if (safeCurrent > 0) return safeCurrent - 1
+            return if (repeatMode == RepeatMode.ALL && queueSize > 1) {
+                queueSize - 1
+            } else {
+                0
+            }
+        }
+    }
+
+    @Volatile
+    private var isAudioFocusDucked: Boolean = false
+
+    private fun applyDuckVolumeState(ducked: Boolean) {
+        isAudioFocusDucked = ducked
+        runOnPlayerMainThread {
+            val player = exoPlayer ?: return@runOnPlayerMainThread
+            if (_playbackState.value.isPlaying) {
+                if (isEffectiveBitPerfectActive()) {
+                    try { player.volume = 1.0f } catch (_: Exception) {}
+                } else if (ducked) {
+                    try { player.volume = 0.2f } catch (_: Exception) {}
+                } else {
+                    try { player.volume = 1.0f } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun requestMediaAudioFocus() {
+        (mediaSessionController as SystemMediaSessionController?)?.requestAudioFocus()
+    }
+
+    private fun abandonMediaAudioFocus() {
+        isAudioFocusDucked = false
+        (mediaSessionController as SystemMediaSessionController?)?.abandonAudioFocus()
+    }
+
+    val usbDacRouter = UsbDacAudioRouter(
+        context = context,
+        onUsbDacHotPlugChanged = { _, wasUsbDacUnplugged ->
+            runOnPlayerMainThread {
+                if (wasUsbDacUnplugged && currentSettings.usbDacUnplugAutoPause && _playbackState.value.isPlaying) {
+                    togglePlayPause()
+                } else {
+                    syncUsbDacAndBitPerfectState()
+                }
+            }
+        }
+    )
+
+    val usbDacSnapshot: StateFlow<UsbDacSignalSnapshot> = usbDacRouter.signalSnapshot
+
+    val mediaSessionController = SystemMediaSessionController(
+        context = context,
+        onPlayPauseToggle = { togglePlayPause() },
+        onPlay = {
+            if (!_playbackState.value.isPlaying) {
+                togglePlayPause()
+            }
+        },
+        onPause = {
+            if (_playbackState.value.isPlaying) {
+                togglePlayPause()
+            }
+        },
+        onSkipNext = { playNext() },
+        onSkipPrevious = { playPrevious() },
+        onSeekTo = { pos -> seekTo(pos) },
+        onToggleShuffle = { toggleShuffle() },
+        onToggleRepeat = { toggleRepeat() },
+        onToggleFavorite = {
+            val current = _playbackState.value.currentTrack
+            if (current != null) {
+                if (onRemoteToggleFavorite != null) {
+                    onRemoteToggleFavorite?.invoke(current)
+                } else {
+                    updateTrackFavoriteState(current.ratingKey.ifBlank { current.id }, !current.isFavorite)
+                }
+            }
+        },
+        onStopPlayback = { stopAndDismissSession() },
+        onSkipToQueueIndex = { index -> playTrackAtQueueIndex(index) },
+        onDuckVolume = { ducked -> applyDuckVolumeState(ducked) }
+    )
+
+    val mediaSessionSnapshot: StateFlow<SystemMediaSessionSnapshot> = mediaSessionController.sessionSnapshot
+
+    fun isEffectiveBitPerfectActive(): Boolean {
+        val router = usbDacRouter as UsbDacAudioRouter? ?: return currentSettings.bitPerfectStreamingEnabled
+        return currentSettings.isEffectiveBitPerfect(router.signalSnapshot.value.isUsbDacConnected)
+    }
+
+    fun syncUsbDacAndBitPerfectState() {
+        runOnPlayerMainThread {
+            val router = usbDacRouter as UsbDacAudioRouter? ?: return@runOnPlayerMainThread
+            val snap = router.applyRoutingToPlayer(
+                exoPlayer = exoPlayer,
+                settings = currentSettings,
+                track = _playbackState.value.currentTrack,
+                resolvedStreamUrl = currentAttemptUrl.orEmpty()
+            )
+            if (snap.isEffectiveBitPerfect) {
+                atmosphereEngine.stop()
+                try {
+                    exoPlayer?.volume = 1.0f
+                } catch (_: Exception) {}
+            }
+            _playbackState.update {
+                it.copy(
+                    isBitPerfectActive = snap.isEffectiveBitPerfect,
+                    isUsbDacConnected = snap.isUsbDacConnected,
+                    activeOutputDeviceName = snap.activeDeviceName,
+                    audioSignalPathLabel = snap.signalPathSummary
+                )
+            }
+        }
+    }
+
+    fun rescanUsbDacOutputs(): UsbDacSignalSnapshot {
+        usbDacRouter.rescanOutputs()
+        syncUsbDacAndBitPerfectState()
+        return usbDacRouter.signalSnapshot.value
+    }
+
+    fun selectPreferredOutputDevice(deviceId: Int?) {
+        usbDacRouter.selectPreferredOutputDevice(deviceId)
+        syncUsbDacAndBitPerfectState()
+    }
+
+    fun syncSystemMediaSession(resyncUsbDac: Boolean = false) {
+        if (resyncUsbDac) {
+            syncUsbDacAndBitPerfectState()
+        }
+        (mediaSessionController as SystemMediaSessionController?)?.syncState(_playbackState.value, currentSettings)
+    }
+
+    fun updateTrackFavoriteState(
+        ratingKey: String,
+        isFavorite: Boolean,
+        trackId: String = "",
+        title: String = "",
+        artist: String = ""
+    ) {
+        val cleanKey = ratingKey.trim()
+        val cleanId = trackId.trim().ifBlank { cleanKey }
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+
+        fun matchesTarget(trk: Track): Boolean {
+            val tKey = trk.ratingKey.trim()
+            val tId = trk.id.trim()
+            if (cleanKey.isNotEmpty() && (tKey == cleanKey || tId == cleanKey)) return true
+            if (cleanId.isNotEmpty() && (tKey == cleanId || tId == cleanId)) return true
+            if (cleanTitle.isNotEmpty() &&
+                trk.title.trim().equals(cleanTitle, ignoreCase = true) &&
+                (cleanArtist.isEmpty() || trk.artist.trim().equals(cleanArtist, ignoreCase = true))
+            ) {
+                return true
+            }
+            return false
+        }
+
+        _playbackState.update { state ->
+            val current = state.currentTrack
+            val matchesCurrent = current != null && matchesTarget(current)
+            val updatedCurrent = if (matchesCurrent) current?.copy(isFavorite = isFavorite) else current
+            val updatedQueue = state.queue.map { trk ->
+                if (matchesTarget(trk)) trk.copy(isFavorite = isFavorite) else trk
+            }
+            originalQueue = originalQueue.map { trk ->
+                if (matchesTarget(trk)) trk.copy(isFavorite = isFavorite) else trk
+            }
+            state.copy(
+                currentTrack = updatedCurrent,
+                queue = updatedQueue
+            )
+        }
+        if (libraryCatalog.isNotEmpty()) {
+            libraryCatalog = libraryCatalog.map { trk ->
+                if (matchesTarget(trk)) trk.copy(isFavorite = isFavorite) else trk
+            }
+            val mutableIndex = libraryIndexByKey.toMutableMap()
+            for ((k, v) in mutableIndex) {
+                if (matchesTarget(v)) {
+                    mutableIndex[k] = v.copy(isFavorite = isFavorite)
+                }
+            }
+            libraryIndexByKey = mutableIndex
+        }
+        val targetCacheKey = cleanKey.ifBlank { cleanId }
+        if (targetCacheKey.isNotBlank()) {
+            playerScope.launch(Dispatchers.IO) {
+                libraryCacheManager.getTrackMetadata(targetCacheKey)?.let { cached ->
+                    libraryCacheManager.putTrackMetadata(cached.copy(isFavorite = isFavorite))
+                }
+            }
+        }
+        syncSystemMediaSession()
+    }
+
+    fun stopAndDismissSession() {
+        stopProgressTracker()
+        streamLoadJob?.cancel()
+        atmosphereEngine.stop()
+        abandonMediaAudioFocus()
+        runOnPlayerMainThread {
+            try {
+                exoPlayer?.pause()
+            } catch (_: Exception) {}
+        }
+        _playbackState.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L
+            )
+        }
+        mediaSessionController.syncState(
+            _playbackState.value.copy(currentTrack = null, isPlaying = false),
+            currentSettings
+        )
+    }
+
+    fun updateLibraryCatalog(catalog: List<Track>) {
+        libraryCatalog = catalog
+        val map = HashMap<String, Track>(catalog.size * 2)
+        for (trk in catalog) {
+            val rk = trk.ratingKey.trim()
+            val id = trk.id.trim()
+            if (rk.isNotEmpty()) map[rk] = trk
+            if (id.isNotEmpty() && !map.containsKey(id)) map[id] = trk
+        }
+        libraryIndexByKey = map
+
+        if (catalog.isNotEmpty()) {
+            playerScope.launch(Dispatchers.IO) {
+                libraryCacheManager.putTrackMetadataBatch(catalog)
+            }
+        }
+
+        // Enrich currentTrack if it was missing durationMs or streamUrl
+        val current = _playbackState.value.currentTrack
+        if (current != null) {
+            val enrichedCurrent = enrichTrackFromLibraryIndex(current)
+            if (enrichedCurrent != current) {
+                _playbackState.update { state ->
+                    state.copy(
+                        currentTrack = enrichedCurrent,
+                        durationMs = if (state.durationMs > 0L) state.durationMs else enrichedCurrent.durationMs
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Enriches [track] with full metadata (direct `/library/parts/` streamUrl, durationMs, genre,
+     * year, parentRatingKey, artwork, favorite status) from the local whole-library index or
+     * [libraryCacheManager] LRU disk/memory cache in 0ms without hitting the Plex server over the network.
+     */
+    fun enrichTrackFromLibraryIndex(track: Track): Track {
+        val key = track.ratingKey.trim().ifBlank { track.id.trim() }
+        val lruCached = if (key.isNotEmpty()) libraryCacheManager.peekTrackMetadataFast(key) else null
+        val indexed = lruCached
+            ?: (if (key.isNotEmpty()) libraryIndexByKey[key] else null)
+            ?: (if (track.id.isNotBlank()) libraryIndexByKey[track.id.trim()] else null)
+            ?: (if (key.isNotEmpty()) libraryCacheManager.getTrackMetadata(key) else null)
+            ?: return track
+
+        val resolvedStreamUrl = when {
+            track.streamUrl.contains("/library/parts/") -> track.streamUrl
+            indexed.streamUrl.contains("/library/parts/") -> indexed.streamUrl
+            track.streamUrl.isNotBlank() -> track.streamUrl
+            else -> indexed.streamUrl
+        }
+        return track.copy(
+            ratingKey = track.ratingKey.ifBlank { indexed.ratingKey },
+            parentRatingKey = track.parentRatingKey.ifBlank { indexed.parentRatingKey },
+            streamUrl = resolvedStreamUrl,
+            durationMs = if (track.durationMs > 0L) track.durationMs else indexed.durationMs,
+            thumbUrl = track.thumbUrl.ifBlank { indexed.thumbUrl },
+            artistThumbUrl = track.artistThumbUrl.ifBlank { indexed.artistThumbUrl },
+            genre = track.genre.ifBlank { indexed.genre },
+            year = if (track.year > 0) track.year else indexed.year,
+            format = track.format.ifBlank { indexed.format },
+            bitrate = track.bitrate.ifBlank { indexed.bitrate },
+            lyrics = track.lyrics.ifBlank { indexed.lyrics },
+            isFavorite = track.isFavorite || indexed.isFavorite
+        )
+    }
+
+    fun updateListeningHabits(habits: Map<String, TrackListeningHabitEntity>) {
+        listeningHabitsMap = habits
+        _playbackState.update { state ->
+            val current = state.currentTrack?.let { trk ->
+                val key = trk.ratingKey.ifBlank { trk.id }
+                SmartShuffleEngine.enrichTrackWithHabit(trk, habits[key])
+            }
+            val updatedQueue = state.queue.map { trk ->
+                val key = trk.ratingKey.ifBlank { trk.id }
+                val habit = habits[key]
+                val reason = if (state.shuffle && state.smartShuffle) {
+                    SmartShuffleEngine.computeReasonTag(trk, habit)
+                } else {
+                    trk.smartShuffleReason
+                }
+                SmartShuffleEngine.enrichTrackWithHabit(trk, habit, reasonOverride = reason)
+            }
+            originalQueue = originalQueue.map { trk ->
+                val key = trk.ratingKey.ifBlank { trk.id }
+                SmartShuffleEngine.enrichTrackWithHabit(trk, habits[key])
+            }
+            state.copy(
+                currentTrack = current,
+                queue = updatedQueue
+            )
+        }
+    }
+
+    private fun checkAndNotifySkipIfEarly(nextTrackKey: String?) {
+        if (isNaturalCompletion) return
+        val state = _playbackState.value
+        val previousTrack = state.currentTrack ?: return
+        val prevKey = previousTrack.ratingKey.ifBlank { previousTrack.id }
+        if (nextTrackKey != null && prevKey == nextTrackKey) return
+
+        val dur = state.durationMs.takeIf { it > 0L } ?: previousTrack.durationMs
+        val pos = state.positionMs.coerceAtLeast(0L)
+        val completionRatio = if (dur > 0L) pos.toDouble() / dur.toDouble() else 0.0
+        if (dur <= 0L || completionRatio < 0.65) {
+            onTrackSkipped?.invoke(previousTrack, pos)
+        }
+    }
+
+    fun setLyricsLoading(isLoading: Boolean) {
+        _playbackState.update { it.copy(isLoadingLyrics = isLoading) }
+    }
+
+    fun updateTrackLyrics(ratingKey: String, lyrics: String, source: String) {
+        _playbackState.update { state ->
+            val current = state.currentTrack
+            val matchesCurrent = current != null && (current.ratingKey == ratingKey || current.id == ratingKey)
+            val updatedCurrent = if (matchesCurrent) current?.copy(lyrics = lyrics) else current
+            val updatedQueue = state.queue.map { trk ->
+                if (trk.ratingKey == ratingKey || trk.id == ratingKey) trk.copy(lyrics = lyrics) else trk
+            }
+            originalQueue = originalQueue.map { trk ->
+                if (trk.ratingKey == ratingKey || trk.id == ratingKey) trk.copy(lyrics = lyrics) else trk
+            }
+            state.copy(
+                currentTrack = updatedCurrent,
+                queue = updatedQueue,
+                isLoadingLyrics = if (matchesCurrent) false else state.isLoadingLyrics,
+                lyricsSource = if (matchesCurrent) source else state.lyricsSource
+            )
+        }
+    }
+
+    fun updateTrackArtwork(
+        ratingKey: String = "",
+        albumTitle: String = "",
+        artistName: String = "",
+        coverUrl: String,
+        artistUrl: String = ""
+    ) {
+        if (coverUrl.isBlank() && artistUrl.isBlank()) return
+        var currentUpdated = false
+        _playbackState.update { state ->
+            fun enrich(trk: Track): Track {
+                val matchesKey = ratingKey.isNotBlank() && (trk.ratingKey == ratingKey || trk.id == ratingKey)
+                val matchesAlbum = albumTitle.isNotBlank() && trk.album.equals(albumTitle, ignoreCase = true) &&
+                    (artistName.isBlank() || trk.artist.equals(artistName, ignoreCase = true))
+                val matchesArtist = artistName.isNotBlank() && trk.artist.equals(artistName, ignoreCase = true)
+
+                if (!matchesKey && !matchesAlbum && !matchesArtist) return trk
+
+                val nextCover = when {
+                    (matchesKey || matchesAlbum) && coverUrl.isNotBlank() -> coverUrl
+                    matchesArtist && trk.thumbUrl.isBlank() && coverUrl.isNotBlank() -> coverUrl
+                    else -> trk.thumbUrl
+                }
+                val nextArtistUrl = when {
+                    artistUrl.isNotBlank() -> artistUrl
+                    matchesArtist && coverUrl.isNotBlank() && trk.artistThumbUrl.isBlank() -> coverUrl
+                    nextCover.isNotBlank() && trk.artistThumbUrl.isBlank() -> nextCover
+                    else -> trk.artistThumbUrl
+                }
+                return if (nextCover != trk.thumbUrl || nextArtistUrl != trk.artistThumbUrl) {
+                    trk.copy(thumbUrl = nextCover, artistThumbUrl = nextArtistUrl)
+                } else {
+                    trk
+                }
+            }
+
+            val current = state.currentTrack
+            val updatedCurrent = current?.let { enrich(it) }
+            if (updatedCurrent != current) currentUpdated = true
+            val updatedQueue = state.queue.map { enrich(it) }
+            originalQueue = originalQueue.map { enrich(it) }
+            state.copy(
+                currentTrack = updatedCurrent,
+                queue = updatedQueue
+            )
+        }
+        if (currentUpdated) {
+            syncSystemMediaSession()
+        }
+    }
+
+    /**
+     * Returns true when [track] is already available locally on disk (either in permanent offline
+     * downloads or local smart cache), requiring zero mobile data to play.
+     */
+    fun isTrackAvailableOffline(track: Track?): Boolean {
+        if (track == null) return false
+        val key = track.ratingKey.ifBlank { track.id }
+        if (key.isBlank()) return false
+        return audioCacheManager.isCached(key, track.durationMs)
+    }
+
+    /**
+     * Resolves the target streaming bitrate (in kbps, where `0` = 1:1 Original Direct Play / Local Offline)
+     * for [track] under the current settings and network state:
+     * - If [track] is available offline on device ([isTrackAvailableOffline] == true): returns `0`
+     *   so the local file plays at full quality without transcoding or mobile data usage.
+     * - If on Mobile Data and [PlaybackSettings.alwaysTranscodeOnMobileData] is enabled: always returns
+     *   a transcoded Ogg bitrate capped at [PlaybackSettings.mobileDataMaxBitrateKbps] to save data.
+     * - Otherwise respects [isEffectiveBitPerfectActive] and [PlaybackSettings.adaptiveAudioStreamingEnabled].
+     */
+    fun resolveTargetBitrateForTrack(track: Track?): Int {
+        val isOffline = isTrackAvailableOffline(track)
+        if (isOffline) return 0
+        val isLossless = track != null && isLosslessTrack(track)
+        val isBitPerfect = isEffectiveBitPerfectActive()
+        val onMobileData = networkMonitor.isOnMobileData()
+
+        if (currentSettings.alwaysTranscodeOnMobileData && onMobileData) {
+            return networkMonitor.resolveRecommendedAudioBitrateKbps(
+                isLosslessSource = isLossless,
+                bitPerfectActive = false,
+                alwaysTranscodeOnMobileData = true,
+                mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
+                isAvailableOffline = false
+            )
+        }
+        if (isBitPerfect) return 0
+        return if (currentSettings.adaptiveAudioStreamingEnabled) {
+            networkMonitor.resolveRecommendedAudioBitrateKbps(
+                isLosslessSource = isLossless,
+                bitPerfectActive = false,
+                alwaysTranscodeOnMobileData = false,
+                mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
+                isAvailableOffline = false
+            )
+        } else {
+            0
+        }
+    }
+
+    private fun resolveQualityLabelForTrack(track: Track?, recommendedBitrate: Int): String {
+        val isOffline = isTrackAvailableOffline(track)
+        if (isOffline) {
+            return networkMonitor.getAdaptiveQualityLabel(
+                recommendedBitrate = 0,
+                isOggTranscode = false,
+                isAvailableOffline = true
+            )
+        }
+        val isBitPerfect = isEffectiveBitPerfectActive()
+        if (isBitPerfect && recommendedBitrate == 0) {
+            return "Bit-Perfect Lossless"
+        }
+        return networkMonitor.getAdaptiveQualityLabel(
+            recommendedBitrate = recommendedBitrate,
+            isOggTranscode = recommendedBitrate > 0,
+            isAvailableOffline = false
+        )
+    }
+
+    fun updatePlaybackSettings(settings: PlaybackSettings) {
+        val prevSmartShuffle = currentSettings.smartShuffleEnabled
+        val prevShuffle = _playbackState.value.shuffle
+        val prevDjMode = currentSettings.djMode
+        val prevBitPerfect = isEffectiveBitPerfectActive()
+        val prevAdaptive = currentSettings.adaptiveAudioStreamingEnabled
+        val prevAlwaysMobileTranscode = currentSettings.alwaysTranscodeOnMobileData
+        val prevMobileBitrate = currentSettings.mobileDataMaxBitrateKbps
+        currentSettings = settings
+        val bitPerfectActive = settings.isEffectiveBitPerfect(usbDacRouter.signalSnapshot.value.isUsbDacConnected)
+        val activeTrack = _playbackState.value.currentTrack
+        val recBitrate = resolveTargetBitrateForTrack(activeTrack)
+        val qualityLabel = resolveQualityLabelForTrack(activeTrack, recBitrate)
+        _playbackState.update {
+            it.copy(
+                shuffle = settings.shuffleEnabled,
+                repeatMode = settings.repeatMode,
+                transitionAtmosphere = settings.selectedAtmosphere,
+                smartShuffle = settings.smartShuffleEnabled,
+                djMode = settings.djMode,
+                isBitPerfectActive = bitPerfectActive && recBitrate == 0,
+                adaptiveAudioQualityLabel = qualityLabel,
+                effectiveAudioBitrateKbps = recBitrate
+            )
+        }
+        val streamingPolicyChanged = prevBitPerfect != bitPerfectActive ||
+            prevAdaptive != settings.adaptiveAudioStreamingEnabled ||
+            prevAlwaysMobileTranscode != settings.alwaysTranscodeOnMobileData ||
+            prevMobileBitrate != settings.mobileDataMaxBitrateKbps
+        if (streamingPolicyChanged &&
+            activeTrack != null &&
+            !isTrackAvailableOffline(activeTrack) &&
+            (_playbackState.value.isPlaying || _playbackState.value.isBuffering)
+        ) {
+            runOnPlayerMainThread {
+                val resumePos = try {
+                    exoPlayer?.currentPosition?.coerceAtLeast(0L)
+                } catch (_: Exception) {
+                    null
+                } ?: _playbackState.value.positionMs
+                val updatedUrl = getPlayableUrl(activeTrack)
+                if (updatedUrl.isNotBlank() && updatedUrl != currentAttemptUrl) {
+                    loadAndStart(updatedUrl, isFallback = true)
+                    if (resumePos > 500L) {
+                        seekTo(resumePos)
+                    }
+                }
+            }
+        }
+        if ((prevShuffle != settings.shuffleEnabled ||
+                (prevSmartShuffle != settings.smartShuffleEnabled && settings.shuffleEnabled) ||
+                prevDjMode != settings.djMode) &&
+            (_playbackState.value.queue.isNotEmpty() || originalQueue.isNotEmpty() || _playbackState.value.currentTrack != null)
+        ) {
+            reapplyActiveShuffleQueueAsync()
+        }
+        atmosphereEngine.syncCrossfadeConfiguration(
+            enabled = settings.crossfadeEnabled,
+            durationSeconds = settings.crossfadeDurationSeconds
+        )
+        if (bitPerfectActive) {
+            atmosphereEngine.stop()
+            runOnPlayerMainThread {
+                try {
+                    exoPlayer?.volume = 1.0f
+                } catch (_: Exception) {}
+            }
+        } else if (settings.selectedAtmosphere != AtmosphereType.NONE) {
+            atmosphereEngine.setAtmosphere(settings.selectedAtmosphere, settings.atmosphereVolume)
+        } else {
+            atmosphereEngine.stop()
+        }
+        syncSystemMediaSession()
+    }
+
+    fun collectAtmosphereSoundPacks(forceRefresh: Boolean = true) {
+        atmosphereEngine.collectStudioSoundPacks(forceRefresh = forceRefresh)
+    }
+
+    fun triggerTransitionPreview(useSecondaryVariant: Boolean = false) {
+        val atm = currentSettings.selectedAtmosphere
+        atmosphereEngine.syncCrossfadeConfiguration(
+            enabled = currentSettings.crossfadeEnabled,
+            durationSeconds = currentSettings.crossfadeDurationSeconds
+        )
+        val chosenVariant = if (atm != AtmosphereType.NONE) {
+            atmosphereEngine.setAtmosphere(atm, currentSettings.atmosphereVolume)
+            atmosphereEngine.triggerTransitionEffect(atm, useSecondaryVariant = useSecondaryVariant)
+        } else {
+            AtmosphereTransitionVariant.NONE
+        }
+        playerScope.launch {
+            _playbackState.update {
+                it.copy(
+                    isTransitioning = true,
+                    crossfadeProgress = 0.25f,
+                    transitionAtmosphere = atm,
+                    transitionVariant = chosenVariant,
+                    transitionVariationNonce = it.transitionVariationNonce + 1
+                )
+            }
+            val totalPreviewMs = if (currentSettings.crossfadeEnabled) {
+                (currentSettings.crossfadeDurationSeconds.coerceIn(2, 12) * 320L).coerceIn(1600L, 3200L)
+            } else {
+                1600L
+            }
+            val steps = 8
+            val stepMs = totalPreviewMs / steps
+            for (step in 1..steps) {
+                val prog = step.toFloat() / steps.toFloat()
+                atmosphereEngine.updateCrossfadeMixEnvelope(
+                    isTransitioning = true,
+                    crossfadeProgress = prog,
+                    isIncomingFadeIn = prog > 0.55f
+                )
+                _playbackState.update {
+                    it.copy(
+                        isTransitioning = true,
+                        crossfadeProgress = prog,
+                        transitionAtmosphere = atm,
+                        transitionVariant = chosenVariant
+                    )
+                }
+                delay(stepMs)
+            }
+            atmosphereEngine.updateCrossfadeMixEnvelope(
+                isTransitioning = false,
+                crossfadeProgress = 0f,
+                isIncomingFadeIn = false
+            )
+            _playbackState.update {
+                it.copy(
+                    isTransitioning = false,
+                    crossfadeProgress = 0f
+                )
+            }
+        }
+    }
+
+    /**
+     * Lazily creates or retrieves the configured Media3 ExoPlayer instance.
+     * Integrates aggressive LoadControl buffer thresholds and registers playback listeners.
+     */
+    private fun getOrCreateExoPlayer(): ExoPlayer {
+        exoPlayer?.let { return it }
+
+        val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+
+        val newPlayer = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(adaptiveLoadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
+            .build()
+
+        newPlayer.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                when (state) {
+                    Player.STATE_BUFFERING -> {
+                        val wasPlayingMidTrack = _playbackState.value.isPlaying && _playbackState.value.positionMs > 1500L
+                        _playbackState.update { it.copy(isBuffering = true) }
+                        if (wasPlayingMidTrack && !isEffectiveBitPerfectActive()) {
+                            networkMonitor.recordSlowResponseOrStall(isRebufferStall = true)
+                        }
+                    }
+                    Player.STATE_READY -> {
+                        val currentTrack = _playbackState.value.currentTrack
+                        val currentKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
+                        val loadedId = try { newPlayer.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
+                        if (currentKey.isNotBlank() && loadedId.isNotBlank() && loadedId != currentKey) {
+                            return
+                        }
+                        val playerDur = newPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
+                        val trackDur = currentTrack?.durationMs ?: 0L
+                        val duration = if (trackDur > 0L && playerDur in 1L until (trackDur * 0.5f).toLong()) {
+                            trackDur
+                        } else {
+                            playerDur.takeIf { it > 0L } ?: trackDur
+                        }
+                        _playbackState.update {
+                            it.copy(
+                                isBuffering = false,
+                                durationMs = duration
+                            )
+                        }
+                        if (!prefetchedNextForCurrentTrack) {
+                            prefetchedNextForCurrentTrack = true
+                            prefetchNextTrackInQueue()
+                        }
+                        if (newPlayer.playWhenReady && newPlayer.isPlaying) {
+                            startProgressTracker()
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        val currentTrack = _playbackState.value.currentTrack
+                        val currentKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
+                        val loadedId = try { newPlayer.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
+                        if (currentTrack == null ||
+                            (currentKey.isNotBlank() && loadedId.isNotBlank() && loadedId != currentKey) ||
+                            (currentKey.isNotBlank() && activeLoadedMediaId.isNotBlank() && activeLoadedMediaId != currentKey) ||
+                            (currentKey.isNotBlank() && completedTrackMediaId == currentKey)
+                        ) {
+                            Log.w(
+                                "MusicPlayerManager",
+                                "Ignoring stale STATE_ENDED (loadedId=$loadedId, activeLoadedMediaId=$activeLoadedMediaId, currentKey=$currentKey)"
+                            )
+                            return
+                        }
+
+                        val playerPos = try { newPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L } + transcodeSeekOffsetMs
+                        val actualPos = maxOf(playerPos, _playbackState.value.positionMs)
+                        val expectedDur = maxOf(_playbackState.value.durationMs, currentTrack.durationMs)
+                        val elapsedWallMs = (android.os.SystemClock.elapsedRealtime() - lastTrackLoadRealtimeMs).coerceAtLeast(0L)
+                        val prematureThresholdMs = (expectedDur * 0.45f).toLong().coerceIn(4_000L, 15_000L)
+                        val isEarlyPrematureEnd = expectedDur >= 20_000L &&
+                            actualPos < prematureThresholdMs &&
+                            elapsedWallMs < 15_000L &&
+                            fallbackAttemptCount < 3
+                        val isMidSongTruncation = expectedDur >= 30_000L &&
+                            actualPos >= 2_000L &&
+                            actualPos < (expectedDur - 12_000L) &&
+                            actualPos < (expectedDur * 0.88f).toLong() &&
+                            fallbackAttemptCount < 2
+
+                        if (isEarlyPrematureEnd || isMidSongTruncation) {
+                            Log.w(
+                                "MusicPlayerManager",
+                                "Unexpected premature STATE_ENDED for '${currentTrack.title}' " +
+                                    "(pos=${actualPos}ms, expected=${expectedDur}ms, wall=${elapsedWallMs}ms). Resuming seamlessly via fallback..."
+                            )
+                            stopProgressTracker()
+                            val resumeTarget = if (isMidSongTruncation) actualPos else 0L
+                            if (attemptFallbackRecovery(currentTrack, resumePositionMs = resumeTarget)) {
+                                return
+                            }
+                        }
+
+                        _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
+                        stopProgressTracker()
+                        handleTrackCompletion()
+                    }
+                    Player.STATE_IDLE -> {
+                        // Idle
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _playbackState.update {
+                    it.copy(
+                        isPlaying = isPlaying,
+                        isBuffering = if (isPlaying) false else it.isBuffering
+                    )
+                }
+                if (isPlaying) {
+                    startProgressTracker()
+                } else {
+                    stopProgressTracker()
+                }
+                syncSystemMediaSession()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e("MusicPlayerManager", "ExoPlayer error: ${error.errorCodeName} (${error.errorCode})", error)
+                val playerPos = try { newPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L } + transcodeSeekOffsetMs
+                val resumePos = maxOf(playerPos, _playbackState.value.positionMs)
+                stopProgressTracker()
+
+                val track = _playbackState.value.currentTrack
+                if (track != null && attemptFallbackRecovery(track, resumePositionMs = resumePos)) {
+                    return
+                }
+
+                _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+            }
+        })
+
+        exoPlayer = newPlayer
+        usbDacRouter.applyRoutingToPlayer(
+            exoPlayer = newPlayer,
+            settings = currentSettings,
+            track = _playbackState.value.currentTrack,
+            resolvedStreamUrl = currentAttemptUrl.orEmpty()
+        )
+        return newPlayer
+    }
+
+    private fun attemptFallbackRecovery(track: Track, resumePositionMs: Long = 0L): Boolean {
+        if (fallbackAttemptCount >= 3) return false
+        val stage = fallbackAttemptCount
+        fallbackAttemptCount += 1
+        val trackKey = track.ratingKey.ifBlank { track.id }
+        if (trackKey.isNotBlank()) {
+            audioCacheManager.evictSmartCacheFile(trackKey)
+        }
+        if (!isEffectiveBitPerfectActive()) {
+            networkMonitor.recordSlowResponseOrStall(ttfbMs = 2500L, isRebufferStall = true)
+        }
+        val expectedDur = maxOf(_playbackState.value.durationMs, track.durationMs)
+        val safeResumeMs = if (resumePositionMs >= 2_000L && (expectedDur <= 0L || resumePositionMs < expectedDur - 3_000L)) {
+            resumePositionMs
+        } else {
+            0L
+        }
+        val resumeOffsetSec = if (safeResumeMs >= 2_000L) safeResumeMs / 1000L else 0L
+
+        playerScope.launch {
+            val isOggAttempt = currentAttemptUrl?.contains("start.ogg") == true ||
+                currentAttemptUrl?.contains("container=ogg") == true
+            val isMp3TranscodeAttempt = currentAttemptUrl?.contains("start.mp3") == true
+            val isDirectPartAttempt = currentAttemptUrl?.contains("/library/parts/") == true
+
+            val fallbackUrl = when {
+                stage == 0 && !isEffectiveBitPerfectActive() && !isOggAttempt -> {
+                    val fallbackRate = networkMonitor.resolveRecommendedAudioBitrateKbps(
+                        isLosslessSource = true,
+                        bitPerfectActive = false
+                    ).coerceIn(64, 160)
+                    buildPlexOggTranscodeUrl(
+                        track = track,
+                        maxBitrate = fallbackRate,
+                        audioCodec = "opus",
+                        offsetSeconds = resumeOffsetSec
+                    ) ?: buildUniversalTranscodeUrl(
+                        track = track,
+                        maxBitrate = fallbackRate,
+                        offsetSeconds = resumeOffsetSec
+                    )
+                }
+                stage <= 1 && !isEffectiveBitPerfectActive() && !isMp3TranscodeAttempt -> {
+                    buildUniversalTranscodeUrl(
+                        track = track,
+                        maxBitrate = 192,
+                        offsetSeconds = resumeOffsetSec
+                    ) ?: buildUniversalTranscodeUrl(
+                        track = track,
+                        maxBitrate = 320,
+                        directStream = 1,
+                        offsetSeconds = resumeOffsetSec
+                    )
+                }
+                !isDirectPartAttempt -> {
+                    val rewrittenRaw = rewriteWithActiveServer(track.streamUrl.trim())
+                    if (rewrittenRaw.contains("/library/parts/")) {
+                        sanitizeStreamUrl(rewrittenRaw)
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            resolveDirectPartUrlFromMetadata(track)?.also { resolved ->
+                                if (trackKey.isNotBlank()) {
+                                    onStreamUrlResolved?.invoke(trackKey, resolved)
+                                }
+                            }
+                        } ?: buildUniversalTranscodeUrl(
+                            track = track,
+                            maxBitrate = 320,
+                            directStream = 1,
+                            offsetSeconds = resumeOffsetSec
+                        )
+                    }
+                }
+                else -> {
+                    withContext(Dispatchers.IO) {
+                        resolveDirectPartUrlFromMetadata(track)?.also { resolved ->
+                            if (trackKey.isNotBlank()) {
+                                onStreamUrlResolved?.invoke(trackKey, resolved)
+                            }
+                        }
+                    } ?: buildUniversalTranscodeUrl(
+                        track = track,
+                        maxBitrate = 192,
+                        offsetSeconds = resumeOffsetSec
+                    )
+                }
+            }
+
+            if (!fallbackUrl.isNullOrBlank() && (fallbackUrl != currentAttemptUrl || safeResumeMs > 0L)) {
+                val isTranscodeWithOffset = fallbackUrl.contains("/music/:/transcode/") && fallbackUrl.contains("offset=")
+                transcodeSeekOffsetMs = if (isTranscodeWithOffset) resumeOffsetSec * 1000L else 0L
+                Log.i(
+                    "MusicPlayerManager",
+                    "Attempting fallback stage ${stage + 1} at ${safeResumeMs}ms for ExoPlayer: $fallbackUrl"
+                )
+                loadAndStart(fallbackUrl, isFallback = true, startPositionMs = safeResumeMs)
+            } else {
+                _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+            }
+        }
+        return true
+    }
+
+    @Volatile
+    private var isIncomingCrossfadeTransition: Boolean = false
+    private var volumeFadeInJob: Job? = null
+
+    private fun applyVolumeForPlayback(player: ExoPlayer, startFadeIn: Boolean = false) {
+        volumeFadeInJob?.cancel()
+        val bitPerfectActive = isEffectiveBitPerfectActive()
+        if (bitPerfectActive) {
+            player.volume = 1.0f
+            atmosphereEngine.stop()
+        } else if (isAudioFocusDucked) {
+            player.volume = 0.2f
+        } else if (startFadeIn && currentSettings.crossfadeEnabled) {
+            player.volume = 0.38f
+            startSmoothFadeInIfNeeded(player)
+        } else {
+            player.volume = 1.0f
+        }
+    }
+
+    private fun startSmoothFadeInIfNeeded(player: ExoPlayer) {
+        volumeFadeInJob?.cancel()
+        if (isEffectiveBitPerfectActive() || isAudioFocusDucked || !currentSettings.crossfadeEnabled) {
+            runOnPlayerMainThread {
+                try {
+                    player.volume = if (isAudioFocusDucked) 0.2f else 1.0f
+                } catch (_: Exception) {}
+            }
+            return
+        }
+        val fadeInDurationMs = ((currentSettings.crossfadeDurationSeconds * 280L)).coerceIn(600L, 1400L)
+        val steps = (fadeInDurationMs / 40L).toInt().coerceAtLeast(10)
+        volumeFadeInJob = playerScope.launch {
+            for (step in 1..steps) {
+                if (!isActive || isAudioFocusDucked || isEffectiveBitPerfectActive()) break
+                val progress = step.toFloat() / steps.toFloat()
+                val targetVol = (0.38f + (0.62f * progress)).coerceIn(0.38f, 1.0f)
+                runOnPlayerMainThread {
+                    try {
+                        if (!isAudioFocusDucked) {
+                            player.volume = targetVol
+                        }
+                    } catch (_: Exception) {}
+                }
+                delay(40L)
+            }
+            isIncomingCrossfadeTransition = false
+            runOnPlayerMainThread {
+                try {
+                    if (!isAudioFocusDucked) {
+                        player.volume = 1.0f
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /**
+     * Proactively pre-buffers metadata and initial audio chunks as soon as the user focuses the app.
+     * Mirroring Spotify and Plexamp, this warms up the connection and buffers audio into memory
+     * with playWhenReady = false, allowing playback to start instantaneously (0ms) when Play is tapped.
+     */
+    fun preBufferOnAppFocus() {
+        val state = _playbackState.value
+        if (state.isPlaying) return
+
+        val trackToPreBuffer = state.currentTrack
+            ?: state.queue.getOrNull(state.queueIndex)
+            ?: state.queue.firstOrNull()
+            ?: originalQueue.firstOrNull()
+            ?: return
+
+        val trackKey = trackToPreBuffer.ratingKey.ifBlank { trackToPreBuffer.id }
+        if (trackKey.isBlank()) return
+
+        val playableUrl = getPlayableUrl(trackToPreBuffer)
+        if (playableUrl.isBlank()) return
+
+        val sanitized = sanitizeStreamUrl(playableUrl)
+        val adaptiveCandidates = buildAdaptiveCandidateUrls(trackToPreBuffer, sanitized)
+
+        // Only background-prefetch direct /library/parts/ streams on app focus so we don't spawn a competing transcode
+        if (sanitized.contains("/library/parts/") && !audioCacheManager.isCached(trackKey, trackToPreBuffer.durationMs)) {
+            audioCacheManager.prefetchTrack(trackKey, sanitized, adaptiveCandidates)
+        }
+
+        playerScope.launch {
+            val player = getOrCreateExoPlayer()
+            val currentItem = player.currentMediaItem
+            if (currentItem?.mediaId == trackKey && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)) {
+                Log.d("MusicPlayerManager", "preBufferOnAppFocus: track '$trackKey' already prepared in ExoPlayer")
+                return@launch
+            }
+
+            val cachedFile = audioCacheManager.getCachedFile(trackKey, trackToPreBuffer.durationMs)
+            val streamUri = if (cachedFile != null) {
+                Uri.fromFile(cachedFile)
+            } else {
+                val proxyUrl = audioCacheManager.getProxyStreamUrl(trackKey, sanitized, adaptiveCandidates)
+                Uri.parse(proxyUrl)
+            }
+
+            val mediaItem = MediaItem.Builder()
+                .setMediaId(trackKey)
+                .setUri(streamUri)
+                .build()
+
+            player.playWhenReady = false
+            player.setMediaItem(mediaItem)
+            player.prepare()
+            Log.i("MusicPlayerManager", "preBufferOnAppFocus: aggressively pre-buffering initial segments for '${trackToPreBuffer.title}'")
+        }
+    }
+
+    /**
+     * Resolves the stream URL for the given track:
+     * - If the track is available offline on device ([isTrackAvailableOffline] == true), or when
+     *   `recommendedBitrate == 0` (Bit-Perfect active or Wi-Fi / fast internet), serves 1:1 original
+     *   source URLs (`/library/parts/...` or `directPlay=1&directStream=1&audioCodec=flac`).
+     * - When on Mobile Data with [PlaybackSettings.alwaysTranscodeOnMobileData] enabled (and the track
+     *   is NOT available offline), or when network speed is slow/congested (`recommendedBitrate > 0`),
+     *   leverages Plex's Universal Transcoder in Ogg format (`start.ogg`) at the target bitrate.
+     */
+    fun getPlayableUrl(track: Track): String {
+        ensureServerCredentialsLoaded()
+        val enrichedTrack = enrichTrackFromLibraryIndex(track)
+        val rawUrl = enrichedTrack.streamUrl.trim()
+        val isBitPerfect = isEffectiveBitPerfectActive()
+        val recommendedBitrate = resolveTargetBitrateForTrack(enrichedTrack)
+        val qualityLabel = resolveQualityLabelForTrack(enrichedTrack, recommendedBitrate)
+
+        if (_playbackState.value.effectiveAudioBitrateKbps != recommendedBitrate ||
+            _playbackState.value.adaptiveAudioQualityLabel != qualityLabel
+        ) {
+            _playbackState.update {
+                it.copy(
+                    effectiveAudioBitrateKbps = recommendedBitrate,
+                    adaptiveAudioQualityLabel = qualityLabel
+                )
+            }
+        }
+
+        if (rawUrl.isBlank()) {
+            val key = enrichedTrack.ratingKey.ifEmpty { enrichedTrack.id }
+            if (key.isNotBlank()) {
+                val resolved = if (recommendedBitrate == 0) {
+                    buildBitPerfectDirectUrl(enrichedTrack) ?: buildUniversalTranscodeUrl(enrichedTrack, maxBitrate = 320, directStream = 1)
+                } else {
+                    buildPlexOggTranscodeUrl(enrichedTrack, maxBitrate = recommendedBitrate, audioCodec = "opus")
+                        ?: buildUniversalTranscodeUrl(enrichedTrack, maxBitrate = recommendedBitrate)
+                }
+                if (!resolved.isNullOrBlank()) return sanitizeStreamUrl(resolved)
+            }
+            return ""
+        }
+
+        val rewritten = rewriteWithActiveServer(rawUrl)
+
+        // 1. Track is available offline OR recommendedBitrate == 0 (Bit-Perfect on Wi-Fi / fast internet):
+        //    Stream 1:1 original source (including FLAC / ALAC / WAV / Hi-Res) directly without Ogg transcoding.
+        if (recommendedBitrate == 0 || (isBitPerfect && !networkMonitor.isOnMobileData()) || (isBitPerfect && !currentSettings.alwaysTranscodeOnMobileData)) {
+            if (rewritten.contains("/library/parts/")) {
+                return sanitizeStreamUrl(rewritten)
+            }
+            return sanitizeStreamUrl(
+                buildBitPerfectDirectUrl(enrichedTrack.copy(streamUrl = rewritten))
+                    ?: fixTranscodeUrl(rewritten)
+            )
+        }
+
+        // 2. Slow / congested network where adaptive streaming recommends stepping down (recommendedBitrate > 0):
+        //    Leverage Plex's universal transcoder in Ogg format (Opus/Vorbis) at the recommended target bitrate.
+        val targetBitrate = recommendedBitrate.coerceIn(64, 320)
+        val oggTranscode = buildPlexOggTranscodeUrl(
+            track = enrichedTrack.copy(streamUrl = rewritten),
+            maxBitrate = targetBitrate,
+            audioCodec = "opus"
+        )
+        if (!oggTranscode.isNullOrBlank()) {
+            return sanitizeStreamUrl(oggTranscode)
+        }
+        val fallbackTranscode = buildUniversalTranscodeUrl(
+            track = enrichedTrack.copy(streamUrl = rewritten),
+            maxBitrate = targetBitrate
+        )
+        if (!fallbackTranscode.isNullOrBlank()) {
+            return sanitizeStreamUrl(fallbackTranscode)
+        }
+
+        if (rewritten.contains("/library/parts/")) {
+            return sanitizeStreamUrl(rewritten)
+        }
+        return sanitizeStreamUrl(fixTranscodeUrl(rewritten))
+    }
+
+    private fun rewriteWithActiveServer(rawUrl: String): String {
+        ensureServerCredentialsLoaded()
+        val normalizedActive = com.example.data.remote.PlexApiClient.normalizeServerUrl(activeServerUrl)
+        if (normalizedActive.isBlank()) return rawUrl
+        return try {
+            val fullInput = if (rawUrl.startsWith("/")) "$normalizedActive$rawUrl" else rawUrl
+            val uri = Uri.parse(fullInput)
+            val path = uri.path ?: ""
+            if (path.contains("/library/parts/") || path.contains("/music/:/transcode/") || path.contains("/library/metadata/")) {
+                val token = if (activeToken.isNotBlank()) {
+                    activeToken
+                } else {
+                    uri.getQueryParameter("X-Plex-Token")
+                        ?: uri.getQueryParameter("token")
+                        ?: ""
+                }
+                val queryParams = mutableListOf<String>()
+                for (name in uri.queryParameterNames) {
+                    if (!name.equals("X-Plex-Token", ignoreCase = true) && !name.equals("token", ignoreCase = true)) {
+                        val value = uri.getQueryParameter(name)
+                        if (value != null) queryParams.add("$name=${Uri.encode(value)}")
+                    }
+                }
+                if (token.isNotEmpty()) {
+                    queryParams.add("X-Plex-Token=$token")
+                }
+                val queryString = if (queryParams.isNotEmpty()) "?" + queryParams.joinToString("&") else ""
+                val decodedPath = Uri.decode(path)
+                val safePath = Uri.encode(decodedPath, "/:@-_.~")
+                "$normalizedActive$safePath$queryString"
+            } else {
+                fullInput
+            }
+        } catch (_: Exception) {
+            rawUrl
+        }
+    }
+
+    val storageManager: com.example.data.storage.ZuneStorageManager
+        get() = audioCacheManager.storageManager
+
+    /**
+     * Intelligently pre-buffers upcoming tracks in the active queue if they are not already
+     * available offline:
+     * - Next song (+1): partially buffers [PlexAudioCacheManager.NEXT_TRACK_PARTIAL_BUFFER_BYTES] (1.5 MB)
+     *   for a smooth, zero-stall transition.
+     * - Next few songs (+2..+4): partially buffers [PlexAudioCacheManager.UPCOMING_SKIP_PARTIAL_BUFFER_BYTES] (640 KB)
+     *   for instant, smooth skips across upcoming tracks.
+     */
+    internal fun prefetchNextTrackInQueue(maxLookahead: Int = 4) {
+        val state = _playbackState.value
+        if (state.queue.isEmpty()) return
+
+        val netState = networkMonitor.connectivityState.value
+        val bufferAggressively = netState.shouldBufferAggressively
+        val effectiveLookahead = if (bufferAggressively) maxOf(maxLookahead, 6) else maxLookahead
+
+        val upcomingIndices = mutableListOf<Int>()
+        var cursorIndex = state.queueIndex
+        val limit = effectiveLookahead.coerceAtLeast(1).coerceAtMost(state.queue.size)
+        for (step in 0 until limit) {
+            val candidateIdx = resolveNextTrackIndex(
+                queueSize = state.queue.size,
+                currentIndex = cursorIndex,
+                repeatMode = state.repeatMode,
+                isNaturalCompletion = false
+            ) ?: break
+            if (candidateIdx !in state.queue.indices || candidateIdx == state.queueIndex || candidateIdx in upcomingIndices) {
+                break
+            }
+            upcomingIndices.add(candidateIdx)
+            cursorIndex = candidateIdx
+        }
+
+        if (upcomingIndices.isEmpty()) return
+
+        for ((offsetOrder, nextIndex) in upcomingIndices.withIndex()) {
+            val rawNextTrack = state.queue.getOrNull(nextIndex) ?: continue
+            val nextTrack = enrichTrackFromLibraryIndex(rawNextTrack)
+            if (nextTrack != rawNextTrack) {
+                _playbackState.update { curState ->
+                    if (nextIndex in curState.queue.indices && isSameTrack(curState.queue[nextIndex], rawNextTrack)) {
+                        val mutableQ = curState.queue.toMutableList()
+                        mutableQ[nextIndex] = nextTrack
+                        curState.copy(queue = mutableQ)
+                    } else curState
+                }
+            }
+            val key = nextTrack.ratingKey.ifBlank { nextTrack.id }
+            if (key.isBlank()) continue
+
+            // Skip network pre-buffering if track is already available offline or fully cached
+            if (isTrackAvailableOffline(nextTrack) || audioCacheManager.isCached(key, nextTrack.durationMs)) {
+                continue
+            }
+
+            val partialTargetBytes = when {
+                bufferAggressively && offsetOrder == 0 -> PlexAudioCacheManager.NEXT_TRACK_PARTIAL_BUFFER_BYTES * 3L // 4.5 MB deep buffer when recovering from weak signal
+                bufferAggressively -> PlexAudioCacheManager.UPCOMING_SKIP_PARTIAL_BUFFER_BYTES * 2L // 1.28 MB per upcoming skip track
+                offsetOrder == 0 -> PlexAudioCacheManager.NEXT_TRACK_PARTIAL_BUFFER_BYTES
+                else -> PlexAudioCacheManager.UPCOMING_SKIP_PARTIAL_BUFFER_BYTES
+            }
+
+            if (audioCacheManager.hasPartialOrFullBuffer(key, minBytes = partialTargetBytes.coerceAtMost(if (bufferAggressively) 768L * 1024L else 256L * 1024L))) {
+                continue
+            }
+
+            val targetBitrateOnNetwork = resolveTargetBitrateForTrack(nextTrack)
+            if (targetBitrateOnNetwork > 0) {
+                val transcodedUrl = getPlayableUrl(nextTrack)
+                if (transcodedUrl.isNotBlank()) {
+                    val candidates = buildAdaptiveCandidateUrls(nextTrack, transcodedUrl)
+                    Log.i(
+                        "MusicPlayerManager",
+                        "Partially buffering upcoming transcoded track (+${offsetOrder + 1}, ${partialTargetBytes / 1024}KB @ ${targetBitrateOnNetwork}kbps): '${nextTrack.title}' (index=$nextIndex)"
+                    )
+                    audioCacheManager.prefetchTrack(
+                        ratingKey = key,
+                        directUrl = transcodedUrl,
+                        candidateUrls = candidates,
+                        maxPrefetchBytes = partialTargetBytes
+                    )
+                }
+                continue
+            }
+
+            val rewrittenDirect = rewriteWithActiveServer(nextTrack.streamUrl.trim())
+            val directPartsUrl = if (rewrittenDirect.contains("/library/parts/")) {
+                sanitizeStreamUrl(rewrittenDirect)
+            } else {
+                ""
+            }
+            if (directPartsUrl.isNotBlank()) {
+                Log.i(
+                    "MusicPlayerManager",
+                    "Partially buffering upcoming direct track (+${offsetOrder + 1}, ${partialTargetBytes / 1024}KB): '${nextTrack.title}' (index=$nextIndex)"
+                )
+                audioCacheManager.prefetchTrack(
+                    ratingKey = key,
+                    directUrl = directPartsUrl,
+                    candidateUrls = emptyList(),
+                    maxPrefetchBytes = partialTargetBytes
+                )
+            } else {
+                playerScope.launch(Dispatchers.IO) {
+                    val resolvedDirect = resolveDirectPartUrlFromMetadata(nextTrack)
+                    if (!resolvedDirect.isNullOrBlank()) {
+                        onStreamUrlResolved?.invoke(key, resolvedDirect)
+                        val updatedTrack = nextTrack.copy(streamUrl = resolvedDirect)
+                        val mutableIndex = libraryIndexByKey.toMutableMap()
+                        mutableIndex[key] = updatedTrack
+                        libraryIndexByKey = mutableIndex
+                        _playbackState.update { curState ->
+                            val updatedQueue = curState.queue.map { trk ->
+                                if (isSameTrack(trk, nextTrack)) trk.copy(streamUrl = resolvedDirect) else trk
+                            }
+                            curState.copy(queue = updatedQueue)
+                        }
+                        audioCacheManager.prefetchTrack(
+                            ratingKey = key,
+                            directUrl = sanitizeStreamUrl(resolvedDirect),
+                            candidateUrls = emptyList(),
+                            maxPrefetchBytes = partialTargetBytes
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadTrack(track: Track) {
+        val url = getPlayableUrl(track)
+        val candidates = buildAdaptiveCandidateUrls(track, url)
+        val isWifi = networkMonitor.connectivityState.value.type == NetworkType.WIFI
+        storageManager.downloadTrack(track, url, candidates, isWifiConnected = isWifi)
+    }
+
+    fun downloadAlbum(album: Album, tracks: List<Track>) {
+        val isWifi = networkMonitor.connectivityState.value.type == NetworkType.WIFI
+        storageManager.downloadAlbum(
+            album = album,
+            tracks = tracks,
+            resolveStreamUrl = { getPlayableUrl(it) },
+            isWifiConnected = isWifi
+        )
+    }
+
+    fun removeDownload(ratingKey: String) {
+        storageManager.removeDownload(ratingKey)
+    }
+
+    fun buildBitPerfectDirectUrl(track: Track): String? {
+        ensureServerCredentialsLoaded()
+        val enriched = enrichTrackFromLibraryIndex(track)
+        val rawUrl = enriched.streamUrl.trim()
+        if (rawUrl.isNotBlank() && rawUrl.contains("/library/parts/")) {
+            return sanitizeStreamUrl(rewriteWithActiveServer(rawUrl))
+        }
+
+        val uri = if (rawUrl.isNotBlank()) {
+            try { Uri.parse(rawUrl) } catch (_: Exception) { null }
+        } else null
+        val token = activeToken.ifBlank {
+            uri?.getQueryParameter("X-Plex-Token")
+                ?: uri?.getQueryParameter("token")
+                ?: ""
+        }
+        val baseUrl = com.example.data.remote.PlexApiClient.normalizeServerUrl(
+            activeServerUrl.ifBlank { if (rawUrl.isNotBlank()) extractBaseUrl(rawUrl, uri) else "" }
+        )
+        val key = enriched.ratingKey.ifEmpty { enriched.id }
+        if (baseUrl.isBlank() || key.isBlank()) return null
+
+        val clientId = persistentClientIdentifier
+        val sessionId = persistentMediaSessionId
+        return "$baseUrl/music/:/transcode/universal/start?path=%2Flibrary%2Fmetadata%2F$key&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=1&directStream=1&maxAudioBitrate=99999&audioCodec=flac&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$token&X-Plex-Client-Identifier=$clientId"
+    }
+
+    /**
+     * Builds a Plex Universal Transcoder URL targeting the Ogg container (`start.ogg`) with
+     * Opus or Vorbis encoding and `directPlay=0&directStream=0` so Plex actively transcodes
+     * high-bitrate / lossless files into a compact, network-friendly Ogg stream.
+     *
+     * Uses a single persistent device [persistentClientIdentifier] and single persistent
+     * [persistentMediaSessionId] so Plex never registers a new client device or initiates
+     * a new session handshake on every track change.
+     */
+    fun buildPlexOggTranscodeUrl(
+        track: Track,
+        maxBitrate: Int = 192,
+        audioCodec: String = "opus",
+        offsetSeconds: Long = 0L
+    ): String? {
+        ensureServerCredentialsLoaded()
+        val enriched = enrichTrackFromLibraryIndex(track)
+        val rawUrl = enriched.streamUrl.trim()
+        val uri = if (rawUrl.isNotBlank()) {
+            try { Uri.parse(rawUrl) } catch (_: Exception) { null }
+        } else null
+        val token = activeToken.ifBlank {
+            uri?.getQueryParameter("X-Plex-Token")
+                ?: uri?.getQueryParameter("token")
+                ?: ""
+        }
+
+        val baseUrl = com.example.data.remote.PlexApiClient.normalizeServerUrl(
+            activeServerUrl.ifBlank { if (rawUrl.isNotBlank()) extractBaseUrl(rawUrl, uri) else "" }
+        )
+        val key = enriched.ratingKey.ifEmpty { enriched.id }
+        if (baseUrl.isBlank() || key.isBlank()) return null
+
+        val safeBitrate = maxBitrate.coerceIn(64, 320)
+        val safeCodec = if (audioCodec.equals("vorbis", ignoreCase = true)) "vorbis" else "opus"
+        val clientId = persistentClientIdentifier
+        val sessionId = persistentMediaSessionId
+        val offsetParam = if (offsetSeconds > 0L) "&offset=$offsetSeconds" else ""
+        val profileExtra = Uri.encode(
+            "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=ogg&audioCodec=$safeCodec&replace=true)" +
+                "+add-limitation(scope=musicTranscodeTarget&scopeName=$safeCodec&type=upperBound&name=audio.bitrate&value=$safeBitrate&replace=true)"
+        )
+        return "$baseUrl/music/:/transcode/universal/start.ogg?path=%2Flibrary%2Fmetadata%2F$key&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=0&container=ogg&maxAudioBitrate=$safeBitrate&musicBitrate=$safeBitrate&audioCodec=$safeCodec$offsetParam&X-Plex-Client-Profile-Extra=$profileExtra&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$token&X-Plex-Client-Identifier=$clientId"
+    }
+
+    fun buildUniversalTranscodeUrl(
+        track: Track,
+        platformProfile: String = "Chrome",
+        maxBitrate: Int = 320,
+        directStream: Int = 0,
+        offsetSeconds: Long = 0L
+    ): String? {
+        ensureServerCredentialsLoaded()
+        val enriched = enrichTrackFromLibraryIndex(track)
+        val rawUrl = enriched.streamUrl.trim()
+        if (rawUrl.isBlank() && activeServerUrl.isBlank()) return null
+
+        val uri = if (rawUrl.isNotBlank()) {
+            try { Uri.parse(rawUrl) } catch (_: Exception) { null }
+        } else null
+        val token = activeToken.ifBlank {
+            uri?.getQueryParameter("X-Plex-Token")
+                ?: uri?.getQueryParameter("token")
+                ?: ""
+        }
+
+        val baseUrl = com.example.data.remote.PlexApiClient.normalizeServerUrl(
+            activeServerUrl.ifBlank { if (rawUrl.isNotBlank()) extractBaseUrl(rawUrl, uri) else "" }
+        )
+        val key = enriched.ratingKey.ifEmpty { enriched.id }
+        if (baseUrl.isBlank() || key.isBlank()) return null
+
+        val safeBitrate = maxBitrate.coerceIn(64, 320)
+        val clientId = persistentClientIdentifier
+        val sessionId = persistentMediaSessionId
+        val offsetParam = if (offsetSeconds > 0L) "&offset=$offsetSeconds" else ""
+        val product = if (platformProfile == "Android") "Plexamp" else "Plex%20Web"
+        val profileExtra = Uri.encode(
+            "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3&replace=true)" +
+                "+add-limitation(scope=musicTranscodeTarget&scopeName=mp3&type=upperBound&name=audio.bitrate&value=$safeBitrate&replace=true)"
+        )
+        return "$baseUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$key&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=$directStream&container=mp3&maxAudioBitrate=$safeBitrate&musicBitrate=$safeBitrate&audioCodec=mp3$offsetParam&X-Plex-Client-Profile-Extra=$profileExtra&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=$platformProfile&X-Plex-Product=$product&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$token&X-Plex-Client-Identifier=$clientId"
+    }
+
+    /**
+     * Synthesizes candidate fallback URLs ordered by adaptive Ogg bitrate (Opus -> Vorbis -> MP3 -> Direct `/library/parts/`)
+     * followed by alternate server host routes so proxy playback automatically steps down or falls back to direct stream
+     * when a server's transcoder or route is unavailable.
+     */
+    fun buildAdaptiveCandidateUrls(track: Track, primaryUrl: String): List<String> {
+        ensureServerCredentialsLoaded()
+        val candidates = mutableListOf<String>()
+
+        fun addCandidateIfUnique(rawCandidate: String?) {
+            if (rawCandidate.isNullOrBlank()) return
+            val sanitized = sanitizeStreamUrl(rawCandidate)
+            if (sanitized.isNotBlank() && sanitized != primaryUrl && !candidates.contains(sanitized)) {
+                candidates.add(sanitized)
+            }
+        }
+
+        val isBitPerfect = isEffectiveBitPerfectActive()
+        val rewrittenRaw = rewriteWithActiveServer(track.streamUrl.trim())
+        val directPartsUrl = if (rewrittenRaw.contains("/library/parts/")) sanitizeStreamUrl(rewrittenRaw) else null
+
+        val recBitrate = resolveTargetBitrateForTrack(track)
+        if (!isBitPerfect || recBitrate > 0) {
+            if (recBitrate == 0) {
+                // Fast Wi-Fi / internet: prioritize direct FLAC/original streams first, with Ogg/MP3 only as failover
+                addCandidateIfUnique(directPartsUrl)
+                addCandidateIfUnique(buildBitPerfectDirectUrl(track))
+            }
+            val stepDownBitrates = when {
+                recBitrate == 0 || recBitrate >= 320 -> listOf(256, 192, 128, 96, 64)
+                recBitrate >= 256 -> listOf(192, 128, 96, 64)
+                recBitrate >= 192 -> listOf(128, 96, 64)
+                recBitrate >= 128 -> listOf(96, 64)
+                recBitrate >= 96 -> listOf(64)
+                else -> listOf(64)
+            }
+            for (fallbackRate in stepDownBitrates) {
+                addCandidateIfUnique(buildPlexOggTranscodeUrl(track, maxBitrate = fallbackRate, audioCodec = "opus"))
+            }
+            val vorbisFallbackRate = stepDownBitrates.firstOrNull() ?: 128
+            addCandidateIfUnique(buildPlexOggTranscodeUrl(track, maxBitrate = vorbisFallbackRate, audioCodec = "vorbis"))
+            addCandidateIfUnique(buildUniversalTranscodeUrl(track, maxBitrate = vorbisFallbackRate.coerceAtLeast(128), directStream = 0))
+            addCandidateIfUnique(buildUniversalTranscodeUrl(track, maxBitrate = 320, directStream = 1))
+            addCandidateIfUnique(directPartsUrl)
+        } else {
+            addCandidateIfUnique(directPartsUrl)
+            addCandidateIfUnique(buildBitPerfectDirectUrl(track))
+            addCandidateIfUnique(buildUniversalTranscodeUrl(track, maxBitrate = 320, directStream = 1))
+        }
+
+        // Append alternate server host routes (e.g. LAN/WAN failover) expanded with the stream path & query
+        val referenceForHost = directPartsUrl ?: primaryUrl
+        for (hostCandidate in candidateUrls) {
+            val expandedPrimary = PlexAudioCacheManager.expandCandidateUrl(hostCandidate, primaryUrl)
+            addCandidateIfUnique(expandedPrimary)
+            if (directPartsUrl != null && directPartsUrl != primaryUrl) {
+                val expandedDirect = PlexAudioCacheManager.expandCandidateUrl(hostCandidate, directPartsUrl)
+                addCandidateIfUnique(expandedDirect)
+            } else if (referenceForHost.isNotBlank()) {
+                val expandedRef = PlexAudioCacheManager.expandCandidateUrl(hostCandidate, referenceForHost)
+                addCandidateIfUnique(expandedRef)
+            }
+        }
+
+        return candidates
+    }
+
+    private fun extractBaseUrl(rawUrl: String, uri: Uri? = try { Uri.parse(rawUrl) } catch (_: Exception) { null }): String {
+        val rawOrigin = when {
+            rawUrl.contains("/library/") -> rawUrl.substringBefore("/library/")
+            rawUrl.contains("/music/") -> rawUrl.substringBefore("/music/")
+            uri?.host != null -> "${uri.scheme}://${uri.authority}"
+            else -> ""
+        }
+        return com.example.data.remote.PlexApiClient.normalizeServerUrl(rawOrigin)
+    }
+
+    private fun fixTranscodeUrl(url: String): String {
+        var fixed = url
+        val clientId = persistentClientIdentifier
+        val sessionId = persistentMediaSessionId
+        if (!fixed.contains("session=")) {
+            fixed = if (fixed.contains("?")) "$fixed&session=$sessionId" else "$fixed?session=$sessionId"
+        } else {
+            fixed = fixed.replace(Regex("session=[^&]+"), "session=$sessionId")
+        }
+        if (!fixed.contains("X-Plex-Session-Identifier=")) {
+            fixed += "&X-Plex-Session-Identifier=$sessionId"
+        } else {
+            fixed = fixed.replace(Regex("X-Plex-Session-Identifier=[^&]+"), "X-Plex-Session-Identifier=$sessionId")
+        }
+        if (!fixed.contains("X-Plex-Platform=")) {
+            fixed += "&X-Plex-Platform=Chrome&X-Plex-Product=Plex%20Web&X-Plex-Version=4.0&X-Plex-Device=Android&audioCodec=mp3"
+        }
+        if (!fixed.contains("X-Plex-Client-Identifier=")) {
+            fixed += "&X-Plex-Client-Identifier=$clientId"
+        } else {
+            fixed = fixed.replace(Regex("X-Plex-Client-Identifier=[^&]+"), "X-Plex-Client-Identifier=$clientId")
+        }
+        return fixed
+    }
+
+    /**
+     * Queries Plex `/library/metadata/{ratingKey}` to resolve the direct `Part.key` stream URL
+     * when a cached track has a blank, expired, or transcode-only URL stored in Room SQLite.
+     * Checks the local whole-library index first so no network call is made if already indexed.
+     */
+    private fun resolveDirectPartUrlFromMetadata(track: Track): String? {
+        val enriched = enrichTrackFromLibraryIndex(track)
+        if (enriched.streamUrl.contains("/library/parts/")) {
+            return sanitizeStreamUrl(rewriteWithActiveServer(enriched.streamUrl.trim()))
+        }
+        val key = enriched.ratingKey.ifEmpty { enriched.id }
+        return resolveDirectPartUrlByRatingKey(key, enriched.streamUrl)
+    }
+
+    /**
+     * Resolves a fresh `/library/parts/...` stream URL from the local library index or
+     * Plex `/library/metadata/{ratingKey}` using active server credentials.
+     */
+    fun resolveDirectPartUrlByRatingKey(ratingKey: String, rawStreamUrl: String = ""): String? {
+        ensureServerCredentialsLoaded()
+        val key = ratingKey.trim()
+        if (key.isBlank()) return null
+
+        val indexedTrack = libraryIndexByKey[key]
+        if (indexedTrack != null && indexedTrack.streamUrl.contains("/library/parts/")) {
+            return sanitizeStreamUrl(rewriteWithActiveServer(indexedTrack.streamUrl.trim()))
+        }
+
+        val uri = if (rawStreamUrl.isNotBlank()) {
+            try { Uri.parse(rawStreamUrl) } catch (_: Exception) { null }
+        } else null
+        val token = activeToken.ifBlank {
+            uri?.getQueryParameter("X-Plex-Token")
+                ?: uri?.getQueryParameter("token")
+                ?: ""
+        }
+        if (token.isBlank()) return null
+
+        val baseOrigins = LinkedHashSet<String>()
+        val normalizedActive = com.example.data.remote.PlexApiClient.normalizeServerUrl(activeServerUrl)
+        if (normalizedActive.isNotBlank()) baseOrigins.add(normalizedActive)
+        if (rawStreamUrl.isNotBlank()) {
+            val extracted = extractBaseUrl(rawStreamUrl, uri)
+            if (extracted.isNotBlank()) baseOrigins.add(extracted)
+        }
+        for (cand in candidateUrls) {
+            val norm = com.example.data.remote.PlexApiClient.normalizeServerUrl(cand)
+            if (norm.isNotBlank()) baseOrigins.add(norm)
+        }
+        if (baseOrigins.isEmpty()) return null
+
+        for (baseUrl in baseOrigins) {
+            val metaUrl = "$baseUrl/library/metadata/$key?X-Plex-Token=$token"
+            val request = Request.Builder()
+                .url(metaUrl)
+                .header("Accept", "application/json")
+                .header("X-Plex-Token", token)
+                .header("X-Plex-Client-Identifier", persistentClientIdentifier)
+                .header("X-Plex-Session-Identifier", persistentMediaSessionId)
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val bodyStr = response.body?.string() ?: return@use
+                    val root = JSONObject(bodyStr)
+                    val container = root.optJSONObject("MediaContainer") ?: return@use
+                    val metadataArr = container.optJSONArray("Metadata") ?: return@use
+                    if (metadataArr.length() == 0) return@use
+                    val metaObj = metadataArr.getJSONObject(0)
+                    val mediaArr = metaObj.optJSONArray("Media") ?: return@use
+                    if (mediaArr.length() == 0) return@use
+                    val partArr = mediaArr.getJSONObject(0).optJSONArray("Part") ?: return@use
+                    if (partArr.length() == 0) return@use
+                    val partKey = partArr.getJSONObject(0).optString("key", "")
+                    if (partKey.isNotEmpty()) {
+                        val decodedPart = Uri.decode(partKey)
+                        val safePart = Uri.encode(decodedPart, "/:@-_.~")
+                        return "$baseUrl$safePart?X-Plex-Token=$token"
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("MusicPlayerManager", "Could not resolve direct part key for ratingKey=$key from $baseUrl", e)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Reconstructs stream URL by decoding existing percent-encoding first to prevent double-encoding
+     * (%2520), then encoding path segments and parameters cleanly.
+     */
+    fun sanitizeStreamUrl(rawUrl: String): String {
+        if (rawUrl.isBlank()) return rawUrl
+        return try {
+            val trimmed = rawUrl.trim()
+            val uri = Uri.parse(trimmed)
+            val scheme = uri.scheme ?: "http"
+            val authority = uri.authority ?: return trimmed
+
+            val pathSegments = uri.pathSegments
+            val encodedPath = if (pathSegments.isEmpty()) {
+                val rawPath = uri.path.orEmpty()
+                if (rawPath.isNotEmpty()) {
+                    val decoded = Uri.decode(rawPath)
+                    Uri.encode(decoded, "/:@-_.~")
+                } else ""
+            } else {
+                "/" + pathSegments.joinToString("/") { segment ->
+                    val decoded = Uri.decode(segment)
+                    Uri.encode(decoded, "-_.~@:")
+                }
+            }
+
+            val rawQuery = uri.encodedQuery
+            val sanitizedQuery = rawQuery?.replace(" ", "%20")
+
+            val base = "$scheme://$authority$encodedPath"
+            if (!sanitizedQuery.isNullOrEmpty()) "$base?$sanitizedQuery" else base
+        } catch (e: Exception) {
+            Log.w("MusicPlayerManager", "Failed to sanitize stream URL: $rawUrl", e)
+            rawUrl.replace(" ", "%20")
+        }
+    }
+
+    fun playTrack(track: Track, newQueue: List<Track> = listOf(track)) {
+        val enrichedTrack = enrichTrackFromLibraryIndex(track)
+        val nextKey = enrichedTrack.ratingKey.ifBlank { enrichedTrack.id }
+        checkAndNotifySkipIfEarly(nextKey)
+        val cleanBaseQueue = (if (newQueue.isEmpty()) listOf(enrichedTrack) else newQueue).map {
+            enrichTrackFromLibraryIndex(it)
+        }
+        originalQueue = cleanBaseQueue
+
+        val isShuffle = _playbackState.value.shuffle
+        val isSmart = currentSettings.smartShuffleEnabled
+        val activeDjMode = currentSettings.djMode
+        val (baseOrderedQueue, baseSummaryText) = if (isShuffle && isSmart) {
+            val smartResult = SmartShuffleEngine.buildSmartShuffleQueue(
+                tracks = cleanBaseQueue,
+                anchorTrack = enrichedTrack,
+                habitsByRatingKey = listeningHabitsMap
+            )
+            smartResult.orderedQueue to smartResult.summary
+        } else {
+            buildOrderedQueue(
+                originalQueue = cleanBaseQueue,
+                anchorTrack = enrichedTrack,
+                shuffle = isShuffle,
+                smartShuffle = false,
+                habitsByRatingKey = listeningHabitsMap
+            )
+        }
+        val (activeQueue, summaryText) = if (activeDjMode != DjMode.OFF && (baseOrderedQueue.size > 1 || libraryCatalog.isNotEmpty())) {
+            val djResult = SmartShuffleEngine.applyDjMode(
+                mode = activeDjMode,
+                tracks = baseOrderedQueue,
+                anchorTrack = enrichedTrack,
+                habitsByRatingKey = listeningHabitsMap,
+                libraryCatalog = libraryCatalog
+            )
+            djResult.orderedQueue.map { enrichTrackFromLibraryIndex(it) } to djResult.summary
+        } else {
+            baseOrderedQueue to baseSummaryText
+        }
+        val targetIndex = activeQueue.indexOfFirst { isSameTrack(it, enrichedTrack) }.coerceAtLeast(0)
+        val activeTrack = enrichTrackFromLibraryIndex(activeQueue.getOrNull(targetIndex) ?: enrichedTrack)
+
+        _playbackState.update {
+            it.copy(
+                currentTrack = activeTrack,
+                queue = activeQueue,
+                queueIndex = targetIndex,
+                smartShuffle = isSmart,
+                djMode = activeDjMode,
+                smartShuffleSummary = summaryText,
+                positionMs = 0L,
+                durationMs = activeTrack.durationMs,
+                isBuffering = true,
+                isPlaying = true,
+                isLoadingLyrics = false,
+                lyricsSource = if (activeTrack.lyrics.isNotBlank()) "Local Cache" else ""
+            )
+        }
+
+        syncSystemMediaSession()
+        onTrackStarted?.invoke(activeTrack)
+        loadAndStart(getPlayableUrl(activeTrack))
+    }
+
+    /**
+     * Builds a Smart Shuffle queue from [tracks] using learned Room listening habits
+     * (prioritizing frequently skipped and rarely played tracks), applies any active Guest DJ mode,
+     * enables Shuffle + Smart Shuffle, and starts playing the top-prioritized track immediately.
+     */
+    fun playSmartShuffleQueue(tracks: List<Track>, anchorTrack: Track? = null) {
+        if (tracks.isEmpty()) return
+        val enrichedTracks = tracks.map { enrichTrackFromLibraryIndex(it) }
+        val enrichedAnchor = anchorTrack?.let { enrichTrackFromLibraryIndex(it) }
+        originalQueue = enrichedTracks
+        val smartResult = SmartShuffleEngine.buildSmartShuffleQueue(
+            tracks = enrichedTracks,
+            anchorTrack = enrichedAnchor,
+            habitsByRatingKey = listeningHabitsMap
+        )
+        val activeDjMode = currentSettings.djMode
+        val (ordered, summaryText) = if (activeDjMode != DjMode.OFF && (smartResult.orderedQueue.size > 1 || libraryCatalog.isNotEmpty())) {
+            val djResult = SmartShuffleEngine.applyDjMode(
+                mode = activeDjMode,
+                tracks = smartResult.orderedQueue,
+                anchorTrack = enrichedAnchor ?: smartResult.orderedQueue.firstOrNull(),
+                habitsByRatingKey = listeningHabitsMap,
+                libraryCatalog = libraryCatalog
+            )
+            djResult.orderedQueue.map { enrichTrackFromLibraryIndex(it) } to djResult.summary
+        } else {
+            smartResult.orderedQueue to smartResult.summary
+        }
+        val firstTrack = ordered.firstOrNull() ?: return
+        checkAndNotifySkipIfEarly(firstTrack.ratingKey.ifBlank { firstTrack.id })
+        currentSettings = currentSettings.copy(shuffleEnabled = true, smartShuffleEnabled = true)
+
+        _playbackState.update {
+            it.copy(
+                shuffle = true,
+                smartShuffle = true,
+                djMode = activeDjMode,
+                smartShuffleSummary = summaryText,
+                currentTrack = firstTrack,
+                queue = ordered,
+                queueIndex = 0,
+                positionMs = 0L,
+                durationMs = firstTrack.durationMs,
+                isBuffering = true,
+                isPlaying = true,
+                isLoadingLyrics = false,
+                lyricsSource = if (firstTrack.lyrics.isNotBlank()) "Local Cache" else ""
+            )
+        }
+
+        onPlaybackModesChanged?.invoke(true, _playbackState.value.repeatMode)
+        syncSystemMediaSession()
+        onTrackStarted?.invoke(firstTrack)
+        loadAndStart(getPlayableUrl(firstTrack))
+    }
+
+    fun playTrackAtQueueIndex(index: Int) {
+        val q = _playbackState.value.queue
+        if (index in q.indices) {
+            val track = enrichTrackFromLibraryIndex(q[index])
+            checkAndNotifySkipIfEarly(track.ratingKey.ifBlank { track.id })
+            _playbackState.update {
+                it.copy(
+                    queueIndex = index,
+                    currentTrack = track,
+                    positionMs = 0L,
+                    durationMs = track.durationMs,
+                    isBuffering = true,
+                    isPlaying = true,
+                    isLoadingLyrics = false,
+                    lyricsSource = if (track.lyrics.isNotBlank()) "Local Cache" else ""
+                )
+            }
+            syncSystemMediaSession()
+            onTrackStarted?.invoke(track)
+            loadAndStart(getPlayableUrl(track))
+        }
+    }
+
+    private fun loadAndStart(url: String, isFallback: Boolean = false, startPositionMs: Long = 0L) {
+        val rawTrack = _playbackState.value.currentTrack
+        val track = rawTrack?.let { enrichTrackFromLibraryIndex(it) }
+        val ratingKey = track?.ratingKey?.ifBlank { track.id }.orEmpty()
+        val expectedDurationMs = track?.durationMs ?: 0L
+
+        if (track != null && ratingKey.isNotBlank()) {
+            playerScope.launch(Dispatchers.IO) {
+                libraryCacheManager.putTrackMetadata(track)
+            }
+        }
+
+        // Cancel competing background prefetches EXCEPT an in-flight prefetch of the track we are about to play!
+        audioCacheManager.cancelAllPrefetchesExcept(ratingKey)
+        lastTrackLoadRealtimeMs = android.os.SystemClock.elapsedRealtime()
+        activeLoadedMediaId = ratingKey
+
+        val shouldCrossfadeIn = isIncomingCrossfadeTransition && !isFallback && startPositionMs == 0L
+        isIncomingCrossfadeTransition = false
+
+        if (!isFallback && startPositionMs == 0L) {
+            transcodeSeekOffsetMs = 0L
+            fallbackAttemptCount = 0
+            prefetchedNextForCurrentTrack = false
+            completedTrackMediaId = ""
+            val wasCrossfadeAlreadyTriggered = crossfadeTriggeredForCurrentTrack
+            crossfadeTriggeredForCurrentTrack = false
+
+            val atm = currentSettings.selectedAtmosphere
+            if (!wasCrossfadeAlreadyTriggered &&
+                atm != AtmosphereType.NONE &&
+                currentSettings.dynamicEffectsEnabled &&
+                !isEffectiveBitPerfectActive()
+            ) {
+                atmosphereEngine.syncCrossfadeConfiguration(
+                    enabled = currentSettings.crossfadeEnabled,
+                    durationSeconds = currentSettings.crossfadeDurationSeconds
+                )
+                val chosenVariant = atmosphereEngine.triggerTransitionEffect(atm)
+                _playbackState.update {
+                    it.copy(
+                        isTransitioning = true,
+                        crossfadeProgress = 0.35f,
+                        transitionAtmosphere = atm,
+                        transitionVariant = chosenVariant,
+                        transitionVariationNonce = it.transitionVariationNonce + 1
+                    )
+                }
+            }
+        }
+        currentAttemptUrl = url
+
+        stopProgressTracker()
+        streamLoadJob?.cancel()
+
+        // Fast-path: Check local audio cache (0ms instant start like Plexamp), bypassed during fallback recovery
+        val cachedFile = if (!isFallback && ratingKey.isNotBlank()) {
+            audioCacheManager.getCachedFile(ratingKey, expectedDurationMs)
+        } else {
+            null
+        }
+        if (cachedFile != null) {
+            Log.i("MusicPlayerManager", "Playing '${track?.title}' directly from local flash cache (0ms latency): ${cachedFile.absolutePath}")
+            transcodeSeekOffsetMs = 0L
+            _playbackState.update { it.copy(isBuffering = false, isPlaying = true) }
+            var startedFromLocalCache = false
+            runOnPlayerMainThread {
+                try {
+                    val player = getOrCreateExoPlayer()
+                    requestMediaAudioFocus()
+                    usbDacRouter.applyRoutingToPlayer(
+                        exoPlayer = player,
+                        settings = currentSettings,
+                        track = track,
+                        resolvedStreamUrl = cachedFile.absolutePath
+                    )
+                    applyVolumeForPlayback(player, startFadeIn = shouldCrossfadeIn)
+
+                    val mediaItem = MediaItem.Builder()
+                        .setMediaId(ratingKey)
+                        .setUri(Uri.fromFile(cachedFile))
+                        .build()
+
+                    player.playWhenReady = true
+                    if (startPositionMs > 0L) {
+                        player.setMediaItem(mediaItem, startPositionMs)
+                    } else {
+                        player.setMediaItem(mediaItem)
+                    }
+                    player.prepare()
+                    startedFromLocalCache = true
+                } catch (e: Exception) {
+                    Log.w("MusicPlayerManager", "Failed to load from local cache, falling back to streaming proxy", e)
+                }
+            }
+            if (startedFromLocalCache || Looper.myLooper() != Looper.getMainLooper()) {
+                return
+            }
+        }
+
+        _playbackState.update { it.copy(isBuffering = true) }
+
+        // If offline and track is not cached on disk, gracefully halt buffering
+        if (cachedFile == null && !networkMonitor.connectivityState.value.isConnected) {
+            Log.w("MusicPlayerManager", "Cannot stream '${track?.title}' while offline and track is not cached locally")
+            _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+            return
+        }
+
+        streamLoadJob = playerScope.launch {
+            val player = getOrCreateExoPlayer()
+            val bitPerfectActive = isEffectiveBitPerfectActive()
+            val shouldTranscodeOnMobileData = currentSettings.alwaysTranscodeOnMobileData &&
+                networkMonitor.isOnMobileData() &&
+                !isTrackAvailableOffline(track)
+            val wantsDirectOriginalStream = !shouldTranscodeOnMobileData &&
+                (bitPerfectActive || _playbackState.value.effectiveAudioBitrateKbps == 0)
+            // Check local library index first so we avoid network roundtrips if /library/parts/ is already known
+            val localDirectUrl = if (track != null && track.streamUrl.contains("/library/parts/")) {
+                sanitizeStreamUrl(rewriteWithActiveServer(track.streamUrl.trim()))
+            } else {
+                null
+            }
+            val initialResolvedUrl = if (wantsDirectOriginalStream && !localDirectUrl.isNullOrBlank()) {
+                localDirectUrl
+            } else {
+                url
+            }
+            val needsAsyncMetadataResolution = (track != null && wantsDirectOriginalStream && (initialResolvedUrl.isBlank() || initialResolvedUrl.contains("/music/:/transcode/"))) ||
+                (track != null && initialResolvedUrl.isBlank())
+
+            // Stop previous playback immediately if we have to suspend for network metadata lookup
+            // so the outgoing track cannot fire a stale STATE_ENDED while suspended.
+            if (needsAsyncMetadataResolution) {
+                try {
+                    player.stop()
+                } catch (_: Exception) {}
+            }
+
+            val effectiveUrl = if (needsAsyncMetadataResolution) {
+                withContext(Dispatchers.IO) {
+                    if (track != null && wantsDirectOriginalStream && (initialResolvedUrl.isBlank() || initialResolvedUrl.contains("/music/:/transcode/"))) {
+                        // Resolve raw /library/parts/ lossless streams when Bit-Perfect or fast Wi-Fi Original Direct Play is active
+                        val directUrl = resolveDirectPartUrlFromMetadata(track)
+                        if (!directUrl.isNullOrBlank()) {
+                            if (ratingKey.isNotBlank()) {
+                                onStreamUrlResolved?.invoke(ratingKey, directUrl)
+                            }
+                            directUrl
+                        } else {
+                            initialResolvedUrl.ifBlank { getPlayableUrl(track) }
+                        }
+                    } else if (track != null && initialResolvedUrl.isBlank()) {
+                        val playable = getPlayableUrl(track)
+                        if (playable.isNotBlank()) {
+                            playable
+                        } else {
+                            resolveDirectPartUrlFromMetadata(track)?.also { resolved ->
+                                if (ratingKey.isNotBlank()) {
+                                    onStreamUrlResolved?.invoke(ratingKey, resolved)
+                                }
+                            }.orEmpty()
+                        }
+                    } else {
+                        initialResolvedUrl
+                    }
+                }
+            } else {
+                initialResolvedUrl
+            }
+
+            if (!isActive) return@launch
+            currentAttemptUrl = effectiveUrl
+
+            if (effectiveUrl.isBlank()) {
+                Log.e("MusicPlayerManager", "Cannot play track with blank stream URL")
+                _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+                return@launch
+            }
+
+            try {
+                val sanitizedUrl = sanitizeStreamUrl(effectiveUrl)
+                val activeTrack = track ?: _playbackState.value.currentTrack
+                val adaptiveCandidates = if (activeTrack != null) {
+                    buildAdaptiveCandidateUrls(activeTrack, sanitizedUrl)
+                } else {
+                    emptyList()
+                }
+                val localFile = if (!isFallback && ratingKey.isNotBlank()) {
+                    audioCacheManager.getCachedFile(ratingKey, expectedDurationMs)
+                } else {
+                    null
+                }
+                val isTranscodeWithOffset = sanitizedUrl.contains("/music/:/transcode/") && sanitizedUrl.contains("offset=")
+                val streamUri = if (localFile != null && localFile.exists() && localFile.length() >= 32L * 1024L && !isTranscodeWithOffset) {
+                    Log.i("MusicPlayerManager", "Playing track '${track?.title}' directly from local offline storage (${localFile.length() / 1024} KB)")
+                    transcodeSeekOffsetMs = 0L
+                    Uri.fromFile(localFile)
+                } else if (isTranscodeWithOffset) {
+                    // When seeking into a live Plex Universal Transcode stream with ?offset=, stream directly so cache offset 0 isn't corrupted
+                    Uri.parse(sanitizedUrl)
+                } else {
+                    val proxyUrl = if (ratingKey.isNotBlank()) {
+                        audioCacheManager.getProxyStreamUrl(ratingKey, sanitizedUrl, adaptiveCandidates)
+                    } else {
+                        sanitizedUrl
+                    }
+                    Uri.parse(proxyUrl)
+                }
+
+                requestMediaAudioFocus()
+                usbDacRouter.applyRoutingToPlayer(
+                    exoPlayer = player,
+                    settings = currentSettings,
+                    track = track,
+                    resolvedStreamUrl = effectiveUrl
+                )
+                applyVolumeForPlayback(player, startFadeIn = shouldCrossfadeIn)
+
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(ratingKey)
+                    .setUri(streamUri)
+                    .build()
+
+                player.playWhenReady = true
+                if (startPositionMs > 0L && !isTranscodeWithOffset) {
+                    player.setMediaItem(mediaItem, startPositionMs)
+                } else {
+                    player.setMediaItem(mediaItem)
+                }
+                player.prepare()
+            } catch (e: Exception) {
+                Log.e("MusicPlayerManager", "Failed loadAndStart for url: $effectiveUrl", e)
+                _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+            }
+        }
+    }
+
+    /**
+     * Safely toggles play/pause with instant response.
+     * If the player is already buffered in STATE_READY or STATE_BUFFERING, resumes immediately in 0ms.
+     */
+    fun togglePlayPause() {
+        runOnPlayerMainThread {
+            val track = _playbackState.value.currentTrack ?: return@runOnPlayerMainThread
+            val player = getOrCreateExoPlayer()
+
+            if (player.isPlaying) {
+                volumeFadeInJob?.cancel()
+                player.pause()
+                _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
+                stopProgressTracker()
+                syncSystemMediaSession()
+            } else {
+                if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
+                    requestMediaAudioFocus()
+                    usbDacRouter.applyRoutingToPlayer(
+                        exoPlayer = player,
+                        settings = currentSettings,
+                        track = track,
+                        resolvedStreamUrl = currentAttemptUrl.orEmpty()
+                    )
+                    applyVolumeForPlayback(player, startFadeIn = false)
+                    player.play()
+                    _playbackState.update { it.copy(isPlaying = true) }
+                    syncSystemMediaSession()
+                    startProgressTracker()
+                } else {
+                    loadAndStart(getPlayableUrl(track), startPositionMs = _playbackState.value.positionMs)
+                }
+            }
+        }
+    }
+
+    @Volatile
+    private var lastManualSeekPositionMs: Long = -1L
+
+    @Volatile
+    private var lastManualSeekRealtimeMs: Long = 0L
+
+    fun seekTo(positionMs: Long) {
+        val currentTrack = _playbackState.value.currentTrack?.let { enrichTrackFromLibraryIndex(it) }
+        val knownDur = maxOf(_playbackState.value.durationMs, currentTrack?.durationMs ?: 0L)
+        val safePos = if (knownDur > 0L) {
+            positionMs.coerceIn(0L, knownDur)
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        lastManualSeekPositionMs = safePos
+        lastManualSeekRealtimeMs = android.os.SystemClock.elapsedRealtime()
+        _playbackState.update {
+            it.copy(
+                positionMs = safePos,
+                durationMs = if (it.durationMs > 0L) it.durationMs else knownDur
+            )
+        }
+        runOnPlayerMainThread {
+            val player = exoPlayer
+            if (player != null) {
+                try {
+                    val activeUrl = currentAttemptUrl.orEmpty()
+                    val isLiveTranscode = activeUrl.contains("/music/:/transcode/") && !activeUrl.contains("directPlay=1")
+                    val playerDur = try { player.duration } catch (_: Exception) { C.TIME_UNSET }
+                    val playerSeekable = try { player.isCurrentMediaItemSeekable } catch (_: Exception) { true }
+                    val ratingKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
+                    val isCachedLocally = ratingKey.isNotBlank() &&
+                        audioCacheManager.getCachedFile(ratingKey, knownDur) != null
+
+                    if (isLiveTranscode && !isCachedLocally && currentTrack != null && (!playerSeekable || playerDur == C.TIME_UNSET || playerDur <= 0L)) {
+                        // Prefer direct /library/parts/ URL from our local whole-library index if available (supports native HTTP Range seeking)
+                        val directFromIndex = if (currentTrack.streamUrl.contains("/library/parts/")) {
+                            sanitizeStreamUrl(rewriteWithActiveServer(currentTrack.streamUrl.trim()))
+                        } else null
+                        if (!directFromIndex.isNullOrBlank() && !networkMonitor.isOnMobileData()) {
+                            transcodeSeekOffsetMs = 0L
+                            loadAndStart(directFromIndex, isFallback = true, startPositionMs = safePos)
+                        } else {
+                            // Seek using Plex Universal Transcoder's native offset=<seconds> parameter
+                            val offsetSec = (safePos / 1000L).coerceAtLeast(0L)
+                            transcodeSeekOffsetMs = offsetSec * 1000L
+                            val targetBitrate = _playbackState.value.effectiveAudioBitrateKbps.takeIf { it > 0 } ?: 192
+                            val seekTranscodeUrl = if (activeUrl.contains("start.ogg")) {
+                                buildPlexOggTranscodeUrl(currentTrack, maxBitrate = targetBitrate, offsetSeconds = offsetSec)
+                            } else {
+                                buildUniversalTranscodeUrl(currentTrack, maxBitrate = targetBitrate, offsetSeconds = offsetSec)
+                            }
+                            if (!seekTranscodeUrl.isNullOrBlank()) {
+                                loadAndStart(sanitizeStreamUrl(seekTranscodeUrl), isFallback = true, startPositionMs = safePos)
+                            } else {
+                                player.seekTo((safePos - transcodeSeekOffsetMs).coerceAtLeast(0L))
+                            }
+                        }
+                    } else {
+                        val playerTargetMs = (safePos - transcodeSeekOffsetMs).coerceAtLeast(0L)
+                        player.seekTo(playerTargetMs)
+                        if (player.playbackState == Player.STATE_IDLE && currentTrack != null) {
+                            player.prepare()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("MusicPlayerManager", "seekTo failed", e)
+                }
+            }
+            syncSystemMediaSession()
+        }
+    }
+
+    fun playNext() {
+        val state = _playbackState.value
+        if (state.queue.isEmpty()) return
+
+        val resolvedNextIndex = resolveNextTrackIndex(
+            queueSize = state.queue.size,
+            currentIndex = state.queueIndex,
+            repeatMode = state.repeatMode,
+            isNaturalCompletion = isNaturalCompletion
+        )
+
+        if (resolvedNextIndex != null && resolvedNextIndex in state.queue.indices) {
+            val nextTrack = enrichTrackFromLibraryIndex(state.queue[resolvedNextIndex])
+            checkAndNotifySkipIfEarly(nextTrack.ratingKey.ifBlank { nextTrack.id })
+            isIncomingCrossfadeTransition = currentSettings.crossfadeEnabled && isNaturalCompletion
+            _playbackState.update {
+                it.copy(
+                    queueIndex = resolvedNextIndex,
+                    currentTrack = nextTrack,
+                    positionMs = 0L,
+                    durationMs = nextTrack.durationMs,
+                    isBuffering = true,
+                    isPlaying = true,
+                    isLoadingLyrics = false,
+                    lyricsSource = if (nextTrack.lyrics.isNotBlank()) "Local Cache" else ""
+                )
+            }
+            syncSystemMediaSession()
+            onTrackStarted?.invoke(nextTrack)
+            loadAndStart(getPlayableUrl(nextTrack))
+        } else {
+            checkAndNotifySkipIfEarly(null)
+            try {
+                exoPlayer?.pause()
+            } catch (_: Exception) {}
+            _playbackState.update { it.copy(isPlaying = false, isBuffering = false, positionMs = 0L) }
+            stopProgressTracker()
+            syncSystemMediaSession()
+        }
+    }
+
+    fun playPrevious() {
+        val state = _playbackState.value
+        if (state.queue.isEmpty()) return
+
+        if (state.positionMs > 3000L) {
+            seekTo(0)
+            return
+        }
+
+        val targetIndex = resolvePreviousTrackIndex(
+            queueSize = state.queue.size,
+            currentIndex = state.queueIndex,
+            positionMs = state.positionMs,
+            repeatMode = state.repeatMode
+        )
+
+        if (targetIndex in state.queue.indices && targetIndex != state.queueIndex) {
+            val prevTrack = enrichTrackFromLibraryIndex(state.queue[targetIndex])
+            checkAndNotifySkipIfEarly(prevTrack.ratingKey.ifBlank { prevTrack.id })
+            _playbackState.update {
+                it.copy(
+                    queueIndex = targetIndex,
+                    currentTrack = prevTrack,
+                    positionMs = 0L,
+                    durationMs = prevTrack.durationMs,
+                    isBuffering = true,
+                    isPlaying = true,
+                    isLoadingLyrics = false,
+                    lyricsSource = if (prevTrack.lyrics.isNotBlank()) "Local Cache" else ""
+                )
+            }
+            syncSystemMediaSession()
+            onTrackStarted?.invoke(prevTrack)
+            loadAndStart(getPlayableUrl(prevTrack))
+        } else {
+            seekTo(0)
+        }
+    }
+
+    fun toggleShuffle() {
+        val newShuffle = !_playbackState.value.shuffle
+        setShuffleEnabled(newShuffle)
+    }
+
+    fun setShuffleEnabled(newShuffle: Boolean) {
+        val current = _playbackState.value.currentTrack?.let { enrichTrackFromLibraryIndex(it) }
+        val isSmart = currentSettings.smartShuffleEnabled
+        val baseQueue = originalQueue.ifEmpty { _playbackState.value.queue }.ifEmpty {
+            listOfNotNull(current)
+        }
+        if (originalQueue.isEmpty() && baseQueue.isNotEmpty()) {
+            originalQueue = baseQueue
+        }
+
+        val activeDjMode = currentSettings.djMode
+        val (baseOrdered, baseSummary) = if (baseQueue.isEmpty()) {
+            emptyList<Track>() to ""
+        } else if (newShuffle && isSmart) {
+            val smartResult = SmartShuffleEngine.buildSmartShuffleQueue(
+                tracks = baseQueue,
+                anchorTrack = current,
+                habitsByRatingKey = listeningHabitsMap
+            )
+            smartResult.orderedQueue to smartResult.summary
+        } else {
+            buildOrderedQueue(
+                originalQueue = baseQueue,
+                anchorTrack = current,
+                shuffle = newShuffle,
+                smartShuffle = false,
+                habitsByRatingKey = listeningHabitsMap
+            )
+        }
+        val (newQueue, summary) = if (activeDjMode != DjMode.OFF && (baseOrdered.size > 1 || libraryCatalog.isNotEmpty())) {
+            val djResult = SmartShuffleEngine.applyDjMode(
+                mode = activeDjMode,
+                tracks = baseOrdered,
+                anchorTrack = current,
+                habitsByRatingKey = listeningHabitsMap,
+                libraryCatalog = libraryCatalog
+            )
+            djResult.orderedQueue.map { enrichTrackFromLibraryIndex(it) } to djResult.summary
+        } else {
+            baseOrdered to baseSummary
+        }
+
+        val newIndex = current?.let { trk ->
+            newQueue.indexOfFirst { isSameTrack(it, trk) }.takeIf { it >= 0 }
+        } ?: 0
+        val updatedCurrent = newQueue.getOrNull(newIndex) ?: current
+        currentSettings = currentSettings.copy(shuffleEnabled = newShuffle)
+
+        _playbackState.update {
+            it.copy(
+                shuffle = newShuffle,
+                smartShuffle = isSmart,
+                djMode = activeDjMode,
+                smartShuffleSummary = summary,
+                currentTrack = updatedCurrent,
+                queue = newQueue,
+                queueIndex = newIndex.coerceAtLeast(0)
+            )
+        }
+        prefetchedNextForCurrentTrack = true
+        prefetchNextTrackInQueue()
+        onPlaybackModesChanged?.invoke(newShuffle, _playbackState.value.repeatMode)
+        syncSystemMediaSession()
+    }
+
+    /**
+     * Computes the re-ordered queue for the current shuffle and Guest DJ mode.
+     */
+    private fun computeResequencedQueueSnapshot(): Triple<List<Track>, Int, String>? {
+        val state = _playbackState.value
+        val activeDjMode = currentSettings.djMode
+        val rawBaseQueue = originalQueue.ifEmpty { state.queue }.ifEmpty {
+            listOfNotNull(state.currentTrack)
+        }.ifEmpty {
+            if (activeDjMode != DjMode.OFF && libraryCatalog.isNotEmpty()) {
+                libraryCatalog.take(36)
+            } else {
+                emptyList()
+            }
+        }
+        if (rawBaseQueue.isEmpty()) return null
+        val baseQueue = if (activeDjMode != DjMode.OFF && rawBaseQueue.size < 12 && libraryCatalog.size > rawBaseQueue.size) {
+            val existingKeys = rawBaseQueue.mapTo(HashSet()) { it.ratingKey.ifBlank { it.id } }
+            rawBaseQueue + libraryCatalog.filter { it.ratingKey.ifBlank { it.id } !in existingKeys }.take(36)
+        } else {
+            rawBaseQueue
+        }
+        if (originalQueue.isEmpty()) {
+            originalQueue = baseQueue
+        }
+        val current = (state.currentTrack ?: baseQueue.getOrNull(state.queueIndex) ?: baseQueue.first()).let {
+            enrichTrackFromLibraryIndex(it)
+        }
+        val isShuffle = state.shuffle
+        val isSmart = currentSettings.smartShuffleEnabled
+
+        val (baseOrdered, baseSummary) = if (isShuffle && isSmart) {
+            val smartResult = SmartShuffleEngine.buildSmartShuffleQueue(
+                tracks = baseQueue,
+                anchorTrack = current,
+                habitsByRatingKey = listeningHabitsMap
+            )
+            smartResult.orderedQueue to smartResult.summary
+        } else {
+            buildOrderedQueue(
+                originalQueue = baseQueue,
+                anchorTrack = current,
+                shuffle = isShuffle,
+                smartShuffle = false,
+                habitsByRatingKey = listeningHabitsMap
+            )
+        }
+        val (newQueue, summary) = if (activeDjMode != DjMode.OFF && (baseOrdered.size > 1 || libraryCatalog.isNotEmpty())) {
+            val djResult = SmartShuffleEngine.applyDjMode(
+                mode = activeDjMode,
+                tracks = baseOrdered,
+                anchorTrack = current,
+                habitsByRatingKey = listeningHabitsMap,
+                libraryCatalog = libraryCatalog
+            )
+            djResult.orderedQueue.map { enrichTrackFromLibraryIndex(it) } to djResult.summary
+        } else {
+            baseOrdered.map { enrichTrackFromLibraryIndex(it) } to baseSummary
+        }
+        val newIndex = newQueue.indexOfFirst { isSameTrack(it, current) }.coerceAtLeast(0)
+        return Triple(newQueue, newIndex, summary)
+    }
+
+    /**
+     * Re-applies the active shuffle mode (Smart Shuffle vs Standard Shuffle vs Unshuffled)
+     * and active Guest DJ mode to the current queue.
+     */
+    fun reapplyActiveShuffleQueue() {
+        djQueueJob?.cancel()
+        val snapshot = computeResequencedQueueSnapshot() ?: return
+        val (newQueue, newIndex, summary) = snapshot
+        val isSmart = currentSettings.smartShuffleEnabled
+        val activeDjMode = currentSettings.djMode
+        val current = _playbackState.value.currentTrack
+        val updatedCurrent = (newQueue.getOrNull(newIndex) ?: current)?.let { live ->
+            // Preserve live isFavorite flag from currentTrack
+            if (current != null && isSameTrack(live, current)) {
+                live.copy(isFavorite = current.isFavorite)
+            } else live
+        }
+
+        _playbackState.update {
+            it.copy(
+                smartShuffle = isSmart,
+                djMode = activeDjMode,
+                smartShuffleSummary = summary,
+                currentTrack = updatedCurrent,
+                queue = newQueue,
+                queueIndex = newIndex
+            )
+        }
+        prefetchedNextForCurrentTrack = true
+        prefetchNextTrackInQueue()
+        if (activeDjMode != DjMode.OFF && newQueue.isNotEmpty()) {
+            onDjQueuePopulated?.invoke(activeDjMode, newQueue, summary)
+        }
+        syncSystemMediaSession()
+    }
+
+    /**
+     * Runs Guest DJ & Smart Shuffle queue re-sequencing off the UI thread when the catalog is large
+     * so selecting a DJ mode from the Guest DJ modal sheet responds in 0ms without frame drops,
+     * while executing synchronously for small queues/catalogs so deterministic unit tests observe immediate state.
+     */
+    fun reapplyActiveShuffleQueueAsync() {
+        djQueueJob?.cancel()
+        val totalPoolSize = originalQueue.size + libraryCatalog.size
+        if (totalPoolSize <= 250) {
+            reapplyActiveShuffleQueue()
+            return
+        }
+        val targetDjMode = currentSettings.djMode
+        val isSmart = currentSettings.smartShuffleEnabled
+        djQueueJob = playerScope.launch(Dispatchers.Default) {
+            val snapshot = computeResequencedQueueSnapshot() ?: return@launch
+            if (!isActive) return@launch
+            val (newQueue, newIndex, summary) = snapshot
+            withContext(Dispatchers.Main.immediate) {
+                if (currentSettings.djMode != targetDjMode) return@withContext
+                val current = _playbackState.value.currentTrack
+                val updatedCurrent = (newQueue.getOrNull(newIndex) ?: current)?.let { live ->
+                    if (current != null && isSameTrack(live, current)) {
+                        live.copy(isFavorite = current.isFavorite)
+                    } else live
+                }
+                _playbackState.update {
+                    it.copy(
+                        smartShuffle = isSmart,
+                        djMode = targetDjMode,
+                        smartShuffleSummary = summary,
+                        currentTrack = updatedCurrent,
+                        queue = newQueue,
+                        queueIndex = newIndex
+                    )
+                }
+                prefetchedNextForCurrentTrack = true
+                prefetchNextTrackInQueue()
+                if (targetDjMode != DjMode.OFF && newQueue.isNotEmpty()) {
+                    onDjQueuePopulated?.invoke(targetDjMode, newQueue, summary)
+                }
+                syncSystemMediaSession()
+            }
+        }
+    }
+
+    fun setDjMode(mode: DjMode) {
+        currentSettings = currentSettings.copy(djMode = mode)
+        _playbackState.update { it.copy(djMode = mode) }
+        reapplyActiveShuffleQueueAsync()
+    }
+
+    fun cycleDjMode(): DjMode {
+        val modes = DjMode.entries
+        val next = modes[(modes.indexOf(_playbackState.value.djMode) + 1) % modes.size]
+        setDjMode(next)
+        return next
+    }
+
+    fun toggleRepeat() {
+        val nextRepeat = cycleRepeatMode(_playbackState.value.repeatMode)
+        setRepeatMode(nextRepeat)
+    }
+
+    fun setRepeatMode(mode: RepeatMode) {
+        currentSettings = currentSettings.copy(repeatMode = mode)
+        _playbackState.update { it.copy(repeatMode = mode) }
+        onPlaybackModesChanged?.invoke(_playbackState.value.shuffle, mode)
+        syncSystemMediaSession()
+    }
+
+    fun cycleVisualizerMode() {
+        val modes = VisualizerMode.entries
+        val nextIndex = (modes.indexOf(_playbackState.value.visualizerMode) + 1) % modes.size
+        _playbackState.update { it.copy(visualizerMode = modes[nextIndex]) }
+    }
+
+    private fun handleTrackCompletion() {
+        val completedTrack = _playbackState.value.currentTrack
+        val completedKey = completedTrack?.ratingKey?.ifBlank { completedTrack.id }.orEmpty()
+        if (_playbackState.value.repeatMode != RepeatMode.ONE &&
+            completedKey.isNotBlank() &&
+            completedTrackMediaId == completedKey
+        ) {
+            return
+        }
+        completedTrackMediaId = completedKey
+
+        val completedDur = _playbackState.value.durationMs.takeIf { it > 0L } ?: (completedTrack?.durationMs ?: 0L)
+        if (completedTrack != null) {
+            onTrackCompleted?.invoke(completedTrack, completedDur)
+        }
+
+        isNaturalCompletion = true
+        try {
+            when (_playbackState.value.repeatMode) {
+                RepeatMode.ONE -> {
+                    completedTrackMediaId = ""
+                    seekTo(0)
+                    try {
+                        val player = getOrCreateExoPlayer()
+                        player.play()
+                        _playbackState.update { it.copy(isPlaying = true) }
+                        startProgressTracker()
+                    } catch (e: Exception) {
+                        Log.e("MusicPlayerManager", "Failed to restart track on RepeatMode.ONE", e)
+                        val track = _playbackState.value.currentTrack
+                        if (track != null) {
+                            loadAndStart(getPlayableUrl(track))
+                        }
+                    }
+                }
+                RepeatMode.ALL -> {
+                    playNext()
+                }
+                RepeatMode.OFF -> {
+                    if (_playbackState.value.queueIndex < _playbackState.value.queue.size - 1) {
+                        playNext()
+                    } else {
+                        _playbackState.update { it.copy(isPlaying = false, isBuffering = false, positionMs = 0L) }
+                        stopProgressTracker()
+                    }
+                }
+            }
+        } finally {
+            isNaturalCompletion = false
+        }
+    }
+
+    private fun startProgressTracker() {
+        stopProgressTracker()
+        progressJob = playerScope.launch {
+            while (isActive) {
+                val player = exoPlayer
+                if (player != null && player.isPlaying) {
+                    val currentTrack = _playbackState.value.currentTrack
+                    val currentKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
+                    val loadedId = try { player.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
+                    if (currentKey.isNotBlank() && loadedId.isNotBlank() && loadedId != currentKey) {
+                        delay(200L)
+                        continue
+                    }
+
+                    val playerDur = try { player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L } catch (_: Exception) { 0L }
+                    val metadataDur = maxOf(_playbackState.value.durationMs, currentTrack?.durationMs ?: 0L)
+                    val effectiveDur = if (metadataDur > 0L && playerDur in 1L until (metadataDur * 0.5f).toLong()) {
+                        metadataDur
+                    } else {
+                        playerDur.takeIf { it > 0L } ?: metadataDur
+                    }
+
+                    val elapsedSinceTrackLoad = (android.os.SystemClock.elapsedRealtime() - lastTrackLoadRealtimeMs).coerceAtLeast(0L)
+                    var rawPos = (try { player.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs
+                    if (elapsedSinceTrackLoad < 2500L && effectiveDur > 15_000L && rawPos > effectiveDur - 5_000L && lastManualSeekPositionMs < 0L) {
+                        // Guard against stale outgoing track position briefly reported during transition
+                        rawPos = transcodeSeekOffsetMs
+                    }
+
+                    val seekTarget = lastManualSeekPositionMs
+                    val elapsedSinceSeek = android.os.SystemClock.elapsedRealtime() - lastManualSeekRealtimeMs
+                    val pos = if (seekTarget >= 0L && elapsedSinceSeek in 0..1500L) {
+                        if (abs(rawPos - seekTarget) <= 1200L) {
+                            lastManualSeekPositionMs = -1L
+                            rawPos
+                        } else {
+                            (seekTarget + elapsedSinceSeek).coerceIn(0L, effectiveDur.coerceAtLeast(seekTarget))
+                        }
+                    } else {
+                        if (seekTarget >= 0L) lastManualSeekPositionMs = -1L
+                        rawPos
+                    }
+
+                    if (!prefetchedNextForCurrentTrack && pos >= 1_200L) {
+                        prefetchedNextForCurrentTrack = true
+                        prefetchNextTrackInQueue()
+                    }
+
+                    // Smooth Crossfade & Dynamic Atmosphere Transition Logic (Bypassed in Bit-Perfect Mode)
+                    val bitPerfectActive = isEffectiveBitPerfectActive()
+                    val fadeMs = (currentSettings.crossfadeDurationSeconds * 1000L).coerceAtLeast(2000L)
+                    val fadeInWindowMs = (fadeMs / 2L).coerceAtLeast(1000L)
+                    var isTrans = false
+                    var fadeProg = 0f
+                    var activeVariant = _playbackState.value.transitionVariant
+                    var nextNonce = _playbackState.value.transitionVariationNonce
+
+                    if (bitPerfectActive) {
+                        // Strictly enforce 0.0 dB unity gain (1.0f) with zero software attenuation
+                        if (player.volume != 1.0f) {
+                            try { player.volume = 1.0f } catch (_: Exception) {}
+                        }
+                        atmosphereEngine.updateCrossfadeMixEnvelope(false, 0f, false)
+                    } else if (isAudioFocusDucked) {
+                        // Respect transient audio focus ducking (e.g., navigation prompt / notification)
+                        if (player.volume != 0.2f) {
+                            try { player.volume = 0.2f } catch (_: Exception) {}
+                        }
+                    } else if (currentSettings.crossfadeEnabled && effectiveDur > fadeMs * 2) {
+                        val remainingMs = effectiveDur - pos
+                        if (pos in 0..fadeInWindowMs) {
+                            // Do not fight startSmoothFadeInIfNeeded or drop volume on manual start!
+                            if (volumeFadeInJob?.isActive != true && player.volume < 0.99f) {
+                                try { player.volume = 1.0f } catch (_: Exception) {}
+                            }
+                            isTrans = pos < (fadeInWindowMs.coerceAtMost(2000L)) && volumeFadeInJob?.isActive == true
+                            fadeProg = if (isTrans) (pos.toFloat() / fadeInWindowMs).coerceIn(0f, 1f) else 0f
+                            atmosphereEngine.updateCrossfadeMixEnvelope(
+                                isTransitioning = isTrans,
+                                crossfadeProgress = fadeProg,
+                                isIncomingFadeIn = true
+                            )
+                        } else if (remainingMs in 1..fadeMs && pos >= 5_000L && elapsedSinceTrackLoad >= 4_000L) {
+                            isTrans = true
+                            fadeProg = (1f - (remainingMs.toFloat() / fadeMs)).coerceIn(0f, 1f)
+                            val outVol = (remainingMs.toFloat() / fadeMs).coerceIn(0.12f, 1.0f)
+                            try { player.volume = outVol } catch (_: Exception) {}
+
+                            if (!crossfadeTriggeredForCurrentTrack) {
+                                crossfadeTriggeredForCurrentTrack = true
+                                if (currentSettings.selectedAtmosphere != AtmosphereType.NONE && currentSettings.dynamicEffectsEnabled) {
+                                    activeVariant = atmosphereEngine.triggerTransitionEffect(currentSettings.selectedAtmosphere)
+                                    nextNonce += 1
+                                }
+                            }
+                            atmosphereEngine.updateCrossfadeMixEnvelope(
+                                isTransitioning = true,
+                                crossfadeProgress = fadeProg,
+                                isIncomingFadeIn = false
+                            )
+
+                            if (remainingMs <= 220L) {
+                                handleTrackCompletion()
+                                continue
+                            }
+                        } else {
+                            if (volumeFadeInJob?.isActive != true && player.volume != 1.0f) {
+                                try { player.volume = 1.0f } catch (_: Exception) {}
+                            }
+                            atmosphereEngine.updateCrossfadeMixEnvelope(
+                                isTransitioning = false,
+                                crossfadeProgress = 0f,
+                                isIncomingFadeIn = false
+                            )
+                        }
+                    } else {
+                        if (volumeFadeInJob?.isActive != true && player.volume != 1.0f) {
+                            try { player.volume = 1.0f } catch (_: Exception) {}
+                        }
+                        isTrans = pos in 0..1600L && currentSettings.selectedAtmosphere != AtmosphereType.NONE
+                        fadeProg = if (isTrans) (pos.toFloat() / 1600f).coerceIn(0f, 1f) else 0f
+                        atmosphereEngine.updateCrossfadeMixEnvelope(
+                            isTransitioning = isTrans,
+                            crossfadeProgress = fadeProg,
+                            isIncomingFadeIn = true
+                        )
+                    }
+
+                    val current = _playbackState.value
+                    if (abs(pos - current.positionMs) >= 650L ||
+                        effectiveDur != current.durationMs ||
+                        isTrans != current.isTransitioning ||
+                        abs(fadeProg - current.crossfadeProgress) >= 0.02f ||
+                        activeVariant != current.transitionVariant ||
+                        nextNonce != current.transitionVariationNonce ||
+                        bitPerfectActive != current.isBitPerfectActive
+                    ) {
+                        _playbackState.update {
+                            it.copy(
+                                positionMs = pos,
+                                durationMs = effectiveDur,
+                                isTransitioning = isTrans,
+                                crossfadeProgress = fadeProg,
+                                transitionAtmosphere = currentSettings.selectedAtmosphere,
+                                transitionVariant = activeVariant,
+                                transitionVariationNonce = nextNonce,
+                                isBitPerfectActive = bitPerfectActive
+                            )
+                        }
+                    }
+                    delay(if (isTrans) 180L else 750L)
+                } else {
+                    delay(750L)
+                }
+            }
+        }
+    }
+
+    private fun stopProgressTracker() {
+        progressJob?.cancel()
+        progressJob = null
+    }
+
+    /**
+     * Responds to ConnectivityManager network switch events (e.g. Wi-Fi to cellular during transit).
+     * Pre-emptively evicts stale socket pools, adjusts ExoPlayer buffer thresholds (15s Wi-Fi vs 35s-120s transit),
+     * and trims/re-attaches stalled audio streams before playback stalls can occur.
+     */
+    private fun handleNetworkSwitch(
+        oldState: NetworkConnectivityState,
+        newState: NetworkConnectivityState
+    ) {
+        val isCellularOrMetered = newState.type == NetworkType.CELLULAR || newState.isMetered
+        Log.i(
+            "MusicPlayerManager",
+            "Network switched from ${oldState.type} to ${newState.type} (metered=${newState.isMetered}). Pre-emptively adjusting ExoPlayer buffer..."
+        )
+
+        val networkTypeChanged = oldState.type != newState.type
+        val reconnectedFromOffline = !oldState.isConnected && newState.isConnected
+        val isGenuineTransportSwitch = networkTypeChanged || reconnectedFromOffline
+
+        // 1. Pre-emptively evict dead sockets ONLY on a genuine network transport switch / reconnect
+        // (avoid severing healthy OkHttp proxy streams during harmless cellular signal-bar updates)
+        if (isGenuineTransportSwitch) {
+            httpClient.connectionPool.evictAll()
+        }
+
+        // 2. Adjust ExoPlayer dynamic LoadControl buffer size:
+        // Wi-Fi: 15s-60s with 250ms startup
+        // Transit/Cellular: 35s-120s deep buffer with 500ms startup to survive handovers/tunnels
+        // Aggressive Recovery (when non-Wi-Fi signal history is mostly weak and network is now good): 90s-240s ultra-deep buffer
+        adaptiveLoadControl.setTransitMode(isCellularOrMetered)
+        adaptiveLoadControl.setAggressiveRecoveryBuffering(newState.shouldBufferAggressively)
+
+        val activeTrack = _playbackState.value.currentTrack
+        val bitPerfectActive = isEffectiveBitPerfectActive()
+        val recBitrate = resolveTargetBitrateForTrack(activeTrack)
+        val qualityLabel = resolveQualityLabelForTrack(activeTrack, recBitrate)
+        _playbackState.update {
+            it.copy(
+                networkType = newState.type.label,
+                isTransitBufferingActive = isCellularOrMetered || newState.shouldBufferAggressively,
+                adaptiveAudioQualityLabel = qualityLabel,
+                effectiveAudioBitrateKbps = recBitrate
+            )
+        }
+        if (newState.shouldBufferAggressively) {
+            prefetchNextTrackInQueue(maxLookahead = 6)
+        }
+
+        // 3. Pre-emptively flush stale allocator allocations only on transport switch
+        if (isGenuineTransportSwitch) {
+            adaptiveLoadControl.flushStaleBuffer()
+        }
+
+        // 4. Pre-emptively inspect current ExoPlayer buffer or switch to server-side transcoding on mobile data
+        if (!isGenuineTransportSwitch) return
+        runOnPlayerMainThread {
+            val player = exoPlayer ?: return@runOnPlayerMainThread
+            try {
+                if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) {
+                    if (networkTypeChanged &&
+                        activeTrack != null &&
+                        !isTrackAvailableOffline(activeTrack) &&
+                        currentSettings.alwaysTranscodeOnMobileData
+                    ) {
+                        val resumePos = try {
+                            (player.currentPosition.coerceAtLeast(0L) + transcodeSeekOffsetMs)
+                        } catch (_: Exception) {
+                            null
+                        } ?: _playbackState.value.positionMs
+                        val baseUpdatedUrl = getPlayableUrl(activeTrack)
+                        if (baseUpdatedUrl.isNotBlank() && baseUpdatedUrl != currentAttemptUrl) {
+                            val offsetSec = if (resumePos >= 2_000L) resumePos / 1000L else 0L
+                            val effectiveUpdatedUrl = if (offsetSec > 0L && baseUpdatedUrl.contains("/music/:/transcode/") && !baseUpdatedUrl.contains("offset=")) {
+                                "$baseUpdatedUrl&offset=$offsetSec"
+                            } else {
+                                baseUpdatedUrl
+                            }
+                            transcodeSeekOffsetMs = if (effectiveUpdatedUrl.contains("/music/:/transcode/") && offsetSec > 0L) {
+                                offsetSec * 1000L
+                            } else {
+                                0L
+                            }
+                            Log.i(
+                                "MusicPlayerManager",
+                                "Network switched (${oldState.type} -> ${newState.type}) with mobile transcoding active; switching stream quality seamlessly at ${resumePos}ms"
+                            )
+                            loadAndStart(effectiveUpdatedUrl, isFallback = true, startPositionMs = resumePos)
+                            return@runOnPlayerMainThread
+                        }
+                    }
+
+                    val bufferedMs = player.totalBufferedDuration
+                    val isNearStarvation = bufferedMs < 3500L || player.playbackState == Player.STATE_BUFFERING
+
+                    if (isNearStarvation) {
+                        Log.w(
+                            "MusicPlayerManager",
+                            "Playback buffer near starvation ($bufferedMs ms) during network switch. Pre-emptively re-seeking to avoid stall on severed socket..."
+                        )
+                        val currentPos = player.currentPosition.coerceAtLeast(0L)
+                        player.seekTo(currentPos)
+                    } else {
+                        Log.i(
+                            "MusicPlayerManager",
+                            "Playback protected by $bufferedMs ms buffer during network switch. Next segments will buffer via ${newState.type}."
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("MusicPlayerManager", "Error inspecting ExoPlayer buffer on network switch", e)
+            }
+        }
+
+        // 5. If switching from Wi-Fi to Cellular, server URL might be a local LAN IP.
+        // Proactively heal to candidate/remote URLs so subsequent fetches succeed.
+        if (oldState.type == NetworkType.WIFI && newState.type == NetworkType.CELLULAR && candidateUrls.isNotEmpty()) {
+            playerScope.launch(Dispatchers.IO) {
+                try {
+                    val isLanAddress = activeServerUrl.contains("192.168.") ||
+                        activeServerUrl.contains("10.") ||
+                        activeServerUrl.contains("172.16.") ||
+                        activeServerUrl.contains(".local")
+                    if (isLanAddress) {
+                        Log.i("MusicPlayerManager", "Switched to cellular from LAN server ($activeServerUrl). Probing candidate URLs...")
+                        val externalCandidate = candidateUrls.firstOrNull { !it.contains("192.168.") && !it.contains(".local") }
+                        val normalizedExternal = externalCandidate?.let { com.example.data.remote.PlexApiClient.normalizeServerUrl(it) }.orEmpty()
+                        if (normalizedExternal.isNotBlank()) {
+                            activeServerUrl = normalizedExternal
+                            onActiveServerHealed?.invoke(normalizedExternal)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("MusicPlayerManager", "Error updating server URL on network switch", e)
+                }
+            }
+        }
+    }
+
+    fun release() {
+        stopProgressTracker()
+        streamLoadJob?.cancel()
+        onTrackStarted = null
+        onTrackSkipped = null
+        onTrackCompleted = null
+        onRemoteToggleFavorite = null
+        onPlaybackModesChanged = null
+        onStreamUrlResolved = null
+        onActiveServerHealed = null
+        networkMonitor.onNetworkSwitched = null
+        networkMonitor.onAdaptiveBitrateChanged = null
+        audioCacheManager.onCandidateRouteRecovered = null
+        audioCacheManager.onResolveFreshStreamUrl = null
+        audioCacheManager.onTransferBandwidthSample = null
+        audioCacheManager.onSlowStreamDetected = null
+        networkMonitor.release()
+        audioCacheManager.release()
+        atmosphereEngine.release()
+        abandonMediaAudioFocus()
+        usbDacRouter.release()
+        mediaSessionController.release()
+        val oldPlayer = exoPlayer
+        exoPlayer = null
+        val releasePlayerBlock = {
+            try {
+                oldPlayer?.stop()
+                oldPlayer?.release()
+            } catch (_: Exception) {}
+            if (oldPlayer != null) {
+                com.example.data.memory.ZuneMemoryManager.watchReleasedObject(
+                    oldPlayer,
+                    "MusicPlayerManager ExoPlayer released"
+                )
+            }
+        }
+        val mainLooper = try { Looper.getMainLooper() } catch (_: Exception) { null }
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            releasePlayerBlock()
+        } else {
+            android.os.Handler(mainLooper).post(releasePlayerBlock)
+        }
+        playerScope.coroutineContext[Job]?.cancel()
+        com.example.data.memory.ZuneMemoryManager.watchReleasedObject(
+            this,
+            "MusicPlayerManager released"
+        )
+    }
+}

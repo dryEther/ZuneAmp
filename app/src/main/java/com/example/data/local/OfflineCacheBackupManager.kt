@@ -1,0 +1,1020 @@
+package com.example.data.local
+
+import android.content.Context
+import android.util.JsonReader
+import android.util.JsonToken
+import android.util.JsonWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+
+/**
+ * Durable file-backed snapshot manager for offline metadata cache, favorites, listening habits,
+ * pinned items, and indexed library catalog (`indexed_tracks`, `indexed_albums`, `indexed_artists`).
+ *
+ * Ensures that across APK / Google Play version updates, schema migrations, or server ID re-keying,
+ * the user's offline cache and synced library catalog are never lost.
+ */
+class OfflineCacheBackupManager(private val context: Context) {
+
+    private val backupFile: File
+        get() = File(context.filesDir, BACKUP_FILE_NAME)
+
+    private val tempBackupFile: File
+        get() = File(context.filesDir, "$BACKUP_FILE_NAME.tmp")
+
+    /**
+     * Writes a streaming JSON backup of all offline cache and indexed library tables.
+     */
+    suspend fun saveSnapshot(dao: PlexDao) = withContext(Dispatchers.IO) {
+        fileMutex.withLock {
+            runCatching {
+                val servers = dao.getAllServers()
+                val recentlyPlayed = dao.getCachedRecentlyPlayedMetadata(limit = 500)
+                val favorites = dao.getFavoriteTracks()
+                val habits = dao.getAllListeningHabits()
+                val pins = dao.getPinnedItems()
+                val albums = dao.getAllIndexedAlbumsDelta(limit = 1000, offset = 0)
+                val artists = dao.getAllIndexedArtistsDelta(limit = 1000, offset = 0)
+                val tracks = dao.getAllIndexedTracksDelta(limit = 2500, offset = 0)
+
+                // Don't overwrite a non-empty backup with a completely empty database
+                if (recentlyPlayed.isEmpty() && favorites.isEmpty() && tracks.isEmpty() && backupFile.exists() && backupFile.length() > 256L) {
+                    return@runCatching
+                }
+
+                FileOutputStream(tempBackupFile).use { fos ->
+                    BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), 32 * 1024).use { bw ->
+                        JsonWriter(bw).use { writer ->
+                            writer.writeSnapshot(
+                                servers = servers,
+                                recentlyPlayed = recentlyPlayed,
+                                favorites = favorites,
+                                habits = habits,
+                                pins = pins,
+                                albums = albums,
+                                artists = artists,
+                                tracks = tracks
+                            )
+                        }
+                    }
+                }
+
+                if (tempBackupFile.exists() && tempBackupFile.length() > 0L) {
+                    if (!tempBackupFile.renameTo(backupFile)) {
+                        tempBackupFile.copyTo(backupFile, overwrite = true)
+                        tempBackupFile.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks if Room's offline metadata cache or indexed catalog was cleared or orphaned (e.g. after
+     * a version update) and restores records from the persistent JSON backup in `filesDir`.
+     *
+     * @return true if any data was restored into Room.
+     */
+    suspend fun restoreIfNeeded(dao: PlexDao, activeServerId: String?): Boolean = withContext(Dispatchers.IO) {
+        fileMutex.withLock {
+            if (!backupFile.exists() || backupFile.length() <= 16L) {
+                if (!activeServerId.isNullOrBlank()) {
+                    runCatching { dao.consolidateOrphanedLibraryToServer(activeServerId) }
+                }
+                return@withLock false
+            }
+
+            val existingCacheCount = runCatching { dao.getCachedRecentlyPlayedCount() }.getOrDefault(0)
+            val existingTrackCount = runCatching { dao.getTotalIndexedTracksCount() }.getOrDefault(0)
+            val existingFavCount = runCatching { dao.getFavoriteRatingKeys().size }.getOrDefault(0)
+            val existingHabitsCount = runCatching { dao.getAllListeningHabits().size }.getOrDefault(0)
+
+            // If primary tables are already populated, just make sure orphaned serverIds are consolidated
+            if (existingCacheCount > 0 && existingTrackCount > 0) {
+                if (!activeServerId.isNullOrBlank()) {
+                    runCatching { dao.consolidateOrphanedLibraryToServer(activeServerId) }
+                }
+                return@withLock false
+            }
+
+            var restoredAny = false
+            runCatching {
+                FileInputStream(backupFile).use { fis ->
+                    BufferedReader(InputStreamReader(fis, Charsets.UTF_8), 32 * 1024).use { br ->
+                        JsonReader(br).use { reader ->
+                            restoredAny = reader.readAndRestoreSnapshot(
+                                dao = dao,
+                                activeServerId = activeServerId,
+                                restoreCache = existingCacheCount == 0,
+                                restoreFavorites = existingFavCount == 0,
+                                restoreHabits = existingHabitsCount == 0,
+                                restoreCatalog = existingTrackCount == 0
+                            )
+                        }
+                    }
+                }
+                if (!activeServerId.isNullOrBlank()) {
+                    dao.consolidateOrphanedLibraryToServer(activeServerId)
+                }
+            }
+            restoredAny
+        }
+    }
+
+    private fun JsonWriter.writeSnapshot(
+        servers: List<PlexServerEntity>,
+        recentlyPlayed: List<RecentlyPlayedMetadataCacheEntity>,
+        favorites: List<FavoriteTrackEntity>,
+        habits: List<TrackListeningHabitEntity>,
+        pins: List<PinnedItemEntity>,
+        albums: List<IndexedAlbumEntity>,
+        artists: List<IndexedArtistEntity>,
+        tracks: List<IndexedTrackEntity>
+    ) {
+        beginObject()
+        name("version").value(1)
+        name("savedAt").value(System.currentTimeMillis())
+
+        name("servers")
+        beginArray()
+        for (s in servers) {
+            beginObject()
+            name("id").value(s.id)
+            name("name").value(s.name)
+            name("serverUrl").value(s.serverUrl)
+            name("token").value(s.token)
+            name("isActive").value(s.isActive)
+            name("selectedSectionIds").value(s.selectedSectionIds)
+            name("availableSectionsJson").value(s.availableSectionsJson)
+            name("lastSyncedAt").value(s.lastSyncedAt)
+            name("backgroundSyncEnabled").value(s.backgroundSyncEnabled)
+            name("createdAt").value(s.createdAt)
+            endObject()
+        }
+        endArray()
+
+        name("recentlyPlayed")
+        beginArray()
+        for (c in recentlyPlayed) {
+            beginObject()
+            name("ratingKey").value(c.ratingKey)
+            name("serverId").value(c.serverId)
+            name("sectionId").value(c.sectionId)
+            name("parentRatingKey").value(c.parentRatingKey)
+            name("title").value(c.title)
+            name("artist").value(c.artist)
+            name("album").value(c.album)
+            name("durationMs").value(c.durationMs)
+            name("streamUrl").value(c.streamUrl)
+            name("thumbUrl").value(c.thumbUrl)
+            name("artistThumbUrl").value(c.artistThumbUrl)
+            name("year").value(c.year)
+            name("genre").value(c.genre)
+            name("bitrate").value(c.bitrate)
+            name("format").value(c.format)
+            name("trackIndex").value(c.trackIndex)
+            name("isFavorite").value(c.isFavorite)
+            name("lyrics").value(c.lyrics)
+            name("addedAt").value(c.addedAt)
+            name("lastPlayedAt").value(c.lastPlayedAt)
+            name("playCount").value(c.playCount)
+            name("skipCount").value(c.skipCount)
+            name("lastSkippedAt").value(c.lastSkippedAt)
+            name("cachedAt").value(c.cachedAt)
+            endObject()
+        }
+        endArray()
+
+        name("favorites")
+        beginArray()
+        for (f in favorites) {
+            beginObject()
+            name("ratingKey").value(f.ratingKey)
+            name("title").value(f.title)
+            name("artist").value(f.artist)
+            name("album").value(f.album)
+            name("durationMs").value(f.durationMs)
+            name("streamUrl").value(f.streamUrl)
+            name("thumbUrl").value(f.thumbUrl)
+            name("artistThumbUrl").value(f.artistThumbUrl)
+            name("addedAt").value(f.addedAt)
+            endObject()
+        }
+        endArray()
+
+        name("habits")
+        beginArray()
+        for (h in habits) {
+            beginObject()
+            name("ratingKey").value(h.ratingKey)
+            name("title").value(h.title)
+            name("artist").value(h.artist)
+            name("album").value(h.album)
+            name("playCount").value(h.playCount)
+            name("completionCount").value(h.completionCount)
+            name("skipCount").value(h.skipCount)
+            name("lastPlayedAt").value(h.lastPlayedAt)
+            name("lastSkippedAt").value(h.lastSkippedAt)
+            name("totalListenDurationMs").value(h.totalListenDurationMs)
+            name("updatedAt").value(h.updatedAt)
+            endObject()
+        }
+        endArray()
+
+        name("pins")
+        beginArray()
+        for (p in pins) {
+            beginObject()
+            name("itemId").value(p.itemId)
+            name("itemType").value(p.itemType)
+            name("title").value(p.title)
+            name("subtitle").value(p.subtitle)
+            name("thumbUrl").value(p.thumbUrl)
+            name("colorHex").value(p.colorHex)
+            name("pinnedAt").value(p.pinnedAt)
+            endObject()
+        }
+        endArray()
+
+        name("albums")
+        beginArray()
+        for (a in albums) {
+            beginObject()
+            name("serverId").value(a.serverId)
+            name("ratingKey").value(a.ratingKey)
+            name("sectionId").value(a.sectionId)
+            name("title").value(a.title)
+            name("artist").value(a.artist)
+            name("year").value(a.year)
+            name("thumbUrl").value(a.thumbUrl)
+            name("trackCount").value(a.trackCount)
+            name("genre").value(a.genre)
+            name("addedAt").value(a.addedAt)
+            name("lastViewedAt").value(a.lastViewedAt)
+            endObject()
+        }
+        endArray()
+
+        name("artists")
+        beginArray()
+        for (ar in artists) {
+            beginObject()
+            name("serverId").value(ar.serverId)
+            name("ratingKey").value(ar.ratingKey)
+            name("sectionId").value(ar.sectionId)
+            name("name").value(ar.name)
+            name("thumbUrl").value(ar.thumbUrl)
+            name("bio").value(ar.bio)
+            name("albumCount").value(ar.albumCount)
+            name("trackCount").value(ar.trackCount)
+            endObject()
+        }
+        endArray()
+
+        name("tracks")
+        beginArray()
+        for (t in tracks) {
+            beginObject()
+            name("serverId").value(t.serverId)
+            name("ratingKey").value(t.ratingKey)
+            name("sectionId").value(t.sectionId)
+            name("parentRatingKey").value(t.parentRatingKey)
+            name("title").value(t.title)
+            name("artist").value(t.artist)
+            name("album").value(t.album)
+            name("durationMs").value(t.durationMs)
+            name("streamUrl").value(t.streamUrl)
+            name("thumbUrl").value(t.thumbUrl)
+            name("artistThumbUrl").value(t.artistThumbUrl)
+            name("year").value(t.year)
+            name("genre").value(t.genre)
+            name("bitrate").value(t.bitrate)
+            name("format").value(t.format)
+            name("trackIndex").value(t.trackIndex)
+            name("addedAt").value(t.addedAt)
+            name("lastViewedAt").value(t.lastViewedAt)
+            name("viewCount").value(t.viewCount)
+            name("skipCount").value(t.skipCount)
+            name("lastSkippedAt").value(t.lastSkippedAt)
+            name("isFavorite").value(t.isFavorite)
+            name("lyrics").value(t.lyrics)
+            endObject()
+        }
+        endArray()
+
+        endObject()
+    }
+
+    private suspend fun JsonReader.readAndRestoreSnapshot(
+        dao: PlexDao,
+        activeServerId: String?,
+        restoreCache: Boolean,
+        restoreFavorites: Boolean,
+        restoreHabits: Boolean,
+        restoreCatalog: Boolean
+    ): Boolean {
+        if (peek() != JsonToken.BEGIN_OBJECT) return false
+        var restoredAny = false
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "servers" -> {
+                    val existingServers = dao.getAllServers()
+                    if (existingServers.isEmpty() && peek() == JsonToken.BEGIN_ARRAY) {
+                        beginArray()
+                        while (hasNext()) {
+                            val s = readServerEntity()
+                            if (s != null) {
+                                dao.upsertServer(s)
+                                restoredAny = true
+                            }
+                        }
+                        endArray()
+                    } else {
+                        skipValue()
+                    }
+                }
+                "recentlyPlayed" -> {
+                    if (restoreCache && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<RecentlyPlayedMetadataCacheEntity>(128)
+                        beginArray()
+                        while (hasNext()) {
+                            val item = readRecentlyPlayedEntity(activeServerId)
+                            if (item != null) {
+                                batch.add(item)
+                                if (batch.size >= 200) {
+                                    dao.upsertCachedRecentlyPlayedBatch(batch)
+                                    batch.clear()
+                                    restoredAny = true
+                                }
+                            }
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertCachedRecentlyPlayedBatch(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "favorites" -> {
+                    if (restoreFavorites && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<FavoriteTrackEntity>(64)
+                        beginArray()
+                        while (hasNext()) {
+                            val fav = readFavoriteEntity()
+                            if (fav != null) batch.add(fav)
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertFavoritesBatch(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "habits" -> {
+                    if (restoreHabits && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<TrackListeningHabitEntity>(128)
+                        beginArray()
+                        while (hasNext()) {
+                            val habit = readHabitEntity()
+                            if (habit != null) batch.add(habit)
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertListeningHabitsBatch(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "pins" -> {
+                    if (peek() == JsonToken.BEGIN_ARRAY) {
+                        val existingPins = dao.getPinnedItems()
+                        if (existingPins.isEmpty()) {
+                            val batch = ArrayList<PinnedItemEntity>(32)
+                            beginArray()
+                            while (hasNext()) {
+                                val pin = readPinEntity()
+                                if (pin != null) batch.add(pin)
+                            }
+                            endArray()
+                            if (batch.isNotEmpty()) {
+                                dao.upsertPinsBatch(batch)
+                                restoredAny = true
+                            }
+                        } else {
+                            skipValue()
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "albums" -> {
+                    if (restoreCatalog && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<IndexedAlbumEntity>(250)
+                        beginArray()
+                        while (hasNext()) {
+                            val alb = readAlbumEntity(activeServerId)
+                            if (alb != null) {
+                                batch.add(alb)
+                                if (batch.size >= 250) {
+                                    dao.upsertIndexedAlbums(batch)
+                                    batch.clear()
+                                    restoredAny = true
+                                }
+                            }
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertIndexedAlbums(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "artists" -> {
+                    if (restoreCatalog && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<IndexedArtistEntity>(250)
+                        beginArray()
+                        while (hasNext()) {
+                            val art = readArtistEntity(activeServerId)
+                            if (art != null) {
+                                batch.add(art)
+                                if (batch.size >= 250) {
+                                    dao.upsertIndexedArtists(batch)
+                                    batch.clear()
+                                    restoredAny = true
+                                }
+                            }
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertIndexedArtists(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "tracks" -> {
+                    if (restoreCatalog && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<IndexedTrackEntity>(400)
+                        beginArray()
+                        while (hasNext()) {
+                            val trk = readTrackEntity(activeServerId)
+                            if (trk != null) {
+                                batch.add(trk)
+                                if (batch.size >= 400) {
+                                    dao.upsertIndexedTracks(batch)
+                                    batch.clear()
+                                    restoredAny = true
+                                }
+                            }
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertIndexedTracks(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                else -> skipValue()
+            }
+        }
+        endObject()
+        return restoredAny
+    }
+
+    private fun JsonReader.readServerEntity(): PlexServerEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var id = ""
+        var name = "Plex Media Server"
+        var serverUrl = ""
+        var token = ""
+        var isActive = false
+        var selectedSectionIds = "1"
+        var availableSectionsJson = ""
+        var lastSyncedAt = 0L
+        var backgroundSyncEnabled = true
+        var createdAt = System.currentTimeMillis()
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "id" -> id = nextStringOrDefault("")
+                "name" -> name = nextStringOrDefault("Plex Media Server")
+                "serverUrl" -> serverUrl = nextStringOrDefault("")
+                "token" -> token = nextStringOrDefault("")
+                "isActive" -> isActive = nextBooleanOrDefault(false)
+                "selectedSectionIds" -> selectedSectionIds = nextStringOrDefault("1")
+                "availableSectionsJson" -> availableSectionsJson = nextStringOrDefault("")
+                "lastSyncedAt" -> lastSyncedAt = nextLongOrDefault(0L)
+                "backgroundSyncEnabled" -> backgroundSyncEnabled = nextBooleanOrDefault(true)
+                "createdAt" -> createdAt = nextLongOrDefault(createdAt)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (id.isBlank() || serverUrl.isBlank()) return null
+        return PlexServerEntity(
+            id = id,
+            name = name,
+            serverUrl = serverUrl,
+            token = token,
+            isActive = isActive,
+            selectedSectionIds = selectedSectionIds,
+            availableSectionsJson = availableSectionsJson,
+            lastSyncedAt = lastSyncedAt,
+            backgroundSyncEnabled = backgroundSyncEnabled,
+            createdAt = createdAt
+        )
+    }
+
+    private fun JsonReader.readRecentlyPlayedEntity(activeServerId: String?): RecentlyPlayedMetadataCacheEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var ratingKey = ""
+        var serverId = activeServerId ?: "local"
+        var sectionId = "1"
+        var parentRatingKey = ""
+        var title = ""
+        var artist = ""
+        var album = ""
+        var durationMs = 0L
+        var streamUrl = ""
+        var thumbUrl = ""
+        var artistThumbUrl = ""
+        var year = 0
+        var genre = "Music"
+        var bitrate = "Direct Play"
+        var format = "Direct Play"
+        var trackIndex = 1
+        var isFavorite = false
+        var lyrics = ""
+        var addedAt = 0L
+        var lastPlayedAt = 0L
+        var playCount = 1
+        var skipCount = 0
+        var lastSkippedAt = 0L
+        var cachedAt = System.currentTimeMillis()
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "ratingKey" -> ratingKey = nextStringOrDefault("")
+                "serverId" -> serverId = nextStringOrDefault(serverId)
+                "sectionId" -> sectionId = nextStringOrDefault("1")
+                "parentRatingKey" -> parentRatingKey = nextStringOrDefault("")
+                "title" -> title = nextStringOrDefault("")
+                "artist" -> artist = nextStringOrDefault("")
+                "album" -> album = nextStringOrDefault("")
+                "durationMs" -> durationMs = nextLongOrDefault(0L)
+                "streamUrl" -> streamUrl = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "artistThumbUrl" -> artistThumbUrl = nextStringOrDefault("")
+                "year" -> year = nextIntOrDefault(0)
+                "genre" -> genre = nextStringOrDefault("Music")
+                "bitrate" -> bitrate = nextStringOrDefault("Direct Play")
+                "format" -> format = nextStringOrDefault("Direct Play")
+                "trackIndex" -> trackIndex = nextIntOrDefault(1)
+                "isFavorite" -> isFavorite = nextBooleanOrDefault(false)
+                "lyrics" -> lyrics = nextStringOrDefault("")
+                "addedAt" -> addedAt = nextLongOrDefault(0L)
+                "lastPlayedAt" -> lastPlayedAt = nextLongOrDefault(0L)
+                "playCount" -> playCount = nextIntOrDefault(1)
+                "skipCount" -> skipCount = nextIntOrDefault(0)
+                "lastSkippedAt" -> lastSkippedAt = nextLongOrDefault(0L)
+                "cachedAt" -> cachedAt = nextLongOrDefault(cachedAt)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (ratingKey.isBlank()) return null
+        val resolvedServerId = if (!activeServerId.isNullOrBlank() && serverId != "local") activeServerId else serverId
+        return RecentlyPlayedMetadataCacheEntity(
+            ratingKey = ratingKey,
+            serverId = resolvedServerId,
+            sectionId = sectionId,
+            parentRatingKey = parentRatingKey,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            streamUrl = streamUrl,
+            thumbUrl = thumbUrl,
+            artistThumbUrl = artistThumbUrl,
+            year = year,
+            genre = genre,
+            bitrate = bitrate,
+            format = format,
+            trackIndex = trackIndex,
+            isFavorite = isFavorite,
+            lyrics = lyrics,
+            addedAt = addedAt,
+            lastPlayedAt = lastPlayedAt,
+            playCount = playCount,
+            skipCount = skipCount,
+            lastSkippedAt = lastSkippedAt,
+            cachedAt = cachedAt
+        )
+    }
+
+    private fun JsonReader.readFavoriteEntity(): FavoriteTrackEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var ratingKey = ""
+        var title = ""
+        var artist = ""
+        var album = ""
+        var durationMs = 0L
+        var streamUrl = ""
+        var thumbUrl = ""
+        var artistThumbUrl = ""
+        var addedAt = System.currentTimeMillis()
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "ratingKey" -> ratingKey = nextStringOrDefault("")
+                "title" -> title = nextStringOrDefault("")
+                "artist" -> artist = nextStringOrDefault("")
+                "album" -> album = nextStringOrDefault("")
+                "durationMs" -> durationMs = nextLongOrDefault(0L)
+                "streamUrl" -> streamUrl = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "artistThumbUrl" -> artistThumbUrl = nextStringOrDefault("")
+                "addedAt" -> addedAt = nextLongOrDefault(addedAt)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (ratingKey.isBlank()) return null
+        return FavoriteTrackEntity(
+            ratingKey = ratingKey,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            streamUrl = streamUrl,
+            thumbUrl = thumbUrl,
+            artistThumbUrl = artistThumbUrl,
+            addedAt = addedAt
+        )
+    }
+
+    private fun JsonReader.readHabitEntity(): TrackListeningHabitEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var ratingKey = ""
+        var title = ""
+        var artist = ""
+        var album = ""
+        var playCount = 0
+        var completionCount = 0
+        var skipCount = 0
+        var lastPlayedAt = 0L
+        var lastSkippedAt = 0L
+        var totalListenDurationMs = 0L
+        var updatedAt = System.currentTimeMillis()
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "ratingKey" -> ratingKey = nextStringOrDefault("")
+                "title" -> title = nextStringOrDefault("")
+                "artist" -> artist = nextStringOrDefault("")
+                "album" -> album = nextStringOrDefault("")
+                "playCount" -> playCount = nextIntOrDefault(0)
+                "completionCount" -> completionCount = nextIntOrDefault(0)
+                "skipCount" -> skipCount = nextIntOrDefault(0)
+                "lastPlayedAt" -> lastPlayedAt = nextLongOrDefault(0L)
+                "lastSkippedAt" -> lastSkippedAt = nextLongOrDefault(0L)
+                "totalListenDurationMs" -> totalListenDurationMs = nextLongOrDefault(0L)
+                "updatedAt" -> updatedAt = nextLongOrDefault(updatedAt)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (ratingKey.isBlank()) return null
+        return TrackListeningHabitEntity(
+            ratingKey = ratingKey,
+            title = title,
+            artist = artist,
+            album = album,
+            playCount = playCount,
+            completionCount = completionCount,
+            skipCount = skipCount,
+            lastPlayedAt = lastPlayedAt,
+            lastSkippedAt = lastSkippedAt,
+            totalListenDurationMs = totalListenDurationMs,
+            updatedAt = updatedAt
+        )
+    }
+
+    private fun JsonReader.readPinEntity(): PinnedItemEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var itemId = ""
+        var itemType = "ALBUM"
+        var title = ""
+        var subtitle = ""
+        var thumbUrl = ""
+        var colorHex = 0xFFEC008CL
+        var pinnedAt = System.currentTimeMillis()
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "itemId" -> itemId = nextStringOrDefault("")
+                "itemType" -> itemType = nextStringOrDefault("ALBUM")
+                "title" -> title = nextStringOrDefault("")
+                "subtitle" -> subtitle = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "colorHex" -> colorHex = nextLongOrDefault(colorHex)
+                "pinnedAt" -> pinnedAt = nextLongOrDefault(pinnedAt)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (itemId.isBlank()) return null
+        return PinnedItemEntity(
+            itemId = itemId,
+            itemType = itemType,
+            title = title,
+            subtitle = subtitle,
+            thumbUrl = thumbUrl,
+            colorHex = colorHex,
+            pinnedAt = pinnedAt
+        )
+    }
+
+    private fun JsonReader.readAlbumEntity(activeServerId: String?): IndexedAlbumEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var serverId = activeServerId ?: ""
+        var ratingKey = ""
+        var sectionId = "1"
+        var title = ""
+        var artist = ""
+        var year = 0
+        var thumbUrl = ""
+        var trackCount = 0
+        var genre = ""
+        var addedAt = 0L
+        var lastViewedAt = 0L
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "serverId" -> serverId = nextStringOrDefault(serverId)
+                "ratingKey" -> ratingKey = nextStringOrDefault("")
+                "sectionId" -> sectionId = nextStringOrDefault("1")
+                "title" -> title = nextStringOrDefault("")
+                "artist" -> artist = nextStringOrDefault("")
+                "year" -> year = nextIntOrDefault(0)
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "trackCount" -> trackCount = nextIntOrDefault(0)
+                "genre" -> genre = nextStringOrDefault("")
+                "addedAt" -> addedAt = nextLongOrDefault(0L)
+                "lastViewedAt" -> lastViewedAt = nextLongOrDefault(0L)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        val resolvedServerId = if (serverId.isNotBlank()) serverId else (activeServerId ?: "")
+        if (resolvedServerId.isBlank() || ratingKey.isBlank()) return null
+        return IndexedAlbumEntity(
+            serverId = resolvedServerId,
+            ratingKey = ratingKey,
+            sectionId = sectionId,
+            title = title,
+            artist = artist,
+            year = year,
+            thumbUrl = thumbUrl,
+            trackCount = trackCount,
+            genre = genre,
+            addedAt = addedAt,
+            lastViewedAt = lastViewedAt
+        )
+    }
+
+    private fun JsonReader.readArtistEntity(activeServerId: String?): IndexedArtistEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var serverId = activeServerId ?: ""
+        var ratingKey = ""
+        var sectionId = "1"
+        var name = ""
+        var thumbUrl = ""
+        var bio = ""
+        var albumCount = 0
+        var trackCount = 0
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "serverId" -> serverId = nextStringOrDefault(serverId)
+                "ratingKey" -> ratingKey = nextStringOrDefault("")
+                "sectionId" -> sectionId = nextStringOrDefault("1")
+                "name" -> name = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "bio" -> bio = nextStringOrDefault("")
+                "albumCount" -> albumCount = nextIntOrDefault(0)
+                "trackCount" -> trackCount = nextIntOrDefault(0)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        val resolvedServerId = if (serverId.isNotBlank()) serverId else (activeServerId ?: "")
+        if (resolvedServerId.isBlank() || ratingKey.isBlank()) return null
+        return IndexedArtistEntity(
+            serverId = resolvedServerId,
+            ratingKey = ratingKey,
+            sectionId = sectionId,
+            name = name,
+            thumbUrl = thumbUrl,
+            bio = bio,
+            albumCount = albumCount,
+            trackCount = trackCount
+        )
+    }
+
+    private fun JsonReader.readTrackEntity(activeServerId: String?): IndexedTrackEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var serverId = activeServerId ?: ""
+        var ratingKey = ""
+        var sectionId = "1"
+        var parentRatingKey = ""
+        var title = ""
+        var artist = ""
+        var album = ""
+        var durationMs = 0L
+        var streamUrl = ""
+        var thumbUrl = ""
+        var artistThumbUrl = ""
+        var year = 0
+        var genre = "Music"
+        var bitrate = "Direct Play"
+        var format = "Direct Play"
+        var trackIndex = 1
+        var addedAt = 0L
+        var lastViewedAt = 0L
+        var viewCount = 0
+        var skipCount = 0
+        var lastSkippedAt = 0L
+        var isFavorite = false
+        var lyrics = ""
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "serverId" -> serverId = nextStringOrDefault(serverId)
+                "ratingKey" -> ratingKey = nextStringOrDefault("")
+                "sectionId" -> sectionId = nextStringOrDefault("1")
+                "parentRatingKey" -> parentRatingKey = nextStringOrDefault("")
+                "title" -> title = nextStringOrDefault("")
+                "artist" -> artist = nextStringOrDefault("")
+                "album" -> album = nextStringOrDefault("")
+                "durationMs" -> durationMs = nextLongOrDefault(0L)
+                "streamUrl" -> streamUrl = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "artistThumbUrl" -> artistThumbUrl = nextStringOrDefault("")
+                "year" -> year = nextIntOrDefault(0)
+                "genre" -> genre = nextStringOrDefault("Music")
+                "bitrate" -> bitrate = nextStringOrDefault("Direct Play")
+                "format" -> format = nextStringOrDefault("Direct Play")
+                "trackIndex" -> trackIndex = nextIntOrDefault(1)
+                "addedAt" -> addedAt = nextLongOrDefault(0L)
+                "lastViewedAt" -> lastViewedAt = nextLongOrDefault(0L)
+                "viewCount" -> viewCount = nextIntOrDefault(0)
+                "skipCount" -> skipCount = nextIntOrDefault(0)
+                "lastSkippedAt" -> lastSkippedAt = nextLongOrDefault(0L)
+                "isFavorite" -> isFavorite = nextBooleanOrDefault(false)
+                "lyrics" -> lyrics = nextStringOrDefault("")
+                else -> skipValue()
+            }
+        }
+        endObject()
+        val resolvedServerId = if (serverId.isNotBlank()) serverId else (activeServerId ?: "")
+        if (resolvedServerId.isBlank() || ratingKey.isBlank()) return null
+        return IndexedTrackEntity(
+            serverId = resolvedServerId,
+            ratingKey = ratingKey,
+            sectionId = sectionId,
+            parentRatingKey = parentRatingKey,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            streamUrl = streamUrl,
+            thumbUrl = thumbUrl,
+            artistThumbUrl = artistThumbUrl,
+            year = year,
+            genre = genre,
+            bitrate = bitrate,
+            format = format,
+            trackIndex = trackIndex,
+            addedAt = addedAt,
+            lastViewedAt = lastViewedAt,
+            viewCount = viewCount,
+            skipCount = skipCount,
+            lastSkippedAt = lastSkippedAt,
+            isFavorite = isFavorite,
+            lyrics = lyrics
+        )
+    }
+
+    private fun JsonReader.nextStringOrDefault(default: String): String {
+        return when (peek()) {
+            JsonToken.STRING -> nextString()
+            JsonToken.NUMBER -> nextString()
+            JsonToken.BOOLEAN -> nextBoolean().toString()
+            JsonToken.NULL -> {
+                nextNull()
+                default
+            }
+            else -> {
+                skipValue()
+                default
+            }
+        }
+    }
+
+    private fun JsonReader.nextLongOrDefault(default: Long): Long {
+        return when (peek()) {
+            JsonToken.NUMBER -> runCatching { nextLong() }.getOrDefault(default)
+            JsonToken.STRING -> nextString().toLongOrNull() ?: default
+            JsonToken.NULL -> {
+                nextNull()
+                default
+            }
+            else -> {
+                skipValue()
+                default
+            }
+        }
+    }
+
+    private fun JsonReader.nextIntOrDefault(default: Int): Int {
+        return when (peek()) {
+            JsonToken.NUMBER -> runCatching { nextInt() }.getOrDefault(default)
+            JsonToken.STRING -> nextString().toIntOrNull() ?: default
+            JsonToken.NULL -> {
+                nextNull()
+                default
+            }
+            else -> {
+                skipValue()
+                default
+            }
+        }
+    }
+
+    private fun JsonReader.nextBooleanOrDefault(default: Boolean): Boolean {
+        return when (peek()) {
+            JsonToken.BOOLEAN -> nextBoolean()
+            JsonToken.STRING -> nextString().toBooleanStrictOrNull() ?: default
+            JsonToken.NUMBER -> nextInt() != 0
+            JsonToken.NULL -> {
+                nextNull()
+                default
+            }
+            else -> {
+                skipValue()
+                default
+            }
+        }
+    }
+
+    companion object {
+        private const val BACKUP_FILE_NAME = "zune_offline_cache_backup_v1.json"
+        private val fileMutex = Mutex()
+    }
+}

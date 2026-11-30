@@ -1,0 +1,294 @@
+package com.example.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Permanent SharedPreferences storage for connected Plex servers and account credentials.
+ * Preserves server URLs, tokens, and active account state across app restarts, kills,
+ * process terminations, and Room database migrations.
+ * Data is only removed when the user explicitly clicks "Remove Server" or clears Android App Data.
+ */
+class PlexServerStorage(context: Context) {
+
+    private val prefs: SharedPreferences = context.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    companion object {
+        private const val PREFS_NAME = "plex_server_connections_v1"
+        private const val KEY_SERVERS_JSON = "saved_servers_json"
+        private const val KEY_ACTIVE_SERVER_ID = "active_server_id"
+        private const val KEY_PERSISTENT_CLIENT_ID = "persistent_plex_client_identifier_v1"
+        private const val KEY_PERSISTENT_MEDIA_SESSION_ID = "persistent_plex_media_session_id_v1"
+        const val DEFAULT_FALLBACK_CLIENT_ID = "zune-plexamp-android-app"
+        const val DEFAULT_FALLBACK_MEDIA_SESSION_ID = "zune-plexamp-android-app_media_session"
+
+        @Volatile
+        private var cachedPersistentClientId: String? = null
+
+        @Volatile
+        private var cachedPersistentMediaSessionId: String? = null
+
+        /**
+         * Returns a single, stable `X-Plex-Client-Identifier` for this app installation,
+         * generated once and persisted in SharedPreferences so Plex never sees the app as
+         * a new device on every song playback or session.
+         */
+        @Synchronized
+        fun getOrCreatePersistentClientIdentifier(context: Context? = null): String {
+            cachedPersistentClientId?.takeIf { it.isNotBlank() }?.let { return it }
+            if (context == null) return DEFAULT_FALLBACK_CLIENT_ID
+            return try {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val existing = prefs.getString(KEY_PERSISTENT_CLIENT_ID, null)?.trim()
+                if (!existing.isNullOrBlank()) {
+                    cachedPersistentClientId = existing
+                    existing
+                } else {
+                    val generated = "zune-plexamp-" + java.util.UUID.randomUUID().toString()
+                    prefs.edit().putString(KEY_PERSISTENT_CLIENT_ID, generated).commit()
+                    cachedPersistentClientId = generated
+                    generated
+                }
+            } catch (_: Exception) {
+                DEFAULT_FALLBACK_CLIENT_ID
+            }
+        }
+
+        /**
+         * Returns a single, persistent Plex playback/transcode media session identifier for this
+         * installation so Plex Server reuses one continuous playback session across track changes
+         * instead of performing a new session handshake on every track.
+         */
+        @Synchronized
+        fun getOrCreatePersistentMediaSessionId(context: Context? = null): String {
+            cachedPersistentMediaSessionId?.takeIf { it.isNotBlank() }?.let { return it }
+            val clientId = getOrCreatePersistentClientIdentifier(context)
+            if (context == null) return "${clientId}_media_session"
+            return try {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val existing = prefs.getString(KEY_PERSISTENT_MEDIA_SESSION_ID, null)?.trim()
+                val expectedPrefix = clientId
+                if (!existing.isNullOrBlank() && existing.startsWith(expectedPrefix)) {
+                    cachedPersistentMediaSessionId = existing
+                    existing
+                } else {
+                    val generated = "${clientId}_media_session"
+                    prefs.edit().putString(KEY_PERSISTENT_MEDIA_SESSION_ID, generated).commit()
+                    cachedPersistentMediaSessionId = generated
+                    generated
+                }
+            } catch (_: Exception) {
+                "${clientId}_media_session"
+            }
+        }
+    }
+
+    /**
+     * Returns the persistent `X-Plex-Client-Identifier` for this device installation.
+     */
+    @Synchronized
+    fun getOrCreateClientIdentifier(): String {
+        cachedPersistentClientId?.takeIf { it.isNotBlank() }?.let { return it }
+        val existing = prefs.getString(KEY_PERSISTENT_CLIENT_ID, null)?.trim()
+        if (!existing.isNullOrBlank()) {
+            cachedPersistentClientId = existing
+            return existing
+        }
+        val generated = "zune-plexamp-" + java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_PERSISTENT_CLIENT_ID, generated).commit()
+        cachedPersistentClientId = generated
+        return generated
+    }
+
+    /**
+     * Retrieves all saved server accounts from persistent App Data.
+     */
+    @Synchronized
+    fun getAllServers(): List<PlexServerEntity> {
+        val json = prefs.getString(KEY_SERVERS_JSON, null)
+        if (json.isNullOrBlank()) return emptyList()
+
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, null)
+        val list = mutableListOf<PlexServerEntity>()
+        try {
+            val array = JSONArray(json)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val id = obj.optString("id", "")
+                if (id.isBlank()) continue
+
+                val entity = PlexServerEntity(
+                    id = id,
+                    name = obj.optString("name", "Plex Media Server"),
+                    serverUrl = obj.optString("serverUrl", ""),
+                    token = obj.optString("token", ""),
+                    selectedSectionIds = obj.optString("selectedSectionIds", "1"),
+                    availableSectionsJson = obj.optString("availableSectionsJson", "[]"),
+                    isActive = if (!activeId.isNullOrBlank()) id == activeId else obj.optBoolean("isActive", false),
+                    backgroundSyncEnabled = obj.optBoolean("backgroundSyncEnabled", true),
+                    lastSyncedAt = obj.optLong("lastSyncedAt", 0L),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+                list.add(entity)
+            }
+        } catch (e: Exception) {
+            Log.e("PlexServerStorage", "Error reading saved servers from App Data", e)
+        }
+        return list
+    }
+
+    /**
+     * Gets the currently active Plex server, or the first configured server if none is marked active.
+     */
+    @Synchronized
+    fun getActiveServer(): PlexServerEntity? {
+        val servers = getAllServers()
+        if (servers.isEmpty()) return null
+
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, null)
+        val matched = servers.firstOrNull { it.id == activeId } ?: servers.firstOrNull { it.isActive } ?: servers.first()
+        if (activeId != matched.id) {
+            prefs.edit().putString(KEY_ACTIVE_SERVER_ID, matched.id).commit()
+        }
+        return matched.copy(isActive = true)
+    }
+
+    /**
+     * Saves or updates a Plex server connection in persistent App Data with immediate disk flush.
+     */
+    @Synchronized
+    fun saveServer(server: PlexServerEntity) {
+        val currentServers = getAllServers().toMutableList()
+        val index = currentServers.indexOfFirst { it.id == server.id }
+        if (index >= 0) {
+            currentServers[index] = server
+        } else {
+            currentServers.add(server)
+        }
+
+        val activeId = if (server.isActive || currentServers.size == 1) server.id else prefs.getString(KEY_ACTIVE_SERVER_ID, server.id)
+        persistServersList(currentServers, activeId)
+    }
+
+    /**
+     * Sets which server is active.
+     */
+    @Synchronized
+    fun setActiveServerId(serverId: String) {
+        val currentServers = getAllServers().map {
+            it.copy(isActive = it.id == serverId)
+        }
+        persistServersList(currentServers, serverId)
+    }
+
+    /**
+     * Updates selected library sections for a server.
+     */
+    @Synchronized
+    fun updateSelectedSections(serverId: String, sectionsStr: String) {
+        val currentServers = getAllServers().map {
+            if (it.id == serverId) it.copy(selectedSectionIds = sectionsStr) else it
+        }
+        persistServersList(currentServers, prefs.getString(KEY_ACTIVE_SERVER_ID, null))
+    }
+
+    /**
+     * Updates available sections JSON for a server.
+     */
+    @Synchronized
+    fun updateAvailableSections(serverId: String, sectionsJson: String) {
+        val currentServers = getAllServers().map {
+            if (it.id == serverId) it.copy(availableSectionsJson = sectionsJson) else it
+        }
+        persistServersList(currentServers, prefs.getString(KEY_ACTIVE_SERVER_ID, null))
+    }
+
+    /**
+     * Updates last synced timestamp.
+     */
+    @Synchronized
+    fun updateLastSynced(serverId: String, timestamp: Long) {
+        val currentServers = getAllServers().map {
+            if (it.id == serverId) it.copy(lastSyncedAt = timestamp) else it
+        }
+        persistServersList(currentServers, prefs.getString(KEY_ACTIVE_SERVER_ID, null))
+    }
+
+    /**
+     * Updates background sync toggle.
+     */
+    @Synchronized
+    fun updateBackgroundSync(serverId: String, enabled: Boolean) {
+        val currentServers = getAllServers().map {
+            if (it.id == serverId) it.copy(backgroundSyncEnabled = enabled) else it
+        }
+        persistServersList(currentServers, prefs.getString(KEY_ACTIVE_SERVER_ID, null))
+    }
+
+    /**
+     * Disconnects/removes a server permanently from App Data.
+     */
+    @Synchronized
+    fun removeServer(serverId: String) {
+        val remaining = getAllServers().filter { it.id != serverId }
+        val currentActiveId = prefs.getString(KEY_ACTIVE_SERVER_ID, null)
+        val newActiveId = if (currentActiveId == serverId) {
+            remaining.firstOrNull()?.id
+        } else {
+            currentActiveId
+        }
+        persistServersList(remaining, newActiveId)
+    }
+
+    /**
+     * Clears all servers from App Data.
+     */
+    @Synchronized
+    fun clearAll() {
+        val clientId = prefs.getString(KEY_PERSISTENT_CLIENT_ID, cachedPersistentClientId)
+        val editor = prefs.edit().clear()
+        if (!clientId.isNullOrBlank()) {
+            editor.putString(KEY_PERSISTENT_CLIENT_ID, clientId)
+        }
+        editor.commit()
+    }
+
+    private fun persistServersList(servers: List<PlexServerEntity>, activeServerId: String?) {
+        try {
+            val array = JSONArray()
+            for (s in servers) {
+                val obj = JSONObject()
+                obj.put("id", s.id)
+                obj.put("name", s.name)
+                obj.put("serverUrl", s.serverUrl)
+                obj.put("token", s.token)
+                obj.put("selectedSectionIds", s.selectedSectionIds)
+                obj.put("availableSectionsJson", s.availableSectionsJson)
+                obj.put("isActive", s.id == activeServerId)
+                obj.put("backgroundSyncEnabled", s.backgroundSyncEnabled)
+                obj.put("lastSyncedAt", s.lastSyncedAt)
+                obj.put("createdAt", s.createdAt)
+                array.put(obj)
+            }
+
+            prefs.edit()
+                .putString(KEY_SERVERS_JSON, array.toString())
+                .apply {
+                    if (activeServerId != null) {
+                        putString(KEY_ACTIVE_SERVER_ID, activeServerId)
+                    } else {
+                        remove(KEY_ACTIVE_SERVER_ID)
+                    }
+                }
+                .commit() // Synchronous disk commit
+        } catch (e: Exception) {
+            Log.e("PlexServerStorage", "Error persisting servers to App Data", e)
+        }
+    }
+}

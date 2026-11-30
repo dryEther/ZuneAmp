@@ -1,0 +1,167 @@
+package com.example.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.example.model.AtmosphereType
+import com.example.model.DjMode
+import com.example.model.OpenAiProviderConfig
+import com.example.model.PlaybackSettings
+import com.example.model.ProgressBarStyle
+import com.example.model.RepeatMode
+
+/**
+ * Permanent SharedPreferences storage for Playback Settings, including Shuffle, Repeat,
+ * Crossfade duration, Guest DJ mode, and background Atmosphere selection. Preserved across app restarts.
+ */
+class PlaybackSettingsStorage(context: Context) {
+
+    private val prefs: SharedPreferences = context.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    companion object {
+        private const val PREFS_NAME = "zune_playback_settings_v1"
+        private const val KEY_CROSSFADE_ENABLED = "crossfade_enabled"
+        private const val KEY_CROSSFADE_DURATION = "crossfade_duration"
+        private const val KEY_ATMOSPHERE_TYPE = "atmosphere_type"
+        private const val KEY_ATMOSPHERE_VOLUME = "atmosphere_volume"
+        private const val KEY_DYNAMIC_EFFECTS = "dynamic_effects_enabled"
+        private const val KEY_DYNAMIC_BACKDROP_BLUR = "dynamic_backdrop_blur_enabled"
+        private const val KEY_BACKDROP_BLUR_SCALE = "backdrop_blur_scale"
+        private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
+        private const val KEY_REPEAT_MODE = "repeat_mode"
+        private const val KEY_SMART_SHUFFLE_ENABLED = "smart_shuffle_enabled"
+        private const val KEY_DJ_MODE = "dj_mode"
+        private const val KEY_NOTIFICATION_PLAYER_ENABLED = "notification_player_enabled"
+        private const val KEY_LOCK_SCREEN_INFO_ENABLED = "lock_screen_info_enabled"
+        private const val KEY_KEEP_SCREEN_ON_NOW_PLAYING = "keep_screen_on_now_playing"
+        private const val KEY_WATCH_CONTROL_ENABLED = "watch_control_enabled"
+        private const val KEY_BIT_PERFECT_STREAMING_ENABLED = "bit_perfect_streaming_enabled"
+        private const val KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED = "adaptive_audio_streaming_enabled"
+        private const val KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA = "always_transcode_on_mobile_data"
+        private const val KEY_MOBILE_DATA_MAX_BITRATE_KBPS = "mobile_data_max_bitrate_kbps"
+        private const val KEY_USB_DAC_SUPPORT_ENABLED = "usb_dac_support_enabled"
+        private const val KEY_USB_DAC_AUTO_BIT_PERFECT = "usb_dac_auto_bit_perfect"
+        private const val KEY_USB_DAC_UNPLUG_AUTO_PAUSE = "usb_dac_unplug_auto_pause"
+        private const val KEY_PROGRESS_BAR_STYLE = "progress_bar_style"
+        private const val KEY_OPENAI_ENABLED = "openai_provider_enabled"
+        private const val KEY_OPENAI_LABEL = "openai_provider_label"
+        private const val KEY_OPENAI_BASE_URL = "openai_provider_base_url"
+        private const val KEY_OPENAI_API_KEY = "openai_provider_api_key"
+        private const val KEY_OPENAI_MODEL = "openai_provider_model"
+    }
+
+    @Synchronized
+    fun getSettings(): PlaybackSettings {
+        val crossfadeEnabled = prefs.getBoolean(KEY_CROSSFADE_ENABLED, true)
+        val crossfadeDuration = prefs.getInt(KEY_CROSSFADE_DURATION, 6)
+        val atmosphereId = prefs.getString(KEY_ATMOSPHERE_TYPE, AtmosphereType.NONE.id).orEmpty()
+        val atmosphereType = AtmosphereType.entries.find { it.id == atmosphereId } ?: AtmosphereType.NONE
+        val volume = prefs.getFloat(KEY_ATMOSPHERE_VOLUME, 0.35f)
+        val dynamicEffects = prefs.getBoolean(KEY_DYNAMIC_EFFECTS, true)
+        val dynamicBackdropBlur = prefs.getBoolean(KEY_DYNAMIC_BACKDROP_BLUR, true)
+        val backdropBlurScale = prefs.getFloat(KEY_BACKDROP_BLUR_SCALE, 1.0f)
+        val shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
+        val repeatModeStr = prefs.getString(KEY_REPEAT_MODE, RepeatMode.OFF.name).orEmpty()
+        val repeatMode = RepeatMode.entries.find { it.name == repeatModeStr } ?: RepeatMode.OFF
+        val smartShuffleEnabled = prefs.getBoolean(KEY_SMART_SHUFFLE_ENABLED, true)
+        val djModeId = prefs.getString(KEY_DJ_MODE, DjMode.OFF.id).orEmpty()
+        val djMode = DjMode.fromId(djModeId)
+        val notificationPlayerEnabled = prefs.getBoolean(KEY_NOTIFICATION_PLAYER_ENABLED, true)
+        val lockScreenInfoEnabled = prefs.getBoolean(KEY_LOCK_SCREEN_INFO_ENABLED, true)
+        val keepScreenOnNowPlaying = prefs.getBoolean(KEY_KEEP_SCREEN_ON_NOW_PLAYING, false)
+        val watchControlEnabled = prefs.getBoolean(KEY_WATCH_CONTROL_ENABLED, true)
+        val bitPerfectStreamingEnabled = prefs.getBoolean(KEY_BIT_PERFECT_STREAMING_ENABLED, false)
+        val adaptiveAudioStreamingEnabled = prefs.getBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, true)
+        val alwaysTranscodeOnMobileData = prefs.getBoolean(KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA, true)
+        val mobileDataMaxBitrateKbps = prefs.getInt(KEY_MOBILE_DATA_MAX_BITRATE_KBPS, 128).coerceIn(64, 320)
+        val usbDacSupportEnabled = prefs.getBoolean(KEY_USB_DAC_SUPPORT_ENABLED, true)
+        val usbDacAutoBitPerfect = prefs.getBoolean(KEY_USB_DAC_AUTO_BIT_PERFECT, true)
+        val usbDacUnplugAutoPause = prefs.getBoolean(KEY_USB_DAC_UNPLUG_AUTO_PAUSE, true)
+        val progressBarStyleId = prefs.getString(KEY_PROGRESS_BAR_STYLE, ProgressBarStyle.SIMPLE.id).orEmpty()
+        val progressBarStyle = ProgressBarStyle.entries.find { it.id == progressBarStyleId } ?: ProgressBarStyle.SIMPLE
+
+        val openAiEnabled = prefs.getBoolean(KEY_OPENAI_ENABLED, false)
+        val openAiLabel = prefs.getString(KEY_OPENAI_LABEL, "OpenAI Compatible").orEmpty().ifBlank { "OpenAI Compatible" }
+        val openAiBaseUrl = prefs.getString(KEY_OPENAI_BASE_URL, "https://api.openai.com/v1").orEmpty().ifBlank { "https://api.openai.com/v1" }
+        val openAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "").orEmpty()
+        val openAiModel = prefs.getString(KEY_OPENAI_MODEL, "gpt-4o-mini").orEmpty().ifBlank { "gpt-4o-mini" }
+
+        return PlaybackSettings(
+            crossfadeEnabled = crossfadeEnabled,
+            crossfadeDurationSeconds = crossfadeDuration.coerceIn(2, 12),
+            selectedAtmosphere = atmosphereType,
+            atmosphereVolume = volume.coerceIn(0.0f, 1.0f),
+            dynamicEffectsEnabled = dynamicEffects,
+            dynamicBackdropBlurEnabled = dynamicBackdropBlur,
+            backdropBlurScale = backdropBlurScale.coerceIn(0.25f, 2.0f),
+            shuffleEnabled = shuffleEnabled,
+            repeatMode = repeatMode,
+            smartShuffleEnabled = smartShuffleEnabled,
+            djMode = djMode,
+            notificationPlayerEnabled = notificationPlayerEnabled,
+            lockScreenInfoEnabled = lockScreenInfoEnabled,
+            keepScreenOnNowPlaying = keepScreenOnNowPlaying,
+            watchControlEnabled = watchControlEnabled,
+            bitPerfectStreamingEnabled = bitPerfectStreamingEnabled,
+            adaptiveAudioStreamingEnabled = adaptiveAudioStreamingEnabled,
+            alwaysTranscodeOnMobileData = alwaysTranscodeOnMobileData,
+            mobileDataMaxBitrateKbps = mobileDataMaxBitrateKbps,
+            usbDacSupportEnabled = usbDacSupportEnabled,
+            usbDacAutoBitPerfect = usbDacAutoBitPerfect,
+            usbDacUnplugAutoPause = usbDacUnplugAutoPause,
+            progressBarStyle = progressBarStyle,
+            openAiProvider = OpenAiProviderConfig(
+                enabled = openAiEnabled,
+                providerLabel = openAiLabel,
+                apiBaseUrl = openAiBaseUrl,
+                apiKey = openAiApiKey,
+                model = openAiModel
+            )
+        )
+    }
+
+    @Synchronized
+    fun saveSettings(settings: PlaybackSettings) {
+        prefs.edit()
+            .putBoolean(KEY_CROSSFADE_ENABLED, settings.crossfadeEnabled)
+            .putInt(KEY_CROSSFADE_DURATION, settings.crossfadeDurationSeconds)
+            .putString(KEY_ATMOSPHERE_TYPE, settings.selectedAtmosphere.id)
+            .putFloat(KEY_ATMOSPHERE_VOLUME, settings.atmosphereVolume)
+            .putBoolean(KEY_DYNAMIC_EFFECTS, settings.dynamicEffectsEnabled)
+            .putBoolean(KEY_DYNAMIC_BACKDROP_BLUR, settings.dynamicBackdropBlurEnabled)
+            .putFloat(KEY_BACKDROP_BLUR_SCALE, settings.backdropBlurScale.coerceIn(0.25f, 2.0f))
+            .putBoolean(KEY_SHUFFLE_ENABLED, settings.shuffleEnabled)
+            .putString(KEY_REPEAT_MODE, settings.repeatMode.name)
+            .putBoolean(KEY_SMART_SHUFFLE_ENABLED, settings.smartShuffleEnabled)
+            .putString(KEY_DJ_MODE, settings.djMode.id)
+            .putBoolean(KEY_NOTIFICATION_PLAYER_ENABLED, settings.notificationPlayerEnabled)
+            .putBoolean(KEY_LOCK_SCREEN_INFO_ENABLED, settings.lockScreenInfoEnabled)
+            .putBoolean(KEY_KEEP_SCREEN_ON_NOW_PLAYING, settings.keepScreenOnNowPlaying)
+            .putBoolean(KEY_WATCH_CONTROL_ENABLED, settings.watchControlEnabled)
+            .putBoolean(KEY_BIT_PERFECT_STREAMING_ENABLED, settings.bitPerfectStreamingEnabled)
+            .putBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, settings.adaptiveAudioStreamingEnabled)
+            .putBoolean(KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA, settings.alwaysTranscodeOnMobileData)
+            .putInt(KEY_MOBILE_DATA_MAX_BITRATE_KBPS, settings.mobileDataMaxBitrateKbps.coerceIn(64, 320))
+            .putBoolean(KEY_USB_DAC_SUPPORT_ENABLED, settings.usbDacSupportEnabled)
+            .putBoolean(KEY_USB_DAC_AUTO_BIT_PERFECT, settings.usbDacAutoBitPerfect)
+            .putBoolean(KEY_USB_DAC_UNPLUG_AUTO_PAUSE, settings.usbDacUnplugAutoPause)
+            .putString(KEY_PROGRESS_BAR_STYLE, settings.progressBarStyle.id)
+            .putBoolean(KEY_OPENAI_ENABLED, settings.openAiProvider.enabled)
+            .putString(KEY_OPENAI_LABEL, settings.openAiProvider.providerLabel.trim())
+            .putString(KEY_OPENAI_BASE_URL, settings.openAiProvider.apiBaseUrl.trim())
+            .putString(KEY_OPENAI_API_KEY, settings.openAiProvider.apiKey.trim())
+            .putString(KEY_OPENAI_MODEL, settings.openAiProvider.model.trim())
+            .commit()
+    }
+
+    @Synchronized
+    fun saveShuffleAndRepeat(shuffleEnabled: Boolean, repeatMode: RepeatMode) {
+        prefs.edit()
+            .putBoolean(KEY_SHUFFLE_ENABLED, shuffleEnabled)
+            .putString(KEY_REPEAT_MODE, repeatMode.name)
+            .commit()
+    }
+}
+
