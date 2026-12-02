@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "repositoryName": "Project Repository • Skin & Atmosphere Catalog",
+  "packs": [
+    {
+      "packId": "dune_arrakis",
+      "skinModeId": "dune_arrakis",
+      "title": "DuneAmp: Arrakis Field Deck",
+      "subtitle": "Fremen Sietch Acoustic Receiver & Imperial Ornithopter Avionics HUD",
+      "version": "1.0.0",
+      "author": "Sietch Tabr Acoustic Foundry",
+      "estimatedSizeLabel": "4.8 MB • 4 Binaural 3D Sound Packs",
+      "manifestPath": "customization_packs/dune_arrakis/skin_manifest.json",
+      "primaryColorHex": "#E05A1B",
+      "secondaryColorHex": "#DFA858",
+      "highContrastColorHex": "#00D8FF",
+      "backgroundColorHex": "#0B0806",
+      "surfaceColorHex": "#16110D",
+      "linkedAtmosphereIds": [
+        "coriolis_storm",
+        "sietch_cavern",
+        "thumper_worm",
+        "ornithopter_hud"
+      ],
+      "highlights": [
+        "Deep Sietch Basalt (#0B0806) & Spice Mélange (#E05A1B) Palette",
+        "High-Contrast Water of Life Poison Blue (#00D8FF) Telemetry & Sealed Offline Caches",
+        "Chamfered Imperial Ornithopter HUD & Sandwalk Non-Rhythmic Cadence",
+        "4 Linked 44.1 kHz 3D Binaural Arrakis Atmospheres (Coriolis Storm, Sietch Cavern, Thumper & Shai-Hulud, Ornithopter Cockpit)"
+      ]
+    }
+  ]
+}

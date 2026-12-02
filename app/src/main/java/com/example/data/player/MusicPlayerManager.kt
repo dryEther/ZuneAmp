@@ -9,19 +9,26 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import com.example.data.local.TrackListeningHabitEntity
+import com.example.model.AbrTransitionPhase
+import com.example.model.AbrTransitionState
 import com.example.model.Album
 import com.example.model.AtmosphereTransitionVariant
 import com.example.model.AtmosphereType
+import com.example.model.AudioQualityTier
 import com.example.model.DjMode
 import com.example.model.PlaybackSettings
 import com.example.model.PlaybackState
 import com.example.model.RepeatMode
 import com.example.model.Track
+import com.example.model.TrackBufferVisualState
 import com.example.model.VisualizerMode
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -85,12 +92,32 @@ class MusicPlayerManager(private val context: Context) {
      */
     val adaptiveLoadControl = AdaptiveTransitLoadControl()
     val networkMonitor = NetworkConnectivityMonitor(context)
+    val abrController = AdaptiveAbrLadderController()
 
     private val okHttpDataSourceFactory = OkHttpDataSource.Factory(httpClient)
         .setUserAgent("Zune-Plexamp/1.0 (Android)")
 
-    private val mediaSourceFactory = DefaultMediaSourceFactory(context)
-        .setDataSourceFactory(okHttpDataSourceFactory)
+    private val dataSourceFactory = DefaultDataSource.Factory(context, okHttpDataSourceFactory)
+
+    private val extractorsFactory = DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+        .setConstantBitrateSeekingAlwaysEnabled(true)
+
+    private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+
+    private val seamlessAbrCoordinator = SeamlessAbrHandoffCoordinator(
+        context = context,
+        scope = playerScope,
+        mediaSourceFactory = mediaSourceFactory
+    )
+
+    private var primaryPlayerListener: Player.Listener? = null
+    @Volatile
+    private var activePlayingTier: AudioQualityTier = AudioQualityTier.ORIGINAL
+    @Volatile
+    private var isPlayingFromLocalCacheFile: Boolean = false
+    @Volatile
+    private var lastAbrEvaluationRealtimeMs: Long = 0L
 
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
@@ -116,9 +143,38 @@ class MusicPlayerManager(private val context: Context) {
         audioCacheManager.onSlowStreamDetected = { ttfbMs ->
             networkMonitor.recordSlowResponseOrStall(ttfbMs = ttfbMs, isRebufferStall = false)
         }
+        audioCacheManager.shouldYieldBackgroundPrefetch = {
+            val state = _playbackState.value
+            val buffered = maxOf(state.bufferedAheadMs, adaptiveLoadControl.lastObservedBufferedDurationMs)
+            state.isPlaying && !isPlayingFromLocalCacheFile && buffered in 1L..16_000L
+        }
+        audioCacheManager.onCacheStateChanged = {
+            refreshQueueBufferStates()
+        }
 
         networkMonitor.onNetworkSwitched = { oldState, newState ->
             handleNetworkSwitch(oldState, newState)
+        }
+        networkMonitor.onStabilitySnapshotUpdated = { snapshot ->
+            val prevSurvival = _playbackState.value.isSurvivalBufferingActive
+            val netState = networkMonitor.connectivityState.value
+            adaptiveLoadControl.updateFromStability(snapshot, netState.shouldBufferAggressively)
+            _playbackState.update {
+                it.copy(
+                    networkStabilityScore = snapshot.stabilityScore,
+                    isSurvivalBufferingActive = snapshot.isSurvivalModeActive,
+                    isTransitBufferingActive = snapshot.isCellularOrMetered ||
+                        snapshot.isSurvivalModeActive ||
+                        netState.shouldBufferAggressively
+                )
+            }
+            if (snapshot.isSurvivalModeActive && !prevSurvival && _playbackState.value.queue.isNotEmpty()) {
+                Log.i(
+                    "MusicPlayerManager",
+                    "Network instability detected (score=${"%.2f".format(snapshot.stabilityScore)}, speed=${snapshot.sustainedThroughputKbps}kbps). Launching multi-track survival lookahead..."
+                )
+                prefetchNextTrackInQueue(maxLookahead = snapshot.recommendedLookaheadTracks)
+            }
         }
         networkMonitor.onAdaptiveBitrateChanged = { _, _ ->
             val track = _playbackState.value.currentTrack
@@ -126,16 +182,19 @@ class MusicPlayerManager(private val context: Context) {
             val label = resolveQualityLabelForTrack(track, nextRate)
             _playbackState.update {
                 it.copy(
-                    effectiveAudioBitrateKbps = nextRate,
-                    adaptiveAudioQualityLabel = label
+                    effectiveAudioBitrateKbps = if (isPlayingFromLocalCacheFile) activePlayingTier.bitrateKbps else nextRate,
+                    adaptiveAudioQualityLabel = if (isPlayingFromLocalCacheFile) resolveQualityLabelForTrack(track, activePlayingTier.bitrateKbps) else label
                 )
             }
         }
         networkMonitor.onAggressiveBufferOpportunityChanged = { shouldBufferAggressively, netState ->
-            adaptiveLoadControl.setAggressiveRecoveryBuffering(shouldBufferAggressively)
+            val snap = networkMonitor.computeStabilitySnapshot(netState)
+            adaptiveLoadControl.updateFromStability(snap, shouldBufferAggressively)
             _playbackState.update {
                 it.copy(
-                    isTransitBufferingActive = shouldBufferAggressively || netState.type == NetworkType.CELLULAR || netState.isMetered
+                    isTransitBufferingActive = shouldBufferAggressively || netState.type == NetworkType.CELLULAR || netState.isMetered,
+                    networkStabilityScore = snap.stabilityScore,
+                    isSurvivalBufferingActive = snap.isSurvivalModeActive
                 )
             }
             if (shouldBufferAggressively) {
@@ -143,18 +202,20 @@ class MusicPlayerManager(private val context: Context) {
                     "MusicPlayerManager",
                     "Signal history mostly weak (${(netState.weakSignalRatio * 100).toInt()}% weak) and network is now good (level=${netState.signalLevel}); buffering aggressively!"
                 )
-                prefetchNextTrackInQueue(maxLookahead = 6)
+                prefetchNextTrackInQueue(maxLookahead = 5)
             }
         }
 
         val currentNet = networkMonitor.connectivityState.value
+        val initialSnap = networkMonitor.computeStabilitySnapshot(currentNet)
         val isTransit = currentNet.type == NetworkType.CELLULAR || currentNet.isMetered
-        adaptiveLoadControl.setTransitMode(isTransit)
-        adaptiveLoadControl.setAggressiveRecoveryBuffering(currentNet.shouldBufferAggressively)
+        adaptiveLoadControl.updateFromStability(initialSnap, currentNet.shouldBufferAggressively)
         _playbackState.update {
             it.copy(
                 networkType = currentNet.type.label,
-                isTransitBufferingActive = isTransit || currentNet.shouldBufferAggressively
+                isTransitBufferingActive = isTransit || currentNet.shouldBufferAggressively || initialSnap.isSurvivalModeActive,
+                networkStabilityScore = initialSnap.stabilityScore,
+                isSurvivalBufferingActive = initialSnap.isSurvivalModeActive
             )
         }
     }
@@ -275,6 +336,99 @@ class MusicPlayerManager(private val context: Context) {
             RepeatMode.OFF -> RepeatMode.ALL
             RepeatMode.ALL -> RepeatMode.ONE
             RepeatMode.ONE -> RepeatMode.OFF
+        }
+
+        sealed class SeekAction {
+            /** Seek directly inside ExoPlayer's active timeline / RAM buffer without re-requesting the stream. */
+            data class InMemorySeek(val playerTargetMs: Long) : SeekAction()
+
+            /** Re-request a Direct Play (/library/parts/) stream at the target position. */
+            data class ReloadDirectAtPosition(val targetPositionMs: Long) : SeekAction()
+
+            /** Re-request a Plex Universal Transcode segment with &offset=<offsetSeconds> from Plex. */
+            data class ReloadTranscodeWithOffset(
+                val offsetSeconds: Long,
+                val targetPositionMs: Long
+            ) : SeekAction()
+        }
+
+        /**
+         * Determines whether a scrub to [targetPositionMs] can execute inside ExoPlayer's live RAM
+         * buffer (accounting for both [transcodeSeekOffsetMs] and [backBufferDurationMs] eviction)
+         * or must re-request the appropriate segment from the Plex server.
+         */
+        fun resolveSeekAction(
+            targetPositionMs: Long,
+            activeUrl: String,
+            isPlayingLocalFile: Boolean,
+            transcodeSeekOffsetMs: Long,
+            currentLocalPositionMs: Long,
+            bufferedLocalPositionMs: Long,
+            backBufferDurationMs: Long,
+            playerDurationMs: Long,
+            playerSeekable: Boolean
+        ): SeekAction {
+            val safeTarget = targetPositionMs.coerceAtLeast(0L)
+            if (isPlayingLocalFile) {
+                return SeekAction.InMemorySeek(playerTargetMs = safeTarget)
+            }
+
+            val isPlexTranscodeEndpoint = activeUrl.contains("/music/:/transcode/", ignoreCase = true)
+            if (isPlexTranscodeEndpoint) {
+                val safeOffset = transcodeSeekOffsetMs.coerceAtLeast(0L)
+                val safeCurrentLocal = currentLocalPositionMs.coerceAtLeast(0L)
+                val safeBufferedLocal = bufferedLocalPositionMs.coerceAtLeast(safeCurrentLocal)
+                val safeBackBuffer = backBufferDurationMs.coerceAtLeast(0L)
+
+                // ExoPlayer evicts samples older than (currentLocalPositionMs - backBufferDurationMs).
+                // Keep a 1.5s margin inside the back-buffer floor once eviction starts, and 500ms inside the forward buffer ceiling.
+                val backBufferMarginMs = if (safeCurrentLocal > safeBackBuffer) 1_500L else 0L
+                val retainedLocalStartMs = (safeCurrentLocal - safeBackBuffer + backBufferMarginMs).coerceAtLeast(0L)
+                val inMemoryStartAbsoluteMs = safeOffset + retainedLocalStartMs
+                val inMemoryEndAbsoluteMs = safeOffset + (safeBufferedLocal - 500L).coerceAtLeast(0L)
+
+                val hasValidTimeline = playerSeekable && playerDurationMs > 0L && playerDurationMs != C.TIME_UNSET
+                if (hasValidTimeline &&
+                    safeTarget >= inMemoryStartAbsoluteMs &&
+                    safeTarget <= inMemoryEndAbsoluteMs
+                ) {
+                    return SeekAction.InMemorySeek(
+                        playerTargetMs = (safeTarget - safeOffset).coerceAtLeast(0L)
+                    )
+                }
+
+                return SeekAction.ReloadTranscodeWithOffset(
+                    offsetSeconds = safeTarget / 1000L,
+                    targetPositionMs = safeTarget
+                )
+            }
+
+            val hasValidDirectTimeline = playerSeekable && playerDurationMs > 0L && playerDurationMs != C.TIME_UNSET
+            return if (hasValidDirectTimeline) {
+                SeekAction.InMemorySeek(playerTargetMs = safeTarget)
+            } else {
+                SeekAction.ReloadDirectAtPosition(targetPositionMs = safeTarget)
+            }
+        }
+
+        /**
+         * Resolves the full track duration in milliseconds, properly adding [transcodeSeekOffsetMs]
+         * when ExoPlayer reports only the remaining tail duration of an offset Plex transcode.
+         */
+        fun resolveEffectiveTrackDurationMs(
+            playerDurationMs: Long,
+            trackDurationMs: Long,
+            transcodeSeekOffsetMs: Long
+        ): Long {
+            val validPlayerDur = playerDurationMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+            val safeOffset = transcodeSeekOffsetMs.coerceAtLeast(0L)
+            val impliedTotalPlayerDur = if (validPlayerDur > 0L) validPlayerDur + safeOffset else 0L
+            return when {
+                trackDurationMs > 0L && safeOffset > 0L -> maxOf(trackDurationMs, impliedTotalPlayerDur)
+                trackDurationMs > 0L && impliedTotalPlayerDur in 1L until (trackDurationMs * 0.5f).toLong() -> trackDurationMs
+                impliedTotalPlayerDur > 0L -> impliedTotalPlayerDur
+                else -> trackDurationMs
+            }
         }
 
         private val KBPS_PARSE_REGEX = Regex("(\\d{2,5})\\s*kbps", RegexOption.IGNORE_CASE)
@@ -819,58 +973,68 @@ class MusicPlayerManager(private val context: Context) {
     }
 
     /**
-     * Returns true when [track] is already available locally on disk (either in permanent offline
-     * downloads or local smart cache), requiring zero mobile data to play.
+     * Returns true ONLY when [track] is permanently downloaded for offline playback (always full quality).
+     */
+    fun isPermanentlyDownloadedOffline(track: Track?): Boolean {
+        if (track == null) return false
+        val key = track.ratingKey.ifBlank { track.id }
+        if (key.isBlank()) return false
+        return storageManager.isDownloaded(key)
+    }
+
+    /**
+     * Returns true when [track] is already available locally at full/Original quality (either in
+     * permanent offline downloads or a full Original smart cache entry), requiring zero mobile data.
+     * Note: Compact survival-tier caches (`64–96 kbps`) intentionally return false here so the ABR
+     * engine still upgrades them seamlessly when strong network returns.
      */
     fun isTrackAvailableOffline(track: Track?): Boolean {
         if (track == null) return false
         val key = track.ratingKey.ifBlank { track.id }
         if (key.isBlank()) return false
-        return audioCacheManager.isCached(key, track.durationMs)
+        if (storageManager.isDownloaded(key)) return true
+        val cachedTier = audioCacheManager.getCachedTierForTrack(key, track.durationMs)
+        return cachedTier == AudioQualityTier.ORIGINAL
+    }
+
+    /**
+     * Resolves the target streaming [AudioQualityTier] for starting [track] under the current
+     * network stability snapshot and user settings:
+     * - Permanent offline download -> [AudioQualityTier.ORIGINAL]
+     * - Wi-Fi -> optimistic [AudioQualityTier.ORIGINAL] first, stepping down only if Wi-Fi proved congested
+     * - Cellular -> conservative sustainable rung honoring mobile transcoding cap, climbing gradually
+     */
+    fun resolveTargetTierForTrack(track: Track?): AudioQualityTier {
+        val isOffline = isPermanentlyDownloadedOffline(track) || isTrackAvailableOffline(track)
+        if (isOffline) return AudioQualityTier.ORIGINAL
+        val isLossless = track != null && isLosslessTrack(track)
+        val sourceKbps = abrController.parseEstimatedTrackBitrateKbps(track, isLossless)
+        val snapshot = networkMonitor.computeStabilitySnapshot()
+        return abrController.resolveInitialTierForNewTrack(
+            snapshot = snapshot,
+            sourceBitrateKbps = sourceKbps,
+            isLosslessSource = isLossless,
+            alwaysTranscodeOnMobileData = currentSettings.alwaysTranscodeOnMobileData,
+            mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
+            adaptiveStreamingEnabled = currentSettings.adaptiveAudioStreamingEnabled,
+            bitPerfectActive = isEffectiveBitPerfectActive(),
+            isAvailableOffline = false
+        )
     }
 
     /**
      * Resolves the target streaming bitrate (in kbps, where `0` = 1:1 Original Direct Play / Local Offline)
-     * for [track] under the current settings and network state:
-     * - If [track] is available offline on device ([isTrackAvailableOffline] == true): returns `0`
-     *   so the local file plays at full quality without transcoding or mobile data usage.
-     * - If on Mobile Data and [PlaybackSettings.alwaysTranscodeOnMobileData] is enabled: always returns
-     *   a transcoded Ogg bitrate capped at [PlaybackSettings.mobileDataMaxBitrateKbps] to save data.
-     * - Otherwise respects [isEffectiveBitPerfectActive] and [PlaybackSettings.adaptiveAudioStreamingEnabled].
+     * for [track] under the current settings and network state.
      */
     fun resolveTargetBitrateForTrack(track: Track?): Int {
         val isOffline = isTrackAvailableOffline(track)
         if (isOffline) return 0
-        val isLossless = track != null && isLosslessTrack(track)
-        val isBitPerfect = isEffectiveBitPerfectActive()
-        val onMobileData = networkMonitor.isOnMobileData()
-
-        if (currentSettings.alwaysTranscodeOnMobileData && onMobileData) {
-            return networkMonitor.resolveRecommendedAudioBitrateKbps(
-                isLosslessSource = isLossless,
-                bitPerfectActive = false,
-                alwaysTranscodeOnMobileData = true,
-                mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
-                isAvailableOffline = false
-            )
-        }
-        if (isBitPerfect) return 0
-        return if (currentSettings.adaptiveAudioStreamingEnabled) {
-            networkMonitor.resolveRecommendedAudioBitrateKbps(
-                isLosslessSource = isLossless,
-                bitPerfectActive = false,
-                alwaysTranscodeOnMobileData = false,
-                mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
-                isAvailableOffline = false
-            )
-        } else {
-            0
-        }
+        return resolveTargetTierForTrack(track).bitrateKbps
     }
 
     private fun resolveQualityLabelForTrack(track: Track?, recommendedBitrate: Int): String {
-        val isOffline = isTrackAvailableOffline(track)
-        if (isOffline) {
+        val isPermanentOffline = isPermanentlyDownloadedOffline(track)
+        if (isPermanentOffline) {
             return networkMonitor.getAdaptiveQualityLabel(
                 recommendedBitrate = 0,
                 isOggTranscode = false,
@@ -1042,51 +1206,84 @@ class MusicPlayerManager(private val context: Context) {
         val newPlayer = ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(adaptiveLoadControl)
+            .setSeekParameters(SeekParameters.EXACT)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
             .build()
 
-        newPlayer.addListener(object : Player.Listener {
+        exoPlayer = newPlayer
+        attachPrimaryPlayerListener(newPlayer)
+        usbDacRouter.applyRoutingToPlayer(
+            exoPlayer = newPlayer,
+            settings = currentSettings,
+            track = _playbackState.value.currentTrack,
+            resolvedStreamUrl = currentAttemptUrl.orEmpty()
+        )
+        return newPlayer
+    }
+
+    /**
+     * Attaches the authoritative [Player.Listener] bound to [boundPlayer].
+     * Every callback verifies `exoPlayer === boundPlayer` so an outgoing deck during a seamless
+     * YouTube-style dual-deck ABR handoff can never emit stale state or completion events.
+     */
+    private fun attachPrimaryPlayerListener(boundPlayer: ExoPlayer) {
+        val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                if (exoPlayer !== boundPlayer) return
                 when (state) {
                     Player.STATE_BUFFERING -> {
                         val wasPlayingMidTrack = _playbackState.value.isPlaying && _playbackState.value.positionMs > 1500L
+                        val recentlySought = lastManualSeekPositionMs >= 0L ||
+                            (android.os.SystemClock.elapsedRealtime() - lastManualSeekRealtimeMs) < 5_000L
                         _playbackState.update { it.copy(isBuffering = true) }
-                        if (wasPlayingMidTrack && !isEffectiveBitPerfectActive()) {
+                        if (wasPlayingMidTrack && !recentlySought && !isEffectiveBitPerfectActive()) {
                             networkMonitor.recordSlowResponseOrStall(isRebufferStall = true)
                         }
                     }
                     Player.STATE_READY -> {
                         val currentTrack = _playbackState.value.currentTrack
                         val currentKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
-                        val loadedId = try { newPlayer.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
+                        val loadedId = try { boundPlayer.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
                         if (currentKey.isNotBlank() && loadedId.isNotBlank() && loadedId != currentKey) {
                             return
                         }
-                        val playerDur = newPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
+                        val playerDur = boundPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
                         val trackDur = currentTrack?.durationMs ?: 0L
-                        val duration = if (trackDur > 0L && playerDur in 1L until (trackDur * 0.5f).toLong()) {
-                            trackDur
-                        } else {
-                            playerDur.takeIf { it > 0L } ?: trackDur
-                        }
+                        val duration = resolveEffectiveTrackDurationMs(
+                            playerDurationMs = playerDur,
+                            trackDurationMs = trackDur,
+                            transcodeSeekOffsetMs = transcodeSeekOffsetMs
+                        )
+                        val syncedPos = (try { boundPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs
+                        val bufferedAheadMs = try { boundPlayer.totalBufferedDuration.coerceAtLeast(0L) } catch (_: Exception) { 0L }
                         _playbackState.update {
                             it.copy(
                                 isBuffering = false,
-                                durationMs = duration
+                                durationMs = duration,
+                                positionMs = if (lastManualSeekPositionMs >= 0L && abs(syncedPos - lastManualSeekPositionMs) <= 2_500L) {
+                                    lastManualSeekPositionMs = -1L
+                                    syncedPos
+                                } else if (!boundPlayer.playWhenReady) {
+                                    syncedPos
+                                } else {
+                                    it.positionMs
+                                },
+                                bufferedAheadMs = bufferedAheadMs
                             )
                         }
+                        syncSystemMediaSession()
                         if (!prefetchedNextForCurrentTrack) {
                             prefetchedNextForCurrentTrack = true
                             prefetchNextTrackInQueue()
                         }
-                        if (newPlayer.playWhenReady && newPlayer.isPlaying) {
+                        if (boundPlayer.playWhenReady && boundPlayer.isPlaying) {
                             startProgressTracker()
                         }
                     }
                     Player.STATE_ENDED -> {
                         val currentTrack = _playbackState.value.currentTrack
                         val currentKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
-                        val loadedId = try { newPlayer.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
+                        val loadedId = try { boundPlayer.currentMediaItem?.mediaId.orEmpty() } catch (_: Exception) { "" }
                         if (currentTrack == null ||
                             (currentKey.isNotBlank() && loadedId.isNotBlank() && loadedId != currentKey) ||
                             (currentKey.isNotBlank() && activeLoadedMediaId.isNotBlank() && activeLoadedMediaId != currentKey) ||
@@ -1099,7 +1296,7 @@ class MusicPlayerManager(private val context: Context) {
                             return
                         }
 
-                        val playerPos = try { newPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L } + transcodeSeekOffsetMs
+                        val playerPos = try { boundPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L } + transcodeSeekOffsetMs
                         val actualPos = maxOf(playerPos, _playbackState.value.positionMs)
                         val expectedDur = maxOf(_playbackState.value.durationMs, currentTrack.durationMs)
                         val elapsedWallMs = (android.os.SystemClock.elapsedRealtime() - lastTrackLoadRealtimeMs).coerceAtLeast(0L)
@@ -1138,6 +1335,7 @@ class MusicPlayerManager(private val context: Context) {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (exoPlayer !== boundPlayer) return
                 _playbackState.update {
                     it.copy(
                         isPlaying = isPlaying,
@@ -1152,10 +1350,33 @@ class MusicPlayerManager(private val context: Context) {
                 syncSystemMediaSession()
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (exoPlayer !== boundPlayer) return
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    val absolutePosMs = newPosition.positionMs.coerceAtLeast(0L) + transcodeSeekOffsetMs
+                    val bufferedAheadMs = try { boundPlayer.totalBufferedDuration.coerceAtLeast(0L) } catch (_: Exception) { 0L }
+                    _playbackState.update {
+                        it.copy(
+                            positionMs = absolutePosMs,
+                            bufferedAheadMs = bufferedAheadMs
+                        )
+                    }
+                    syncSystemMediaSession()
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
+                if (exoPlayer !== boundPlayer) return
                 Log.e("MusicPlayerManager", "ExoPlayer error: ${error.errorCodeName} (${error.errorCode})", error)
-                val playerPos = try { newPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L } + transcodeSeekOffsetMs
-                val resumePos = maxOf(playerPos, _playbackState.value.positionMs)
+                val playerPos = try { boundPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L } + transcodeSeekOffsetMs
+                val recentManualSeek = lastManualSeekPositionMs.takeIf {
+                    it >= 0L && (android.os.SystemClock.elapsedRealtime() - lastManualSeekRealtimeMs) < 6_000L
+                }
+                val resumePos = recentManualSeek ?: maxOf(playerPos, _playbackState.value.positionMs)
                 stopProgressTracker()
 
                 val track = _playbackState.value.currentTrack
@@ -1165,16 +1386,9 @@ class MusicPlayerManager(private val context: Context) {
 
                 _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
             }
-        })
-
-        exoPlayer = newPlayer
-        usbDacRouter.applyRoutingToPlayer(
-            exoPlayer = newPlayer,
-            settings = currentSettings,
-            track = _playbackState.value.currentTrack,
-            resolvedStreamUrl = currentAttemptUrl.orEmpty()
-        )
-        return newPlayer
+        }
+        primaryPlayerListener = listener
+        boundPlayer.addListener(listener)
     }
 
     private fun attemptFallbackRecovery(track: Track, resumePositionMs: Long = 0L): Boolean {
@@ -1517,132 +1731,306 @@ class MusicPlayerManager(private val context: Context) {
         get() = audioCacheManager.storageManager
 
     /**
-     * Intelligently pre-buffers upcoming tracks in the active queue if they are not already
-     * available offline:
-     * - Next song (+1): partially buffers [PlexAudioCacheManager.NEXT_TRACK_PARTIAL_BUFFER_BYTES] (1.5 MB)
-     *   for a smooth, zero-stall transition.
-     * - Next few songs (+2..+4): partially buffers [PlexAudioCacheManager.UPCOMING_SKIP_PARTIAL_BUFFER_BYTES] (640 KB)
-     *   for instant, smooth skips across upcoming tracks.
+     * Builds the stream URL targeting an exact [AudioQualityTier] and optional [offsetSeconds]
+     * (used by both the multi-pass Queue Prefetch Planner and the YouTube-style Dual-Deck ABR handoff).
      */
-    internal fun prefetchNextTrackInQueue(maxLookahead: Int = 4) {
+    internal suspend fun buildStreamUrlForTier(
+        track: Track,
+        tier: AudioQualityTier,
+        offsetSeconds: Long = 0L
+    ): String? {
+        ensureServerCredentialsLoaded()
+        val enriched = enrichTrackFromLibraryIndex(track)
+        val rawUrl = enriched.streamUrl.trim()
+        val rewritten = if (rawUrl.isNotBlank()) rewriteWithActiveServer(rawUrl) else ""
+
+        if (tier.isOriginal) {
+            if (rewritten.contains("/library/parts/")) {
+                return sanitizeStreamUrl(rewritten)
+            }
+            val resolvedDirect = withContext(Dispatchers.IO) {
+                resolveDirectPartUrlFromMetadata(enriched)?.also { resolved ->
+                    val key = enriched.ratingKey.ifBlank { enriched.id }
+                    if (key.isNotBlank()) {
+                        onStreamUrlResolved?.invoke(key, resolved)
+                    }
+                }
+            }
+            if (!resolvedDirect.isNullOrBlank()) {
+                return sanitizeStreamUrl(resolvedDirect)
+            }
+            return buildBitPerfectDirectUrl(enriched)?.let { sanitizeStreamUrl(it) }
+        }
+
+        val targetTrack = if (rewritten.isNotBlank()) enriched.copy(streamUrl = rewritten) else enriched
+        val oggUrl = buildPlexOggTranscodeUrl(
+            track = targetTrack,
+            maxBitrate = tier.bitrateKbps,
+            audioCodec = "opus",
+            offsetSeconds = offsetSeconds
+        )
+        if (!oggUrl.isNullOrBlank()) return sanitizeStreamUrl(oggUrl)
+        return buildUniversalTranscodeUrl(
+            track = targetTrack,
+            maxBitrate = tier.bitrateKbps,
+            offsetSeconds = offsetSeconds
+        )?.let { sanitizeStreamUrl(it) }
+    }
+
+    /**
+     * Refreshes the reactive per-track buffer visual dot map in [PlaybackState.queueBufferStates]
+     * so the Play Queue drawer displays live survival / high-tier / original buffer readiness.
+     */
+    internal fun refreshQueueBufferStates() {
+        val state = _playbackState.value
+        if (state.queue.isEmpty()) return
+        playerScope.launch(Dispatchers.IO) {
+            val queueSnapshot = _playbackState.value.queue
+            val map = LinkedHashMap<String, TrackBufferVisualState>(queueSnapshot.size)
+            for (trk in queueSnapshot) {
+                val key = trk.ratingKey.ifBlank { trk.id }
+                if (key.isBlank()) continue
+                val isOffline = storageManager.isDownloaded(key)
+                map[key] = audioCacheManager.getBufferVisualState(
+                    ratingKey = key,
+                    isOfflineDownloaded = isOffline,
+                    expectedDurationMs = trk.durationMs
+                )
+            }
+            _playbackState.update { cur ->
+                if (cur.queueBufferStates == map) cur else cur.copy(queueBufferStates = map)
+            }
+        }
+    }
+
+    /**
+     * Multi-Pass Adaptive Queue Prefetch Planner:
+     * - Weak/unstable network: buffers compact 64–96 kbps Ogg Opus survival copies for 3 to 5 upcoming tracks.
+     * - Strong/recovering network: pre-buffers immediate next track deeply at Original/high tier AND
+     *   opportunistically promotes any survival-cached upcoming tracks (+1..+3) to higher quality.
+     */
+    internal fun prefetchNextTrackInQueue(maxLookahead: Int = 5) {
         val state = _playbackState.value
         if (state.queue.isEmpty()) return
 
-        val netState = networkMonitor.connectivityState.value
-        val bufferAggressively = netState.shouldBufferAggressively
-        val effectiveLookahead = if (bufferAggressively) maxOf(maxLookahead, 6) else maxLookahead
+        val stabilitySnapshot = networkMonitor.computeStabilitySnapshot()
+        if (!stabilitySnapshot.isConnected) {
+            refreshQueueBufferStates()
+            return
+        }
 
-        val upcomingIndices = mutableListOf<Int>()
+        val effectiveLookahead = maxOf(maxLookahead, stabilitySnapshot.recommendedLookaheadTracks)
+            .coerceIn(1, 5)
+            .coerceAtMost(state.queue.size)
+
+        val upcomingPairs = mutableListOf<Pair<Int, Track>>()
         var cursorIndex = state.queueIndex
-        val limit = effectiveLookahead.coerceAtLeast(1).coerceAtMost(state.queue.size)
-        for (step in 0 until limit) {
+        val seenIndices = HashSet<Int>()
+        for (step in 0 until effectiveLookahead) {
             val candidateIdx = resolveNextTrackIndex(
                 queueSize = state.queue.size,
                 currentIndex = cursorIndex,
                 repeatMode = state.repeatMode,
                 isNaturalCompletion = false
             ) ?: break
-            if (candidateIdx !in state.queue.indices || candidateIdx == state.queueIndex || candidateIdx in upcomingIndices) {
+            if (candidateIdx !in state.queue.indices || candidateIdx == state.queueIndex || !seenIndices.add(candidateIdx)) {
                 break
             }
-            upcomingIndices.add(candidateIdx)
-            cursorIndex = candidateIdx
-        }
-
-        if (upcomingIndices.isEmpty()) return
-
-        for ((offsetOrder, nextIndex) in upcomingIndices.withIndex()) {
-            val rawNextTrack = state.queue.getOrNull(nextIndex) ?: continue
-            val nextTrack = enrichTrackFromLibraryIndex(rawNextTrack)
-            if (nextTrack != rawNextTrack) {
+            val rawNext = state.queue[candidateIdx]
+            val enriched = enrichTrackFromLibraryIndex(rawNext)
+            if (enriched != rawNext) {
                 _playbackState.update { curState ->
-                    if (nextIndex in curState.queue.indices && isSameTrack(curState.queue[nextIndex], rawNextTrack)) {
+                    if (candidateIdx in curState.queue.indices && isSameTrack(curState.queue[candidateIdx], rawNext)) {
                         val mutableQ = curState.queue.toMutableList()
-                        mutableQ[nextIndex] = nextTrack
+                        mutableQ[candidateIdx] = enriched
                         curState.copy(queue = mutableQ)
                     } else curState
                 }
             }
-            val key = nextTrack.ratingKey.ifBlank { nextTrack.id }
-            if (key.isBlank()) continue
+            upcomingPairs.add(candidateIdx to enriched)
+            cursorIndex = candidateIdx
+        }
 
-            // Skip network pre-buffering if track is already available offline or fully cached
-            if (isTrackAvailableOffline(nextTrack) || audioCacheManager.isCached(key, nextTrack.durationMs)) {
-                continue
-            }
+        if (upcomingPairs.isEmpty()) {
+            refreshQueueBufferStates()
+            return
+        }
 
-            val partialTargetBytes = when {
-                bufferAggressively && offsetOrder == 0 -> PlexAudioCacheManager.NEXT_TRACK_PARTIAL_BUFFER_BYTES * 3L // 4.5 MB deep buffer when recovering from weak signal
-                bufferAggressively -> PlexAudioCacheManager.UPCOMING_SKIP_PARTIAL_BUFFER_BYTES * 2L // 1.28 MB per upcoming skip track
-                offsetOrder == 0 -> PlexAudioCacheManager.NEXT_TRACK_PARTIAL_BUFFER_BYTES
-                else -> PlexAudioCacheManager.UPCOMING_SKIP_PARTIAL_BUFFER_BYTES
-            }
+        playerScope.launch(Dispatchers.IO) {
+            val upcomingTracks = upcomingPairs.map { it.second }
+            val existingTierByKey = HashMap<String, AudioQualityTier?>()
+            val hasDirectPrefixByKey = HashMap<String, Boolean>()
+            val offlineKeys = HashSet<String>()
 
-            if (audioCacheManager.hasPartialOrFullBuffer(key, minBytes = partialTargetBytes.coerceAtMost(if (bufferAggressively) 768L * 1024L else 256L * 1024L))) {
-                continue
-            }
-
-            val targetBitrateOnNetwork = resolveTargetBitrateForTrack(nextTrack)
-            if (targetBitrateOnNetwork > 0) {
-                val transcodedUrl = getPlayableUrl(nextTrack)
-                if (transcodedUrl.isNotBlank()) {
-                    val candidates = buildAdaptiveCandidateUrls(nextTrack, transcodedUrl)
-                    Log.i(
-                        "MusicPlayerManager",
-                        "Partially buffering upcoming transcoded track (+${offsetOrder + 1}, ${partialTargetBytes / 1024}KB @ ${targetBitrateOnNetwork}kbps): '${nextTrack.title}' (index=$nextIndex)"
-                    )
-                    audioCacheManager.prefetchTrack(
-                        ratingKey = key,
-                        directUrl = transcodedUrl,
-                        candidateUrls = candidates,
-                        maxPrefetchBytes = partialTargetBytes
-                    )
+            for (trk in upcomingTracks) {
+                val key = trk.ratingKey.ifBlank { trk.id }
+                if (key.isBlank()) continue
+                if (storageManager.isDownloaded(key)) {
+                    offlineKeys.add(key)
+                    existingTierByKey[key] = AudioQualityTier.ORIGINAL
+                } else {
+                    existingTierByKey[key] = audioCacheManager.getCachedTierForTrack(key, trk.durationMs)
+                    hasDirectPrefixByKey[key] = audioCacheManager.getValidPartialPrefixFile(key) != null
                 }
-                continue
             }
 
-            val rewrittenDirect = rewriteWithActiveServer(nextTrack.streamUrl.trim())
-            val directPartsUrl = if (rewrittenDirect.contains("/library/parts/")) {
-                sanitizeStreamUrl(rewrittenDirect)
-            } else {
-                ""
-            }
-            if (directPartsUrl.isNotBlank()) {
+            val plan = abrController.buildQueuePrefetchPlan(
+                upcomingTracks = upcomingTracks,
+                existingCachedTierByKey = existingTierByKey,
+                hasDirectPrefixByKey = hasDirectPrefixByKey,
+                offlineKeys = offlineKeys,
+                snapshot = stabilitySnapshot,
+                alwaysTranscodeOnMobileData = currentSettings.alwaysTranscodeOnMobileData,
+                mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
+                adaptiveStreamingEnabled = currentSettings.adaptiveAudioStreamingEnabled,
+                bitPerfectActive = isEffectiveBitPerfectActive()
+            )
+
+            for (directive in plan) {
+                val url = buildStreamUrlForTier(directive.track, directive.targetTier) ?: continue
+                val candidates = buildAdaptiveCandidateUrls(directive.track, url)
                 Log.i(
                     "MusicPlayerManager",
-                    "Partially buffering upcoming direct track (+${offsetOrder + 1}, ${partialTargetBytes / 1024}KB): '${nextTrack.title}' (index=$nextIndex)"
+                    "Queue prefetch (+${directive.queueOffset}, tier=${directive.targetTier}, survival=${directive.isSurvivalPass}, promote=${directive.isQualityPromotion}): '${directive.track.title}'"
                 )
                 audioCacheManager.prefetchTrack(
-                    ratingKey = key,
-                    directUrl = directPartsUrl,
-                    candidateUrls = emptyList(),
-                    maxPrefetchBytes = partialTargetBytes
+                    ratingKey = directive.ratingKey,
+                    directUrl = url,
+                    candidateUrls = candidates,
+                    maxPrefetchBytes = directive.maxPrefetchBytes,
+                    targetTier = directive.targetTier
                 )
-            } else {
-                playerScope.launch(Dispatchers.IO) {
-                    val resolvedDirect = resolveDirectPartUrlFromMetadata(nextTrack)
-                    if (!resolvedDirect.isNullOrBlank()) {
-                        onStreamUrlResolved?.invoke(key, resolvedDirect)
-                        val updatedTrack = nextTrack.copy(streamUrl = resolvedDirect)
-                        val mutableIndex = libraryIndexByKey.toMutableMap()
-                        mutableIndex[key] = updatedTrack
-                        libraryIndexByKey = mutableIndex
-                        _playbackState.update { curState ->
-                            val updatedQueue = curState.queue.map { trk ->
-                                if (isSameTrack(trk, nextTrack)) trk.copy(streamUrl = resolvedDirect) else trk
-                            }
-                            curState.copy(queue = updatedQueue)
-                        }
-                        audioCacheManager.prefetchTrack(
-                            ratingKey = key,
-                            directUrl = sanitizeStreamUrl(resolvedDirect),
-                            candidateUrls = emptyList(),
-                            maxPrefetchBytes = partialTargetBytes
+            }
+            refreshQueueBufferStates()
+        }
+    }
+
+    /**
+     * Triggers a YouTube-style seamless mid-song quality upgrade or protective step-down on the
+     * currently playing track using [SeamlessAbrHandoffCoordinator].
+     */
+    private fun initiateSeamlessQualitySwitch(
+        track: Track,
+        targetTier: AudioQualityTier,
+        isUpgrade: Boolean,
+        reason: String
+    ) {
+        val ratingKey = track.ratingKey.ifBlank { track.id }
+        if (ratingKey.isBlank() || seamlessAbrCoordinator.isHandoffInProgress) return
+        if (isEffectiveBitPerfectActive() || isPermanentlyDownloadedOffline(track)) return
+
+        Log.i(
+            "MusicPlayerManager",
+            "Initiating YouTube-style seamless ABR ${if (isUpgrade) "UPGRADE" else "STEP-DOWN"}: $activePlayingTier -> $targetTier ($reason)"
+        )
+
+        seamlessAbrCoordinator.startHandoff(
+            ratingKey = ratingKey,
+            targetTier = targetTier,
+            isUpgrade = isUpgrade,
+            resolveTargetStreamUrl = { targetPosMs ->
+                val offsetSec = if (targetTier.isOriginal) 0L else (targetPosMs / 1000L).coerceAtLeast(1L)
+                val resolvedUrl = buildStreamUrlForTier(track, targetTier, offsetSeconds = offsetSec)
+                    ?: return@startHandoff null
+                val candidates = buildAdaptiveCandidateUrls(track, resolvedUrl)
+                val isOffsetTranscode = !targetTier.isOriginal && offsetSec > 0L
+                val streamUri = if (isOffsetTranscode) {
+                    // Route offset transcodes through the loopback proxy in noCache pass-through mode so
+                    // byte-0 disk caches are untouched WHILE continuous real-world throughput telemetry keeps running!
+                    Uri.parse(
+                        audioCacheManager.getProxyStreamUrl(
+                            ratingKey = ratingKey,
+                            directUrl = resolvedUrl,
+                            candidateUrls = candidates,
+                            bypassLocalCache = true,
+                            noCache = true
+                        )
+                    )
+                } else {
+                    // Direct Play Original uses loopback proxy with bypassLocalCache=true so an old survival file isn't returned
+                    Uri.parse(
+                        audioCacheManager.getProxyStreamUrl(
+                            ratingKey = ratingKey,
+                            directUrl = resolvedUrl,
+                            candidateUrls = candidates,
+                            bypassLocalCache = true
+                        )
+                    )
+                }
+                Triple(streamUri, if (isOffsetTranscode) offsetSec * 1000L else 0L, resolvedUrl)
+            },
+            getPrimaryPlayer = { exoPlayer },
+            getPrimaryPositionMs = {
+                val p = exoPlayer
+                if (p != null) {
+                    (try { p.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs
+                } else {
+                    _playbackState.value.positionMs
+                }
+            },
+            isStillValidForHandoff = {
+                val st = _playbackState.value
+                val curKey = st.currentTrack?.ratingKey?.ifBlank { st.currentTrack.id }.orEmpty()
+                val p = exoPlayer
+                curKey == ratingKey &&
+                    st.isPlaying &&
+                    p != null &&
+                    p.isPlaying &&
+                    !isEffectiveBitPerfectActive() &&
+                    lastManualSeekPositionMs < 0L
+            },
+            getTargetVolume = {
+                if (isAudioFocusDucked) 0.2f else 1.0f
+            },
+            onTransitionStateChanged = { abrState ->
+                _playbackState.update { it.copy(abrTransitionState = abrState) }
+            },
+            onPromoteStandbyPlayer = { newPlayer, oldPlayer, newTier, newOffsetMs, newResolvedUrl ->
+                runOnPlayerMainThread {
+                    val oldListener = primaryPlayerListener
+                    if (oldListener != null) {
+                        try { oldPlayer.removeListener(oldListener) } catch (_: Exception) {}
+                    }
+                    exoPlayer = newPlayer
+                    transcodeSeekOffsetMs = newOffsetMs
+                    currentAttemptUrl = newResolvedUrl
+                    activePlayingTier = newTier
+                    isPlayingFromLocalCacheFile = false
+                    attachPrimaryPlayerListener(newPlayer)
+                    usbDacRouter.applyRoutingToPlayer(
+                        exoPlayer = newPlayer,
+                        settings = currentSettings,
+                        track = track,
+                        resolvedStreamUrl = newResolvedUrl
+                    )
+                    try {
+                        oldPlayer.stop()
+                        oldPlayer.release()
+                    } catch (_: Exception) {}
+
+                    val snap = networkMonitor.computeStabilitySnapshot()
+                    abrController.onSwitchCommitted(newTier, snap)
+                    val newLabel = resolveQualityLabelForTrack(track, newTier.bitrateKbps)
+                    _playbackState.update {
+                        it.copy(
+                            activeQualityTier = newTier,
+                            effectiveAudioBitrateKbps = newTier.bitrateKbps,
+                            adaptiveAudioQualityLabel = newLabel,
+                            abrTransitionState = AbrTransitionState(AbrTransitionPhase.IDLE, null),
+                            isBuffering = false
                         )
                     }
+                    syncSystemMediaSession()
+                    // Re-evaluate upcoming queue promotion now that network supported a higher tier
+                    if (isUpgrade) {
+                        prefetchNextTrackInQueue()
+                    }
                 }
+            },
+            onHandoffAborted = {
+                abrController.onSwitchAborted()
             }
-        }
+        )
     }
 
     fun downloadTrack(track: Track) {
@@ -1666,7 +2054,7 @@ class MusicPlayerManager(private val context: Context) {
         storageManager.removeDownload(ratingKey)
     }
 
-    fun buildBitPerfectDirectUrl(track: Track): String? {
+    fun buildBitPerfectDirectUrl(track: Track, offsetSeconds: Long = 0L): String? {
         ensureServerCredentialsLoaded()
         val enriched = enrichTrackFromLibraryIndex(track)
         val rawUrl = enriched.streamUrl.trim()
@@ -1690,7 +2078,8 @@ class MusicPlayerManager(private val context: Context) {
 
         val clientId = persistentClientIdentifier
         val sessionId = persistentMediaSessionId
-        return "$baseUrl/music/:/transcode/universal/start?path=%2Flibrary%2Fmetadata%2F$key&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=1&directStream=1&maxAudioBitrate=99999&audioCodec=flac&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$token&X-Plex-Client-Identifier=$clientId"
+        val offsetParam = if (offsetSeconds > 0L) "&offset=$offsetSeconds" else ""
+        return "$baseUrl/music/:/transcode/universal/start?path=%2Flibrary%2Fmetadata%2F$key&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=1&directStream=1&maxAudioBitrate=99999&audioCodec=flac$offsetParam&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$token&X-Plex-Client-Identifier=$clientId"
     }
 
     /**
@@ -2148,7 +2537,12 @@ class MusicPlayerManager(private val context: Context) {
         }
     }
 
-    private fun loadAndStart(url: String, isFallback: Boolean = false, startPositionMs: Long = 0L) {
+    private fun loadAndStart(
+        url: String,
+        isFallback: Boolean = false,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true
+    ) {
         val rawTrack = _playbackState.value.currentTrack
         val track = rawTrack?.let { enrichTrackFromLibraryIndex(it) }
         val ratingKey = track?.ratingKey?.ifBlank { track.id }.orEmpty()
@@ -2159,6 +2553,13 @@ class MusicPlayerManager(private val context: Context) {
                 libraryCacheManager.putTrackMetadata(track)
             }
         }
+
+        // Cancel any in-flight seamless ABR handoff when loading a new track or fallback
+        seamlessAbrCoordinator.cancel {
+            _playbackState.update { it.copy(abrTransitionState = AbrTransitionState(AbrTransitionPhase.IDLE, null)) }
+        }
+        abrController.onTrackChanged(ratingKey)
+        lastAbrEvaluationRealtimeMs = 0L
 
         // Cancel competing background prefetches EXCEPT an in-flight prefetch of the track we are about to play!
         audioCacheManager.cancelAllPrefetchesExcept(ratingKey)
@@ -2203,35 +2604,50 @@ class MusicPlayerManager(private val context: Context) {
         stopProgressTracker()
         streamLoadJob?.cancel()
 
-        // Fast-path: Check local audio cache (0ms instant start like Plexamp), bypassed during fallback recovery
-        val cachedFile = if (!isFallback && ratingKey.isNotBlank()) {
-            audioCacheManager.getCachedFile(ratingKey, expectedDurationMs)
+        // Fast-path: Check tiered local audio cache (0ms instant start — Offline Original, High Cache, or Survival Cache)
+        val cachedEntry = if (!isFallback && ratingKey.isNotBlank()) {
+            audioCacheManager.getBestCachedFileWithTier(ratingKey, expectedDurationMs)
         } else {
             null
         }
-        if (cachedFile != null) {
-            Log.i("MusicPlayerManager", "Playing '${track?.title}' directly from local flash cache (0ms latency): ${cachedFile.absolutePath}")
+        val cachedFile = cachedEntry?.first
+        val cachedTier = cachedEntry?.second
+        if (cachedFile != null && cachedTier != null) {
+            Log.i("MusicPlayerManager", "Playing '${track?.title}' directly from local cache ($cachedTier, 0ms latency): ${cachedFile.absolutePath}")
             transcodeSeekOffsetMs = 0L
-            _playbackState.update { it.copy(isBuffering = false, isPlaying = true) }
+            activePlayingTier = cachedTier
+            isPlayingFromLocalCacheFile = true
+            val label = resolveQualityLabelForTrack(track, cachedTier.bitrateKbps)
+            _playbackState.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = autoPlay,
+                    activeQualityTier = cachedTier,
+                    effectiveAudioBitrateKbps = cachedTier.bitrateKbps,
+                    adaptiveAudioQualityLabel = label
+                )
+            }
             var startedFromLocalCache = false
             runOnPlayerMainThread {
                 try {
                     val player = getOrCreateExoPlayer()
-                    requestMediaAudioFocus()
+                    if (autoPlay) {
+                        requestMediaAudioFocus()
+                    }
                     usbDacRouter.applyRoutingToPlayer(
                         exoPlayer = player,
                         settings = currentSettings,
                         track = track,
                         resolvedStreamUrl = cachedFile.absolutePath
                     )
-                    applyVolumeForPlayback(player, startFadeIn = shouldCrossfadeIn)
+                    applyVolumeForPlayback(player, startFadeIn = shouldCrossfadeIn && autoPlay)
 
                     val mediaItem = MediaItem.Builder()
                         .setMediaId(ratingKey)
                         .setUri(Uri.fromFile(cachedFile))
                         .build()
 
-                    player.playWhenReady = true
+                    player.playWhenReady = autoPlay
                     if (startPositionMs > 0L) {
                         player.setMediaItem(mediaItem, startPositionMs)
                     } else {
@@ -2243,11 +2659,13 @@ class MusicPlayerManager(private val context: Context) {
                     Log.w("MusicPlayerManager", "Failed to load from local cache, falling back to streaming proxy", e)
                 }
             }
+            refreshQueueBufferStates()
             if (startedFromLocalCache || Looper.myLooper() != Looper.getMainLooper()) {
                 return
             }
         }
 
+        isPlayingFromLocalCacheFile = false
         _playbackState.update { it.copy(isBuffering = true) }
 
         // If offline and track is not cached on disk, gracefully halt buffering
@@ -2263,7 +2681,9 @@ class MusicPlayerManager(private val context: Context) {
             val shouldTranscodeOnMobileData = currentSettings.alwaysTranscodeOnMobileData &&
                 networkMonitor.isOnMobileData() &&
                 !isTrackAvailableOffline(track)
-            val wantsDirectOriginalStream = !shouldTranscodeOnMobileData &&
+            val isExplicitFallbackTranscode = isFallback && url.contains("/music/:/transcode/", ignoreCase = true)
+            val wantsDirectOriginalStream = !isExplicitFallbackTranscode &&
+                !shouldTranscodeOnMobileData &&
                 (bitPerfectActive || _playbackState.value.effectiveAudioBitrateKbps == 0)
             // Check local library index first so we avoid network roundtrips if /library/parts/ is already known
             val localDirectUrl = if (track != null && track.streamUrl.contains("/library/parts/")) {
@@ -2276,7 +2696,7 @@ class MusicPlayerManager(private val context: Context) {
             } else {
                 url
             }
-            val needsAsyncMetadataResolution = (track != null && wantsDirectOriginalStream && (initialResolvedUrl.isBlank() || initialResolvedUrl.contains("/music/:/transcode/"))) ||
+            val needsAsyncMetadataResolution = (!isExplicitFallbackTranscode && track != null && wantsDirectOriginalStream && (initialResolvedUrl.isBlank() || initialResolvedUrl.contains("/music/:/transcode/"))) ||
                 (track != null && initialResolvedUrl.isBlank())
 
             // Stop previous playback immediately if we have to suspend for network metadata lookup
@@ -2336,49 +2756,89 @@ class MusicPlayerManager(private val context: Context) {
                 } else {
                     emptyList()
                 }
-                val localFile = if (!isFallback && ratingKey.isNotBlank()) {
-                    audioCacheManager.getCachedFile(ratingKey, expectedDurationMs)
+                val cachedStreamEntry = if (!isFallback && ratingKey.isNotBlank()) {
+                    audioCacheManager.getBestCachedFileWithTier(ratingKey, expectedDurationMs)
                 } else {
                     null
                 }
-                val isTranscodeWithOffset = sanitizedUrl.contains("/music/:/transcode/") && sanitizedUrl.contains("offset=")
+                val localFile = cachedStreamEntry?.first
+                val parsedSanitizedUri = try { Uri.parse(sanitizedUrl) } catch (_: Exception) { null }
+                val parsedUrlOffsetSec = parsedSanitizedUri?.getQueryParameter("offset")?.toLongOrNull() ?: 0L
+                val isPlexTranscodeUrl = sanitizedUrl.contains("/music/:/transcode/", ignoreCase = true)
+                val isTranscodeWithOffset = isPlexTranscodeUrl && parsedUrlOffsetSec > 0L
                 val streamUri = if (localFile != null && localFile.exists() && localFile.length() >= 32L * 1024L && !isTranscodeWithOffset) {
-                    Log.i("MusicPlayerManager", "Playing track '${track?.title}' directly from local offline storage (${localFile.length() / 1024} KB)")
+                    val resolvedLocalTier = cachedStreamEntry.second
+                    Log.i("MusicPlayerManager", "Playing track '${track?.title}' directly from local storage ($resolvedLocalTier, ${localFile.length() / 1024} KB)")
                     transcodeSeekOffsetMs = 0L
+                    activePlayingTier = resolvedLocalTier
+                    isPlayingFromLocalCacheFile = true
                     Uri.fromFile(localFile)
                 } else if (isTranscodeWithOffset) {
-                    // When seeking into a live Plex Universal Transcode stream with ?offset=, stream directly so cache offset 0 isn't corrupted
-                    Uri.parse(sanitizedUrl)
+                    transcodeSeekOffsetMs = parsedUrlOffsetSec * 1000L
+                    activePlayingTier = PlexAudioCacheManager.inferTierFromStreamUrl(sanitizedUrl)
+                    isPlayingFromLocalCacheFile = false
+                    val passThroughProxy = if (ratingKey.isNotBlank()) {
+                        audioCacheManager.getProxyStreamUrl(
+                            ratingKey = ratingKey,
+                            directUrl = sanitizedUrl,
+                            candidateUrls = adaptiveCandidates,
+                            bypassLocalCache = true,
+                            noCache = true
+                        )
+                    } else {
+                        sanitizedUrl
+                    }
+                    Uri.parse(passThroughProxy)
                 } else {
+                    transcodeSeekOffsetMs = 0L
+                    activePlayingTier = PlexAudioCacheManager.inferTierFromStreamUrl(sanitizedUrl)
+                    isPlayingFromLocalCacheFile = false
                     val proxyUrl = if (ratingKey.isNotBlank()) {
-                        audioCacheManager.getProxyStreamUrl(ratingKey, sanitizedUrl, adaptiveCandidates)
+                        audioCacheManager.getProxyStreamUrl(
+                            ratingKey = ratingKey,
+                            directUrl = sanitizedUrl,
+                            candidateUrls = adaptiveCandidates,
+                            bypassLocalCache = isFallback
+                        )
                     } else {
                         sanitizedUrl
                     }
                     Uri.parse(proxyUrl)
                 }
 
-                requestMediaAudioFocus()
+                val liveLabel = resolveQualityLabelForTrack(activeTrack, activePlayingTier.bitrateKbps)
+                _playbackState.update {
+                    it.copy(
+                        activeQualityTier = activePlayingTier,
+                        effectiveAudioBitrateKbps = activePlayingTier.bitrateKbps,
+                        adaptiveAudioQualityLabel = liveLabel
+                    )
+                }
+
+                if (autoPlay) {
+                    requestMediaAudioFocus()
+                }
                 usbDacRouter.applyRoutingToPlayer(
                     exoPlayer = player,
                     settings = currentSettings,
                     track = track,
                     resolvedStreamUrl = effectiveUrl
                 )
-                applyVolumeForPlayback(player, startFadeIn = shouldCrossfadeIn)
+                applyVolumeForPlayback(player, startFadeIn = shouldCrossfadeIn && autoPlay)
 
                 val mediaItem = MediaItem.Builder()
                     .setMediaId(ratingKey)
                     .setUri(streamUri)
                     .build()
 
-                player.playWhenReady = true
-                if (startPositionMs > 0L && !isTranscodeWithOffset) {
+                player.playWhenReady = autoPlay
+                if (startPositionMs > 0L && !isPlexTranscodeUrl) {
                     player.setMediaItem(mediaItem, startPositionMs)
                 } else {
                     player.setMediaItem(mediaItem)
                 }
                 player.prepare()
+                refreshQueueBufferStates()
             } catch (e: Exception) {
                 Log.e("MusicPlayerManager", "Failed loadAndStart for url: $effectiveUrl", e)
                 _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
@@ -2397,6 +2857,9 @@ class MusicPlayerManager(private val context: Context) {
 
             if (player.isPlaying) {
                 volumeFadeInJob?.cancel()
+                seamlessAbrCoordinator.cancel {
+                    _playbackState.update { it.copy(abrTransitionState = AbrTransitionState(AbrTransitionPhase.IDLE, null)) }
+                }
                 player.pause()
                 _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
                 stopProgressTracker()
@@ -2429,6 +2892,9 @@ class MusicPlayerManager(private val context: Context) {
     private var lastManualSeekRealtimeMs: Long = 0L
 
     fun seekTo(positionMs: Long) {
+        seamlessAbrCoordinator.cancel {
+            _playbackState.update { it.copy(abrTransitionState = AbrTransitionState(AbrTransitionPhase.IDLE, null)) }
+        }
         val currentTrack = _playbackState.value.currentTrack?.let { enrichTrackFromLibraryIndex(it) }
         val knownDur = maxOf(_playbackState.value.durationMs, currentTrack?.durationMs ?: 0L)
         val safePos = if (knownDur > 0L) {
@@ -2449,42 +2915,109 @@ class MusicPlayerManager(private val context: Context) {
             if (player != null) {
                 try {
                     val activeUrl = currentAttemptUrl.orEmpty()
-                    val isLiveTranscode = activeUrl.contains("/music/:/transcode/") && !activeUrl.contains("directPlay=1")
                     val playerDur = try { player.duration } catch (_: Exception) { C.TIME_UNSET }
                     val playerSeekable = try { player.isCurrentMediaItemSeekable } catch (_: Exception) { true }
-                    val ratingKey = currentTrack?.ratingKey?.ifBlank { currentTrack.id }.orEmpty()
-                    val isCachedLocally = ratingKey.isNotBlank() &&
-                        audioCacheManager.getCachedFile(ratingKey, knownDur) != null
+                    val currentLocalPosMs = try { player.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }
+                    val bufferedLocalPosMs = try { player.bufferedPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }
+                    val backBufferMs = adaptiveLoadControl.currentBackBufferDurationMs()
+                    val wasPlaying = try {
+                        player.playWhenReady || player.isPlaying || _playbackState.value.isPlaying
+                    } catch (_: Exception) {
+                        _playbackState.value.isPlaying
+                    }
 
-                    if (isLiveTranscode && !isCachedLocally && currentTrack != null && (!playerSeekable || playerDur == C.TIME_UNSET || playerDur <= 0L)) {
-                        // Prefer direct /library/parts/ URL from our local whole-library index if available (supports native HTTP Range seeking)
-                        val directFromIndex = if (currentTrack.streamUrl.contains("/library/parts/")) {
-                            sanitizeStreamUrl(rewriteWithActiveServer(currentTrack.streamUrl.trim()))
-                        } else null
-                        if (!directFromIndex.isNullOrBlank() && !networkMonitor.isOnMobileData()) {
-                            transcodeSeekOffsetMs = 0L
-                            loadAndStart(directFromIndex, isFallback = true, startPositionMs = safePos)
-                        } else {
-                            // Seek using Plex Universal Transcoder's native offset=<seconds> parameter
-                            val offsetSec = (safePos / 1000L).coerceAtLeast(0L)
-                            transcodeSeekOffsetMs = offsetSec * 1000L
-                            val targetBitrate = _playbackState.value.effectiveAudioBitrateKbps.takeIf { it > 0 } ?: 192
-                            val seekTranscodeUrl = if (activeUrl.contains("start.ogg")) {
-                                buildPlexOggTranscodeUrl(currentTrack, maxBitrate = targetBitrate, offsetSeconds = offsetSec)
-                            } else {
-                                buildUniversalTranscodeUrl(currentTrack, maxBitrate = targetBitrate, offsetSeconds = offsetSec)
+                    when (val action = resolveSeekAction(
+                        targetPositionMs = safePos,
+                        activeUrl = activeUrl,
+                        isPlayingLocalFile = isPlayingFromLocalCacheFile,
+                        transcodeSeekOffsetMs = transcodeSeekOffsetMs,
+                        currentLocalPositionMs = currentLocalPosMs,
+                        bufferedLocalPositionMs = bufferedLocalPosMs,
+                        backBufferDurationMs = backBufferMs,
+                        playerDurationMs = playerDur,
+                        playerSeekable = playerSeekable
+                    )) {
+                        is SeekAction.InMemorySeek -> {
+                            player.seekTo(action.playerTargetMs)
+                            if (player.playbackState == Player.STATE_IDLE && currentTrack != null) {
+                                player.prepare()
                             }
-                            if (!seekTranscodeUrl.isNullOrBlank()) {
-                                loadAndStart(sanitizeStreamUrl(seekTranscodeUrl), isFallback = true, startPositionMs = safePos)
+                        }
+
+                        is SeekAction.ReloadDirectAtPosition -> {
+                            if (currentTrack != null && activeUrl.isNotBlank()) {
+                                streamLoadJob?.cancel()
+                                try { player.stop() } catch (_: Exception) {}
+                                transcodeSeekOffsetMs = 0L
+                                loadAndStart(
+                                    url = activeUrl,
+                                    isFallback = true,
+                                    startPositionMs = action.targetPositionMs,
+                                    autoPlay = wasPlaying
+                                )
+                            } else {
+                                player.seekTo(action.targetPositionMs)
+                            }
+                        }
+
+                        is SeekAction.ReloadTranscodeWithOffset -> {
+                            if (currentTrack != null) {
+                                streamLoadJob?.cancel()
+                                try { player.stop() } catch (_: Exception) {}
+
+                                // Prefer raw Direct Play /library/parts/ when targeting Original quality
+                                val directFromIndex = if (activePlayingTier.isOriginal && currentTrack.streamUrl.contains("/library/parts/")) {
+                                    sanitizeStreamUrl(rewriteWithActiveServer(currentTrack.streamUrl.trim()))
+                                } else null
+
+                                if (!directFromIndex.isNullOrBlank()) {
+                                    transcodeSeekOffsetMs = 0L
+                                    loadAndStart(
+                                        url = directFromIndex,
+                                        isFallback = true,
+                                        startPositionMs = action.targetPositionMs,
+                                        autoPlay = wasPlaying
+                                    )
+                                } else {
+                                    val offsetSec = action.offsetSeconds
+                                    transcodeSeekOffsetMs = offsetSec * 1000L
+                                    val targetBitrate = activePlayingTier.bitrateKbps.takeIf { it > 0 }
+                                        ?: _playbackState.value.effectiveAudioBitrateKbps.takeIf { it > 0 }
+                                        ?: 192
+                                    val seekTranscodeUrl = when {
+                                        activeUrl.contains("directPlay=1", ignoreCase = true) -> {
+                                            buildBitPerfectDirectUrl(currentTrack, offsetSeconds = offsetSec)
+                                        }
+                                        activeUrl.contains("start.ogg", ignoreCase = true) ||
+                                            !activeUrl.contains("start.mp3", ignoreCase = true) -> {
+                                            buildPlexOggTranscodeUrl(
+                                                currentTrack,
+                                                maxBitrate = targetBitrate,
+                                                offsetSeconds = offsetSec
+                                            )
+                                        }
+                                        else -> {
+                                            buildUniversalTranscodeUrl(
+                                                currentTrack,
+                                                maxBitrate = targetBitrate,
+                                                offsetSeconds = offsetSec
+                                            )
+                                        }
+                                    }
+                                    if (!seekTranscodeUrl.isNullOrBlank()) {
+                                        loadAndStart(
+                                            url = sanitizeStreamUrl(seekTranscodeUrl),
+                                            isFallback = true,
+                                            startPositionMs = action.targetPositionMs,
+                                            autoPlay = wasPlaying
+                                        )
+                                    } else {
+                                        player.seekTo((safePos - transcodeSeekOffsetMs).coerceAtLeast(0L))
+                                    }
+                                }
                             } else {
                                 player.seekTo((safePos - transcodeSeekOffsetMs).coerceAtLeast(0L))
                             }
-                        }
-                    } else {
-                        val playerTargetMs = (safePos - transcodeSeekOffsetMs).coerceAtLeast(0L)
-                        player.seekTo(playerTargetMs)
-                        if (player.playbackState == Player.STATE_IDLE && currentTrack != null) {
-                            player.prepare()
                         }
                     }
                 } catch (e: Exception) {
@@ -2889,11 +3422,11 @@ class MusicPlayerManager(private val context: Context) {
 
                     val playerDur = try { player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L } catch (_: Exception) { 0L }
                     val metadataDur = maxOf(_playbackState.value.durationMs, currentTrack?.durationMs ?: 0L)
-                    val effectiveDur = if (metadataDur > 0L && playerDur in 1L until (metadataDur * 0.5f).toLong()) {
-                        metadataDur
-                    } else {
-                        playerDur.takeIf { it > 0L } ?: metadataDur
-                    }
+                    val effectiveDur = resolveEffectiveTrackDurationMs(
+                        playerDurationMs = playerDur,
+                        trackDurationMs = metadataDur,
+                        transcodeSeekOffsetMs = transcodeSeekOffsetMs
+                    )
 
                     val elapsedSinceTrackLoad = (android.os.SystemClock.elapsedRealtime() - lastTrackLoadRealtimeMs).coerceAtLeast(0L)
                     var rawPos = (try { player.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs
@@ -2904,8 +3437,8 @@ class MusicPlayerManager(private val context: Context) {
 
                     val seekTarget = lastManualSeekPositionMs
                     val elapsedSinceSeek = android.os.SystemClock.elapsedRealtime() - lastManualSeekRealtimeMs
-                    val pos = if (seekTarget >= 0L && elapsedSinceSeek in 0..1500L) {
-                        if (abs(rawPos - seekTarget) <= 1200L) {
+                    val pos = if (seekTarget >= 0L && elapsedSinceSeek in 0..3500L) {
+                        if (abs(rawPos - seekTarget) <= 1500L) {
                             lastManualSeekPositionMs = -1L
                             rawPos
                         } else {
@@ -2921,7 +3454,60 @@ class MusicPlayerManager(private val context: Context) {
                         prefetchNextTrackInQueue()
                     }
 
-                    // Smooth Crossfade & Dynamic Atmosphere Transition Logic (Bypassed in Bit-Perfect Mode)
+                    // Live ExoPlayer buffer headroom & periodic YouTube-style ABR evaluation (~every 2s)
+                    val bufferedAheadMs = try {
+                        player.totalBufferedDuration.coerceAtLeast(0L)
+                    } catch (_: Exception) {
+                        0L
+                    }
+                    val stabilitySnap = networkMonitor.computeStabilitySnapshot()
+                    val nowRealtime = android.os.SystemClock.elapsedRealtime()
+                    val recentlySought = lastManualSeekPositionMs >= 0L || (nowRealtime - lastManualSeekRealtimeMs) < 5_000L
+                    if (currentTrack != null &&
+                        !recentlySought &&
+                        !seamlessAbrCoordinator.isHandoffInProgress &&
+                        (nowRealtime - lastAbrEvaluationRealtimeMs) >= 2_000L
+                    ) {
+                        lastAbrEvaluationRealtimeMs = nowRealtime
+                        val isLossless = isLosslessTrack(currentTrack)
+                        val sourceKbps = abrController.parseEstimatedTrackBitrateKbps(currentTrack, isLossless)
+                        val decision = abrController.evaluateMidSongTransition(
+                            activeTier = activePlayingTier,
+                            isPlayingFromLocalCache = isPlayingFromLocalCacheFile,
+                            isOfflineDownloaded = isPermanentlyDownloadedOffline(currentTrack),
+                            positionMs = pos,
+                            durationMs = effectiveDur,
+                            bufferedAheadMs = bufferedAheadMs,
+                            snapshot = stabilitySnap,
+                            sourceBitrateKbps = sourceKbps,
+                            isLosslessSource = isLossless,
+                            alwaysTranscodeOnMobileData = currentSettings.alwaysTranscodeOnMobileData,
+                            mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
+                            adaptiveStreamingEnabled = currentSettings.adaptiveAudioStreamingEnabled,
+                            bitPerfectActive = isEffectiveBitPerfectActive()
+                        )
+                        when (decision) {
+                            is AbrSwitchDecision.Upgrade -> {
+                                initiateSeamlessQualitySwitch(
+                                    track = currentTrack,
+                                    targetTier = decision.targetTier,
+                                    isUpgrade = true,
+                                    reason = decision.reason
+                                )
+                            }
+                            is AbrSwitchDecision.Downgrade -> {
+                                initiateSeamlessQualitySwitch(
+                                    track = currentTrack,
+                                    targetTier = decision.targetTier,
+                                    isUpgrade = false,
+                                    reason = decision.reason
+                                )
+                            }
+                            AbrSwitchDecision.Hold -> Unit
+                        }
+                    }
+
+                    // Smooth Crossfade & Dynamic Atmosphere Transition Logic (Bypassed in Bit-Perfect Mode or ABR micro-crossfade)
                     val bitPerfectActive = isEffectiveBitPerfectActive()
                     val fadeMs = (currentSettings.crossfadeDurationSeconds * 1000L).coerceAtLeast(2000L)
                     val fadeInWindowMs = (fadeMs / 2L).coerceAtLeast(1000L)
@@ -2930,7 +3516,9 @@ class MusicPlayerManager(private val context: Context) {
                     var activeVariant = _playbackState.value.transitionVariant
                     var nextNonce = _playbackState.value.transitionVariationNonce
 
-                    if (bitPerfectActive) {
+                    if (seamlessAbrCoordinator.isCrossfadingNow) {
+                        // Do not touch player volume while the 160ms equal-power ABR cosine crossfade is active
+                    } else if (bitPerfectActive) {
                         // Strictly enforce 0.0 dB unity gain (1.0f) with zero software attenuation
                         if (player.volume != 1.0f) {
                             try { player.volume = 1.0f } catch (_: Exception) {}
@@ -3008,7 +3596,10 @@ class MusicPlayerManager(private val context: Context) {
                         abs(fadeProg - current.crossfadeProgress) >= 0.02f ||
                         activeVariant != current.transitionVariant ||
                         nextNonce != current.transitionVariationNonce ||
-                        bitPerfectActive != current.isBitPerfectActive
+                        bitPerfectActive != current.isBitPerfectActive ||
+                        abs(bufferedAheadMs - current.bufferedAheadMs) >= 1_500L ||
+                        abs(stabilitySnap.stabilityScore - current.networkStabilityScore) >= 0.04f ||
+                        activePlayingTier != current.activeQualityTier
                     ) {
                         _playbackState.update {
                             it.copy(
@@ -3019,7 +3610,11 @@ class MusicPlayerManager(private val context: Context) {
                                 transitionAtmosphere = currentSettings.selectedAtmosphere,
                                 transitionVariant = activeVariant,
                                 transitionVariationNonce = nextNonce,
-                                isBitPerfectActive = bitPerfectActive
+                                isBitPerfectActive = bitPerfectActive,
+                                bufferedAheadMs = bufferedAheadMs,
+                                networkStabilityScore = stabilitySnap.stabilityScore,
+                                isSurvivalBufferingActive = stabilitySnap.isSurvivalModeActive,
+                                activeQualityTier = activePlayingTier
                             )
                         }
                     }
@@ -3061,27 +3656,24 @@ class MusicPlayerManager(private val context: Context) {
             httpClient.connectionPool.evictAll()
         }
 
-        // 2. Adjust ExoPlayer dynamic LoadControl buffer size:
-        // Wi-Fi: 15s-60s with 250ms startup
-        // Transit/Cellular: 35s-120s deep buffer with 500ms startup to survive handovers/tunnels
-        // Aggressive Recovery (when non-Wi-Fi signal history is mostly weak and network is now good): 90s-240s ultra-deep buffer
-        adaptiveLoadControl.setTransitMode(isCellularOrMetered)
-        adaptiveLoadControl.setAggressiveRecoveryBuffering(newState.shouldBufferAggressively)
+        val snap = networkMonitor.computeStabilitySnapshot(newState)
+        adaptiveLoadControl.updateFromStability(snap, newState.shouldBufferAggressively)
 
         val activeTrack = _playbackState.value.currentTrack
-        val bitPerfectActive = isEffectiveBitPerfectActive()
-        val recBitrate = resolveTargetBitrateForTrack(activeTrack)
-        val qualityLabel = resolveQualityLabelForTrack(activeTrack, recBitrate)
+        val targetTier = resolveTargetTierForTrack(activeTrack)
+        val qualityLabel = resolveQualityLabelForTrack(activeTrack, activePlayingTier.bitrateKbps)
         _playbackState.update {
             it.copy(
                 networkType = newState.type.label,
-                isTransitBufferingActive = isCellularOrMetered || newState.shouldBufferAggressively,
-                adaptiveAudioQualityLabel = qualityLabel,
-                effectiveAudioBitrateKbps = recBitrate
+                isTransitBufferingActive = isCellularOrMetered || newState.shouldBufferAggressively || snap.isSurvivalModeActive,
+                networkStabilityScore = snap.stabilityScore,
+                isSurvivalBufferingActive = snap.isSurvivalModeActive,
+                adaptiveAudioQualityLabel = qualityLabel
             )
         }
-        if (newState.shouldBufferAggressively) {
-            prefetchNextTrackInQueue(maxLookahead = 6)
+        // Re-plan upcoming queue: weak signal builds 3-5 track survival cushion; Wi-Fi recovery promotes survival buffers!
+        if (newState.isConnected) {
+            prefetchNextTrackInQueue(maxLookahead = snap.recommendedLookaheadTracks.coerceAtLeast(3))
         }
 
         // 3. Pre-emptively flush stale allocator allocations only on transport switch
@@ -3089,47 +3681,63 @@ class MusicPlayerManager(private val context: Context) {
             adaptiveLoadControl.flushStaleBuffer()
         }
 
-        // 4. Pre-emptively inspect current ExoPlayer buffer or switch to server-side transcoding on mobile data
+        // 4. Pre-emptively inspect current ExoPlayer buffer and trigger seamless dual-deck quality transition
         if (!isGenuineTransportSwitch) return
         runOnPlayerMainThread {
             val player = exoPlayer ?: return@runOnPlayerMainThread
             try {
                 if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) {
+                    val bufferedMs = player.totalBufferedDuration.coerceAtLeast(0L)
+                    val curPosMs = (player.currentPosition.coerceAtLeast(0L) + transcodeSeekOffsetMs)
+                    val totalDurMs = maxOf(_playbackState.value.durationMs, activeTrack?.durationMs ?: 0L)
+                    val remainingMs = if (totalDurMs > 0L) totalDurMs - curPosMs else Long.MAX_VALUE
+
+                    val shouldHoldOriginalOnHealthyCellular = activePlayingTier.isOriginal &&
+                        newState.type == NetworkType.CELLULAR &&
+                        !currentSettings.alwaysTranscodeOnMobileData &&
+                        !snap.isSurvivalModeActive &&
+                        snap.signalLevel >= 3 &&
+                        bufferedMs >= 8_000L
+
                     if (networkTypeChanged &&
                         activeTrack != null &&
-                        !isTrackAvailableOffline(activeTrack) &&
-                        currentSettings.alwaysTranscodeOnMobileData
+                        !isPermanentlyDownloadedOffline(activeTrack) &&
+                        !isEffectiveBitPerfectActive() &&
+                        targetTier != activePlayingTier &&
+                        !shouldHoldOriginalOnHealthyCellular
                     ) {
-                        val resumePos = try {
-                            (player.currentPosition.coerceAtLeast(0L) + transcodeSeekOffsetMs)
-                        } catch (_: Exception) {
-                            null
-                        } ?: _playbackState.value.positionMs
-                        val baseUpdatedUrl = getPlayableUrl(activeTrack)
-                        if (baseUpdatedUrl.isNotBlank() && baseUpdatedUrl != currentAttemptUrl) {
-                            val offsetSec = if (resumePos >= 2_000L) resumePos / 1000L else 0L
-                            val effectiveUpdatedUrl = if (offsetSec > 0L && baseUpdatedUrl.contains("/music/:/transcode/") && !baseUpdatedUrl.contains("offset=")) {
-                                "$baseUpdatedUrl&offset=$offsetSec"
-                            } else {
-                                baseUpdatedUrl
-                            }
-                            transcodeSeekOffsetMs = if (effectiveUpdatedUrl.contains("/music/:/transcode/") && offsetSec > 0L) {
-                                offsetSec * 1000L
-                            } else {
-                                0L
-                            }
-                            Log.i(
-                                "MusicPlayerManager",
-                                "Network switched (${oldState.type} -> ${newState.type}) with mobile transcoding active; switching stream quality seamlessly at ${resumePos}ms"
+                        val isUpgrade = targetTier.isHigherThan(activePlayingTier)
+                        if (bufferedMs >= 4_500L && remainingMs >= AdaptiveAbrLadderController.MIN_REMAINING_TRACK_MS_FOR_SWITCH && player.isPlaying) {
+                            // YouTube-style seamless handoff with zero audible glitch!
+                            initiateSeamlessQualitySwitch(
+                                track = activeTrack,
+                                targetTier = targetTier,
+                                isUpgrade = isUpgrade,
+                                reason = "Network switch ${oldState.type} -> ${newState.type}"
                             )
-                            loadAndStart(effectiveUpdatedUrl, isFallback = true, startPositionMs = resumePos)
                             return@runOnPlayerMainThread
+                        } else if (currentSettings.alwaysTranscodeOnMobileData && newState.type == NetworkType.CELLULAR) {
+                            // Fallback hard reload only if buffer is nearly empty on cellular switch
+                            val baseUpdatedUrl = getPlayableUrl(activeTrack)
+                            if (baseUpdatedUrl.isNotBlank() && baseUpdatedUrl != currentAttemptUrl) {
+                                val offsetSec = if (curPosMs >= 2_000L) curPosMs / 1000L else 0L
+                                val effectiveUpdatedUrl = if (offsetSec > 0L && baseUpdatedUrl.contains("/music/:/transcode/") && !baseUpdatedUrl.contains("offset=")) {
+                                    "$baseUpdatedUrl&offset=$offsetSec"
+                                } else {
+                                    baseUpdatedUrl
+                                }
+                                transcodeSeekOffsetMs = if (effectiveUpdatedUrl.contains("/music/:/transcode/") && offsetSec > 0L) {
+                                    offsetSec * 1000L
+                                } else {
+                                    0L
+                                }
+                                loadAndStart(effectiveUpdatedUrl, isFallback = true, startPositionMs = curPosMs)
+                                return@runOnPlayerMainThread
+                            }
                         }
                     }
 
-                    val bufferedMs = player.totalBufferedDuration
                     val isNearStarvation = bufferedMs < 3500L || player.playbackState == Player.STATE_BUFFERING
-
                     if (isNearStarvation) {
                         Log.w(
                             "MusicPlayerManager",
@@ -3177,6 +3785,7 @@ class MusicPlayerManager(private val context: Context) {
     fun release() {
         stopProgressTracker()
         streamLoadJob?.cancel()
+        seamlessAbrCoordinator.cancel()
         onTrackStarted = null
         onTrackSkipped = null
         onTrackCompleted = null
@@ -3186,10 +3795,13 @@ class MusicPlayerManager(private val context: Context) {
         onActiveServerHealed = null
         networkMonitor.onNetworkSwitched = null
         networkMonitor.onAdaptiveBitrateChanged = null
+        networkMonitor.onStabilitySnapshotUpdated = null
         audioCacheManager.onCandidateRouteRecovered = null
         audioCacheManager.onResolveFreshStreamUrl = null
         audioCacheManager.onTransferBandwidthSample = null
         audioCacheManager.onSlowStreamDetected = null
+        audioCacheManager.shouldYieldBackgroundPrefetch = null
+        audioCacheManager.onCacheStateChanged = null
         networkMonitor.release()
         audioCacheManager.release()
         atmosphereEngine.release()

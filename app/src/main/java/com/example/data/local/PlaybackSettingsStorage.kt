@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
 import com.example.model.DjMode
 import com.example.model.OpenAiProviderConfig
@@ -11,7 +12,8 @@ import com.example.model.RepeatMode
 
 /**
  * Permanent SharedPreferences storage for Playback Settings, including Shuffle, Repeat,
- * Crossfade duration, Guest DJ mode, and background Atmosphere selection. Preserved across app restarts.
+ * Crossfade duration, Guest DJ mode, background Atmosphere selection, active Skin Mode,
+ * and downloaded Customization Pack IDs. Preserved across app restarts.
  */
 class PlaybackSettingsStorage(context: Context) {
 
@@ -50,14 +52,24 @@ class PlaybackSettingsStorage(context: Context) {
         private const val KEY_OPENAI_BASE_URL = "openai_provider_base_url"
         private const val KEY_OPENAI_API_KEY = "openai_provider_api_key"
         private const val KEY_OPENAI_MODEL = "openai_provider_model"
+        private const val KEY_ACTIVE_SKIN_MODE = "active_skin_mode"
+        private const val KEY_INSTALLED_SKIN_PACK_IDS = "installed_skin_pack_ids"
+        private const val KEY_MIGRATED_SMART_MOBILE_ABR_V1 = "migrated_smart_mobile_abr_v1"
     }
 
     @Synchronized
     fun getSettings(): PlaybackSettings {
         val crossfadeEnabled = prefs.getBoolean(KEY_CROSSFADE_ENABLED, true)
         val crossfadeDuration = prefs.getInt(KEY_CROSSFADE_DURATION, 6)
+        val activeSkinId = prefs.getString(KEY_ACTIVE_SKIN_MODE, AppSkinMode.ZUNE_CLASSIC.id).orEmpty()
+        val activeSkinMode = AppSkinMode.fromId(activeSkinId)
+        val installedPackIds = prefs.getStringSet(KEY_INSTALLED_SKIN_PACK_IDS, emptySet())
+            ?.toSet()
+            ?: emptySet()
+
         val atmosphereId = prefs.getString(KEY_ATMOSPHERE_TYPE, AtmosphereType.NONE.id).orEmpty()
-        val atmosphereType = AtmosphereType.entries.find { it.id == atmosphereId } ?: AtmosphereType.NONE
+        val rawAtmosphereType = AtmosphereType.entries.find { it.id == atmosphereId } ?: AtmosphereType.NONE
+        val atmosphereType = rawAtmosphereType.mapToSkin(activeSkinMode)
         val volume = prefs.getFloat(KEY_ATMOSPHERE_VOLUME, 0.35f)
         val dynamicEffects = prefs.getBoolean(KEY_DYNAMIC_EFFECTS, true)
         val dynamicBackdropBlur = prefs.getBoolean(KEY_DYNAMIC_BACKDROP_BLUR, true)
@@ -74,8 +86,20 @@ class PlaybackSettingsStorage(context: Context) {
         val watchControlEnabled = prefs.getBoolean(KEY_WATCH_CONTROL_ENABLED, true)
         val bitPerfectStreamingEnabled = prefs.getBoolean(KEY_BIT_PERFECT_STREAMING_ENABLED, false)
         val adaptiveAudioStreamingEnabled = prefs.getBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, true)
-        val alwaysTranscodeOnMobileData = prefs.getBoolean(KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA, true)
         val mobileDataMaxBitrateKbps = prefs.getInt(KEY_MOBILE_DATA_MAX_BITRATE_KBPS, 128).coerceIn(64, 320)
+        var alwaysTranscodeOnMobileData = prefs.getBoolean(KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA, false)
+        if (!prefs.getBoolean(KEY_MIGRATED_SMART_MOBILE_ABR_V1, false)) {
+            // One-time upgrade from legacy hardcoded default (true @ 128 kbps) so 5G+/LTE uses Smart Adaptive up to Original FLAC
+            if (alwaysTranscodeOnMobileData && mobileDataMaxBitrateKbps == 128) {
+                alwaysTranscodeOnMobileData = false
+                prefs.edit()
+                    .putBoolean(KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA, false)
+                    .putBoolean(KEY_MIGRATED_SMART_MOBILE_ABR_V1, true)
+                    .apply()
+            } else {
+                prefs.edit().putBoolean(KEY_MIGRATED_SMART_MOBILE_ABR_V1, true).apply()
+            }
+        }
         val usbDacSupportEnabled = prefs.getBoolean(KEY_USB_DAC_SUPPORT_ENABLED, true)
         val usbDacAutoBitPerfect = prefs.getBoolean(KEY_USB_DAC_AUTO_BIT_PERFECT, true)
         val usbDacUnplugAutoPause = prefs.getBoolean(KEY_USB_DAC_UNPLUG_AUTO_PAUSE, true)
@@ -118,7 +142,9 @@ class PlaybackSettingsStorage(context: Context) {
                 apiBaseUrl = openAiBaseUrl,
                 apiKey = openAiApiKey,
                 model = openAiModel
-            )
+            ),
+            activeSkinMode = activeSkinMode,
+            installedSkinPackIds = installedPackIds
         )
     }
 
@@ -153,6 +179,8 @@ class PlaybackSettingsStorage(context: Context) {
             .putString(KEY_OPENAI_BASE_URL, settings.openAiProvider.apiBaseUrl.trim())
             .putString(KEY_OPENAI_API_KEY, settings.openAiProvider.apiKey.trim())
             .putString(KEY_OPENAI_MODEL, settings.openAiProvider.model.trim())
+            .putString(KEY_ACTIVE_SKIN_MODE, settings.activeSkinMode.id)
+            .putStringSet(KEY_INSTALLED_SKIN_PACK_IDS, settings.installedSkinPackIds)
             .commit()
     }
 
@@ -164,4 +192,3 @@ class PlaybackSettingsStorage(context: Context) {
             .commit()
     }
 }
-

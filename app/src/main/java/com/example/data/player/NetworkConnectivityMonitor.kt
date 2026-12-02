@@ -47,10 +47,12 @@ class NetworkConnectivityMonitor(private val context: Context) {
     companion object {
         private const val TAG = "NetworkConnectivity"
         private const val THROUGHPUT_STALE_MS = 10 * 60 * 1000L // 10 minutes
+        private const val THROUGHPUT_HISTORY_WINDOW_SIZE = 12
         private const val SIGNAL_HISTORY_WINDOW_SIZE = 24
         private const val MIN_SAMPLES_FOR_MOSTLY_WEAK = 3
         private const val MOSTLY_WEAK_THRESHOLD_RATIO = 0.50f
         private const val WEAK_SIGNAL_PERSISTENCE_MS = 30 * 60 * 1000L // Remember weak signal history for 30 min so Wi-Fi/good-signal recovery buffers aggressively
+        private const val TTFB_SPIKE_DECAY_MS = 90_000L
     }
 
     private val connectivityManager =
@@ -80,16 +82,30 @@ class NetworkConnectivityMonitor(private val context: Context) {
     @Volatile
     private var lastMostlyWeakTimestampMs: Long = 0L
 
+    @Volatile
+    private var recentTtfbSpikeCount: Int = 0
+
+    @Volatile
+    private var lastTtfbSpikeTimeMs: Long = 0L
+
     // Rolling window of non-Wi-Fi signal levels (0..4) where <= 1 is weak
     private val nonWifiSignalLevelHistory = ArrayDeque<Int>(SIGNAL_HISTORY_WINDOW_SIZE)
     private val signalHistoryLock = Any()
 
+    // Rolling window of measured transfer throughput samples (kbps) for stability/jitter scoring
+    private val throughputSampleHistory = ArrayDeque<Int>(THROUGHPUT_HISTORY_WINDOW_SIZE)
+    private val throughputHistoryLock = Any()
+
     private val _connectivityState = MutableStateFlow(queryCurrentNetworkState())
     val connectivityState: StateFlow<NetworkConnectivityState> = _connectivityState.asStateFlow()
+
+    private val _stabilitySnapshot = MutableStateFlow(computeStabilitySnapshot(_connectivityState.value))
+    val stabilitySnapshot: StateFlow<NetworkStabilitySnapshot> = _stabilitySnapshot.asStateFlow()
 
     var onNetworkSwitched: ((oldState: NetworkConnectivityState, newState: NetworkConnectivityState) -> Unit)? = null
     var onAdaptiveBitrateChanged: ((newBitrateKbps: Int, qualityLabel: String) -> Unit)? = null
     var onAggressiveBufferOpportunityChanged: ((shouldBufferAggressively: Boolean, state: NetworkConnectivityState) -> Unit)? = null
+    var onStabilitySnapshotUpdated: ((snapshot: NetworkStabilitySnapshot) -> Unit)? = null
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var telephonyCallback: Any? = null
@@ -148,6 +164,7 @@ class NetworkConnectivityMonitor(private val context: Context) {
 
         val updated = enrichWithSignalTelemetry(_connectivityState.value)
         _connectivityState.value = updated
+        publishStabilitySnapshot(updated)
         if (updated.shouldBufferAggressively != wasAggressive) {
             onAggressiveBufferOpportunityChanged?.invoke(updated.shouldBufferAggressively, updated)
         }
@@ -366,10 +383,15 @@ class NetworkConnectivityMonitor(private val context: Context) {
             // Reset stale throughput history when switching transport interfaces
             measuredThroughputKbps = 0
             recentRebufferCount = 0
+            recentTtfbSpikeCount = 0
+            synchronized(throughputHistoryLock) {
+                throughputSampleHistory.clear()
+            }
             Log.i(TAG, "Network switched: ${oldState.type} -> ${newState.type} (metered=${newState.isMetered})")
         }
         val enriched = enrichWithSignalTelemetry(newState)
         _connectivityState.value = enriched
+        publishStabilitySnapshot(enriched)
         if (transportChanged) {
             onNetworkSwitched?.invoke(oldState, enriched)
         }
@@ -397,9 +419,18 @@ class NetworkConnectivityMonitor(private val context: Context) {
 
         measuredThroughputKbps = updated
         lastThroughputSampleTimeMs = System.currentTimeMillis()
-        // If sustained transfer is healthy (> 1200 kbps), decay past rebuffer penalties
+        synchronized(throughputHistoryLock) {
+            if (throughputSampleHistory.size >= THROUGHPUT_HISTORY_WINDOW_SIZE) {
+                throughputSampleHistory.removeFirst()
+            }
+            throughputSampleHistory.addLast(sampleKbps)
+        }
+        // If sustained transfer is healthy (> 1200 kbps), decay past rebuffer & TTFB spike penalties
         if (sampleKbps >= 1200 && recentRebufferCount > 0) {
             recentRebufferCount = (recentRebufferCount - 1).coerceAtLeast(0)
+        }
+        if (sampleKbps >= 900 && recentTtfbSpikeCount > 0) {
+            recentTtfbSpikeCount = (recentTtfbSpikeCount - 1).coerceAtLeast(0)
         }
         val curType = _connectivityState.value.type
         if (curType != NetworkType.WIFI && curType != NetworkType.ETHERNET) {
@@ -416,6 +447,7 @@ class NetworkConnectivityMonitor(private val context: Context) {
         }
         val enriched = enrichWithSignalTelemetry(_connectivityState.value)
         _connectivityState.value = enriched
+        publishStabilitySnapshot(enriched)
         val nextBitrate = resolveRecommendedAudioBitrateKbps(isLosslessSource = true)
         if (nextBitrate != prevBitrate) {
             onAdaptiveBitrateChanged?.invoke(nextBitrate, getAdaptiveQualityLabel(nextBitrate, isOggTranscode = nextBitrate > 0))
@@ -438,6 +470,10 @@ class NetworkConnectivityMonitor(private val context: Context) {
             recentRebufferCount = (recentRebufferCount + 1).coerceAtMost(5)
             lastRebufferTimeMs = now
         }
+        if (ttfbMs >= 1500L) {
+            recentTtfbSpikeCount = (recentTtfbSpikeCount + 1).coerceAtMost(5)
+            lastTtfbSpikeTimeMs = now
+        }
         val curType = _connectivityState.value.type
         if (curType != NetworkType.WIFI && curType != NetworkType.ETHERNET && (isRebufferStall || ttfbMs >= 2000L)) {
             recordNonWifiSignalSample(signalLevel = if (isRebufferStall) 0 else 1)
@@ -459,9 +495,16 @@ class NetworkConnectivityMonitor(private val context: Context) {
         if (penalizedThroughput > 0) {
             measuredThroughputKbps = penalizedThroughput
             lastThroughputSampleTimeMs = now
+            synchronized(throughputHistoryLock) {
+                if (throughputSampleHistory.size >= THROUGHPUT_HISTORY_WINDOW_SIZE) {
+                    throughputSampleHistory.removeFirst()
+                }
+                throughputSampleHistory.addLast(penalizedThroughput)
+            }
         }
         val enriched = enrichWithSignalTelemetry(_connectivityState.value)
         _connectivityState.value = enriched
+        publishStabilitySnapshot(enriched)
         val nextBitrate = resolveRecommendedAudioBitrateKbps(isLosslessSource = true)
         if (nextBitrate != prevBitrate) {
             onAdaptiveBitrateChanged?.invoke(nextBitrate, getAdaptiveQualityLabel(nextBitrate, isOggTranscode = nextBitrate > 0))
@@ -517,9 +560,106 @@ class NetworkConnectivityMonitor(private val context: Context) {
         )
         val enriched = enrichWithSignalTelemetry(base)
         _connectivityState.value = enriched
+        publishStabilitySnapshot(enriched)
         if (enriched.shouldBufferAggressively != wasAggressive) {
             onAggressiveBufferOpportunityChanged?.invoke(enriched.shouldBufferAggressively, enriched)
         }
+    }
+
+    /**
+     * Computes a normalized [NetworkStabilitySnapshot] combining sustained throughput, rolling
+     * throughput variance (coefficient of variation / jitter), signal-bar quality, TTFB spikes,
+     * and recent rebuffer stalls.
+     */
+    fun computeStabilitySnapshot(
+        state: NetworkConnectivityState = _connectivityState.value
+    ): NetworkStabilitySnapshot {
+        val now = System.currentTimeMillis()
+        if (recentTtfbSpikeCount > 0 && lastTtfbSpikeTimeMs > 0L && (now - lastTtfbSpikeTimeMs) > TTFB_SPIKE_DECAY_MS) {
+            recentTtfbSpikeCount = 0
+        }
+
+        val samplesCopy = synchronized(throughputHistoryLock) { throughputSampleHistory.toList() }
+        val hasMeasuredSamples = samplesCopy.isNotEmpty() || (measuredThroughputKbps > 0 && lastThroughputSampleTimeMs > 0L)
+        val jitterRatio = if (samplesCopy.size >= 3) {
+            val mean = samplesCopy.average().coerceAtLeast(1.0)
+            val variance = samplesCopy.map { val d = it - mean; d * d }.average()
+            (kotlin.math.sqrt(variance) / mean).toFloat().coerceIn(0f, 1.5f)
+        } else {
+            0f
+        }
+
+        val sustainedSpeed = resolveEffectiveNetworkSpeedKbps()
+
+        var score = when {
+            !state.isConnected -> 0.0f
+            state.type == NetworkType.ETHERNET -> 0.96f
+            state.type == NetworkType.WIFI && !state.isMetered -> 0.90f
+            state.type == NetworkType.WIFI -> 0.78f
+            else -> when (state.signalLevel) {
+                4 -> 0.84f
+                3 -> 0.74f
+                2 -> 0.56f
+                1 -> 0.34f
+                else -> 0.18f
+            }
+        }
+
+        // Penalize erratic throughput variance/jitter
+        score -= (jitterRatio * 0.35f).coerceAtMost(0.35f)
+        // Penalize recent rebuffer stalls & TTFB latency spikes
+        score -= (recentRebufferCount * 0.16f).coerceAtMost(0.45f)
+        score -= (recentTtfbSpikeCount * 0.08f).coerceAtMost(0.24f)
+        // Penalize very slow sustained throughput
+        if (state.isConnected && hasMeasuredSamples) {
+            when {
+                sustainedSpeed < 220 -> score -= 0.30f
+                sustainedSpeed < 450 -> score -= 0.18f
+                sustainedSpeed < 850 -> score -= 0.08f
+                sustainedSpeed >= 3_500 && recentRebufferCount == 0 && jitterRatio < 0.25f -> score += 0.08f
+            }
+        }
+        // Account for historically weak cellular transit corridor
+        if (state.isSignalMostlyWeak && state.type == NetworkType.CELLULAR && state.signalLevel <= 2) {
+            score -= 0.12f
+        }
+        val clampedScore = score.coerceIn(0f, 1f)
+
+        val isWeakOrUnstable = !state.isConnected ||
+            clampedScore < 0.52f ||
+            (state.type == NetworkType.CELLULAR && state.signalLevel <= 1) ||
+            (hasMeasuredSamples && sustainedSpeed < 500) ||
+            recentRebufferCount >= 2
+
+        val lookaheadTracks = when {
+            !state.isConnected -> 0
+            isWeakOrUnstable && (clampedScore < 0.35f || state.signalLevel <= 1 || recentRebufferCount >= 2 || state.isSignalMostlyWeak) -> 5
+            isWeakOrUnstable -> 3
+            state.shouldBufferAggressively -> 4
+            state.type == NetworkType.CELLULAR -> 2
+            else -> 2
+        }
+
+        return NetworkStabilitySnapshot(
+            transportType = state.type,
+            isConnected = state.isConnected,
+            isMetered = state.isMetered,
+            sustainedThroughputKbps = sustainedSpeed,
+            throughputJitterRatio = jitterRatio,
+            stabilityScore = clampedScore,
+            recentRebufferCount = recentRebufferCount,
+            signalLevel = state.signalLevel,
+            isSignalMostlyWeak = state.isSignalMostlyWeak,
+            isSurvivalModeActive = isWeakOrUnstable,
+            recommendedLookaheadTracks = lookaheadTracks,
+            hasMeasuredSamples = hasMeasuredSamples
+        )
+    }
+
+    private fun publishStabilitySnapshot(state: NetworkConnectivityState) {
+        val snap = computeStabilitySnapshot(state)
+        _stabilitySnapshot.value = snap
+        onStabilitySnapshotUpdated?.invoke(snap)
     }
 
     /**
@@ -542,8 +682,14 @@ class NetworkConnectivityMonitor(private val context: Context) {
             state.type == NetworkType.WIFI && !state.isMetered -> if (osBw > 0) osBw else 15_000
             state.type == NetworkType.WIFI -> if (osBw > 0) osBw else 3_000
             osBw in 1..2400 -> osBw
-            state.type == NetworkType.CELLULAR -> if (osBw in 1..1200) osBw else 950
-            state.isMetered -> if (osBw in 1..1500) osBw else 1100
+            state.type == NetworkType.CELLULAR -> when {
+                osBw >= 25_000 && state.signalLevel >= 3 -> (osBw / 5).coerceIn(4_500, 15_000)
+                osBw >= 8_000 && state.signalLevel >= 2 -> (osBw / 5).coerceIn(2_000, 6_000)
+                osBw > 2_400 -> (osBw / 3).coerceIn(1_200, 3_500)
+                state.signalLevel >= 3 -> 2_200
+                else -> 950
+            }
+            state.isMetered -> if (osBw > 2_400) (osBw / 4).coerceIn(1_500, 6_000) else 1_100
             else -> if (osBw > 0) osBw else 10_000
         }
 

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
@@ -63,7 +65,9 @@ import com.example.data.local.FavoriteTrackEntity
 import com.example.data.local.PinnedItemEntity
 import com.example.data.local.PlayHistoryEntity
 import com.example.model.Album
+import com.example.model.AppSkinMode
 import com.example.model.Artist
+import com.example.model.AtmosphereType
 import com.example.model.PivotSection
 import com.example.model.Playlist
 import com.example.model.PlexServerConfig
@@ -79,6 +83,11 @@ import com.example.ui.components.ZuneCollectionPivot
 import com.example.ui.components.ZunePullToRefreshBox
 import com.example.ui.components.ZuneSearchBar
 import com.example.ui.components.formatTime
+import com.example.ui.theme.DuneErgSandstone
+import com.example.ui.theme.DuneFontFamily
+import com.example.ui.theme.DunePoisonBlue
+import com.example.ui.theme.DuneSpiceOrange
+import com.example.ui.theme.DuneTelemetryFontFamily
 import com.example.ui.theme.PlexGold
 import com.example.ui.theme.ZuneAmber
 import com.example.ui.theme.ZuneDarkBackground
@@ -91,6 +100,7 @@ import com.example.ui.theme.ZuneSurfaceVariant
 import com.example.ui.theme.ZuneTextPrimary
 import com.example.ui.theme.ZuneTextSecondary
 import com.example.ui.theme.ZuneTextTertiary
+import com.example.ui.theme.ZuneThemeColorController
 import com.example.ui.theme.ZuneWhite
 
 @Composable
@@ -119,10 +129,13 @@ fun MusicHomeScreen(
     onUnpin: (String) -> Unit,
     activeDjMode: com.example.model.DjMode = com.example.model.DjMode.OFF,
     onSelectDjMode: ((com.example.model.DjMode) -> Unit)? = null,
+    selectedAtmosphere: AtmosphereType = AtmosphereType.NONE,
+    onSelectAtmosphere: ((AtmosphereType) -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isDuneSkin = ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     var universalQuery by rememberSaveable { mutableStateOf("") }
     val kineticState = rememberZuneKineticScrollState()
     val kineticFling = rememberZuneKineticFlingBehavior(kineticState)
@@ -271,12 +284,37 @@ fun MusicHomeScreen(
             )
         }
 
+        // DuneAmp: Arrakis Field Deck & Ornithopter HUD Console Banner
+        if (isDuneSkin) {
+            item(key = "home_dune_arrakis_field_deck_hud") {
+                DuneArrakisFieldDeckHudCard(
+                    waterSealedTrackCount = cachedMetadataCount.coerceAtLeast(combinedRecentlyPlayed.size),
+                    isOfflineBrowseMode = isOfflineBrowseMode,
+                    selectedAtmosphere = selectedAtmosphere,
+                    activeDjMode = activeDjMode,
+                    onToggleOfflineBrowse = onToggleOfflineBrowse,
+                    onSelectAtmosphere = onSelectAtmosphere,
+                    onLaunchSandwalk = {
+                        onSelectDjMode?.invoke(com.example.model.DjMode.DJ_STRETCH)
+                        val pool = allTracks.ifEmpty { combinedRecentlyPlayed }
+                        if (pool.isNotEmpty()) {
+                            onPlayTrack(pool.first(), pool.shuffled())
+                        }
+                    }
+                )
+            }
+        }
+
         // Universal Zune Quickplay Search Bar
         item(key = "home_universal_search") {
             ZuneSearchBar(
                 query = universalQuery,
                 onQueryChange = { universalQuery = it },
-                placeholder = "Universal search: artists, albums, songs...",
+                placeholder = if (isDuneSkin) {
+                    "Scan Sietch archives: Fedaykin, albums, signals..."
+                } else {
+                    "Universal search: artists, albums, songs..."
+                },
                 testTag = "universal_search_field"
             )
         }
@@ -1588,17 +1626,237 @@ fun SubtleServerConnectionIndicator(
 }
 
 @Composable
+private fun DuneArrakisFieldDeckHudCard(
+    waterSealedTrackCount: Int,
+    isOfflineBrowseMode: Boolean,
+    selectedAtmosphere: AtmosphereType,
+    activeDjMode: com.example.model.DjMode,
+    onToggleOfflineBrowse: () -> Unit,
+    onSelectAtmosphere: ((AtmosphereType) -> Unit)?,
+    onLaunchSandwalk: () -> Unit
+) {
+    val hudShape = CutCornerShape(topStart = 18.dp, bottomEnd = 18.dp, topEnd = 4.dp, bottomStart = 4.dp)
+    val duneAtmospheres = remember {
+        AtmosphereType.entriesForSkin(AppSkinMode.DUNE_ARRAKIS)
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(hudShape)
+            .border(
+                width = 1.2.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone)
+                ),
+                shape = hudShape
+            )
+            .testTag("dune_arrakis_field_deck_hud_card"),
+        shape = hudShape,
+        color = Color(0xFF1A0D06)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            DuneSpiceOrange.copy(alpha = 0.20f),
+                            Color(0xFF160B05),
+                            DunePoisonBlue.copy(alpha = 0.14f)
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .background(DunePoisonBlue, CutCornerShape(2.dp))
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "ARRAKIS FIELD DECK // ORNITHOPTER HUD",
+                        fontFamily = DuneTelemetryFontFamily,
+                        color = DunePoisonBlue,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.3.sp
+                    )
+                }
+
+                Surface(
+                    shape = CutCornerShape(6.dp),
+                    color = DunePoisonBlue.copy(alpha = if (isOfflineBrowseMode) 0.25f else 0.12f),
+                    modifier = Modifier
+                        .border(1.dp, DunePoisonBlue.copy(alpha = 0.65f), CutCornerShape(6.dp))
+                        .clickable { onToggleOfflineBrowse() }
+                ) {
+                    Text(
+                        text = "WATER SEALED: $waterSealedTrackCount",
+                        fontFamily = DuneTelemetryFontFamily,
+                        color = DunePoisonBlue,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "SIETCH TABR ACOUSTIC TRANSCEIVER",
+                        fontFamily = DuneFontFamily,
+                        color = ZuneWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    )
+                    Text(
+                        text = "Spice Mélange resonance locked • Non-rhythmic Sandwalk ready",
+                        fontFamily = DuneTelemetryFontFamily,
+                        color = DuneErgSandstone,
+                        fontSize = 10.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val sandwalkShape = CutCornerShape(topStart = 10.dp, bottomEnd = 10.dp, topEnd = 2.dp, bottomStart = 2.dp)
+                Surface(
+                    shape = sandwalkShape,
+                    color = DuneSpiceOrange,
+                    modifier = Modifier
+                        .border(1.dp, DunePoisonBlue, sandwalkShape)
+                        .clickable { onLaunchSandwalk() }
+                        .testTag("dune_launch_sandwalk_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shuffle,
+                            contentDescription = "Launch Sandwalk Cadence",
+                            tint = ZuneWhite,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (activeDjMode != com.example.model.DjMode.OFF) {
+                                activeDjMode.displayShortLabel(AppSkinMode.DUNE_ARRAKIS)
+                            } else {
+                                "SANDWALK"
+                            },
+                            fontFamily = DuneTelemetryFontFamily,
+                            color = ZuneWhite,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                }
+            }
+
+            if (onSelectAtmosphere != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "3D BINAURAL ARRAKIS SOUNDSCAPES (TAP TO ENGAGE):",
+                    fontFamily = DuneTelemetryFontFamily,
+                    color = DuneErgSandstone.copy(alpha = 0.85f),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(
+                        items = duneAtmospheres,
+                        key = { "dune_home_atm_${it.name}" }
+                    ) { atm ->
+                        val isSelected = selectedAtmosphere == atm
+                        val chipShape = CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp)
+                        Surface(
+                            shape = chipShape,
+                            color = if (isSelected) DunePoisonBlue.copy(alpha = 0.22f) else Color(0xFF231309),
+                            modifier = Modifier
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) DunePoisonBlue else DuneSpiceOrange.copy(alpha = 0.45f),
+                                    shape = chipShape
+                                )
+                                .clickable {
+                                    onSelectAtmosphere(if (isSelected) AtmosphereType.NONE else atm)
+                                }
+                                .testTag("dune_home_atmosphere_chip_${atm.name.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${atm.iconEmoji} ${atm.tag.uppercase()}",
+                                    fontFamily = DuneTelemetryFontFamily,
+                                    color = if (isSelected) DunePoisonBlue else DuneErgSandstone,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun QuickMixCard(
     mix: QuickMix,
     onPlay: () -> Unit
 ) {
+    val isDuneSkin = ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
+    val cardShape = if (isDuneSkin) {
+        CutCornerShape(topStart = 18.dp, bottomEnd = 18.dp, topEnd = 4.dp, bottomStart = 4.dp)
+    } else {
+        RoundedCornerShape(16.dp)
+    }
     Card(
         modifier = Modifier
             .width(220.dp)
             .height(145.dp)
+            .then(
+                if (isDuneSkin) {
+                    Modifier.border(
+                        width = 1.dp,
+                        brush = Brush.horizontalGradient(listOf(DuneSpiceOrange, DunePoisonBlue)),
+                        shape = cardShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .zuneTilt(scaleDown = 0.95f, onClick = onPlay)
             .testTag("quick_mix_${mix.id}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = cardShape,
         colors = CardDefaults.cardColors(containerColor = ZuneSurfaceVariant)
     ) {
         Box(
@@ -1606,11 +1864,19 @@ fun QuickMixCard(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            Color(mix.colorPrimary).copy(alpha = 0.85f),
-                            Color(mix.colorSecondary).copy(alpha = 0.5f),
-                            ZuneSurfaceVariant
-                        )
+                        colors = if (isDuneSkin) {
+                            listOf(
+                                DuneSpiceOrange.copy(alpha = 0.85f),
+                                Color(0xFF281308),
+                                Color(0xFF140A05)
+                            )
+                        } else {
+                            listOf(
+                                Color(mix.colorPrimary).copy(alpha = 0.85f),
+                                Color(mix.colorSecondary).copy(alpha = 0.5f),
+                                ZuneSurfaceVariant
+                            )
+                        }
                     )
                 )
                 .padding(14.dp)
@@ -1625,24 +1891,35 @@ fun QuickMixCard(
                     verticalAlignment = Alignment.Top
                 ) {
                     Text(
-                        text = "SONIC FLOW",
+                        text = if (isDuneSkin) "SPICE MELANGE FLOW" else "SONIC FLOW",
                         style = MaterialTheme.typography.labelSmall,
-                        color = ZuneWhite.copy(alpha = 0.8f),
+                        fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                        color = if (isDuneSkin) DunePoisonBlue else ZuneWhite.copy(alpha = 0.8f),
                         letterSpacing = 1.sp,
                         fontWeight = FontWeight.Bold
                     )
 
+                    val playIconShape = if (isDuneSkin) CutCornerShape(8.dp) else CircleShape
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(CircleShape)
-                            .background(ZuneWhite.copy(alpha = 0.25f)),
+                            .clip(playIconShape)
+                            .background(
+                                if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.25f) else ZuneWhite.copy(alpha = 0.25f)
+                            )
+                            .then(
+                                if (isDuneSkin) {
+                                    Modifier.border(1.dp, DunePoisonBlue, playIconShape)
+                                } else {
+                                    Modifier
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play Mix",
-                            tint = ZuneWhite,
+                            tint = if (isDuneSkin) DunePoisonBlue else ZuneWhite,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1652,6 +1929,7 @@ fun QuickMixCard(
                     Text(
                         text = mix.title,
                         style = MaterialTheme.typography.titleMedium,
+                        fontFamily = if (isDuneSkin) DuneFontFamily else null,
                         color = ZuneWhite,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1661,7 +1939,7 @@ fun QuickMixCard(
                     Text(
                         text = mix.subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = ZuneWhite.copy(alpha = 0.75f),
+                        color = if (isDuneSkin) DuneErgSandstone else ZuneWhite.copy(alpha = 0.75f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         fontSize = 11.sp,

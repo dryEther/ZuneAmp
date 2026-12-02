@@ -187,6 +187,10 @@ fun ArtistDetailScreen(
                         AtmosphereType.BEACH_SIDE -> Color(0xFF06B6D4).copy(alpha = 0.20f)
                         AtmosphereType.FIREPLACE -> Color(0xFFF97316).copy(alpha = 0.24f)
                         AtmosphereType.NIGHT_FOREST -> Color(0xFF10B981).copy(alpha = 0.20f)
+                        AtmosphereType.CORIOLIS_SPICE_STORM -> Color(0xFFE05A1B).copy(alpha = 0.26f)
+                        AtmosphereType.SIETCH_WATER_CAVERN -> Color(0xFF00D8FF).copy(alpha = 0.24f)
+                        AtmosphereType.THUMPER_SHAI_HULUD -> Color(0xFFDFA858).copy(alpha = 0.24f)
+                        AtmosphereType.ORNITHOPTER_COCKPIT -> Color(0xFF00D8FF).copy(alpha = 0.20f)
                         AtmosphereType.NONE -> Color.Transparent
                     }
                     Box(

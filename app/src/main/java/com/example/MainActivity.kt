@@ -211,6 +211,7 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
     val lyricsPrefetchStatusMessage by viewModel.lyricsPrefetchStatusMessage.collectAsStateWithLifecycle()
     val isRefreshingPage by viewModel.isRefreshingPage.collectAsStateWithLifecycle()
     val requestedSettingsCategory by viewModel.requestedSettingsCategory.collectAsStateWithLifecycle()
+    val customizationPacksSnapshot by viewModel.customizationPacksSnapshot.collectAsStateWithLifecycle()
     var showPlaybackSettings by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
@@ -343,6 +344,7 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
         }
     }
 
+    MyApplicationTheme(skinMode = playbackSettings.activeSkinMode) {
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -465,6 +467,7 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                             onSectionSelected = { viewModel.setSection(it) },
                             playbackSettings = playbackSettings,
                             onOpenPlaybackSettings = { showPlaybackSettings = true },
+                            onToggleSkinMode = { viewModel.toggleSkinMode() },
                             headerModifier = Modifier.statusBarsPadding()
                         ) { section ->
                             when (section) {
@@ -500,6 +503,12 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                                             if (rootPlayback.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
                                                 viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
                                             }
+                                        },
+                                        selectedAtmosphere = playbackSettings.selectedAtmosphere,
+                                        onSelectAtmosphere = { atm ->
+                                            viewModel.updatePlaybackSettings(
+                                                playbackSettings.copy(selectedAtmosphere = atm)
+                                            )
                                         },
                                         isRefreshing = isRefreshingPage,
                                         onRefresh = { viewModel.refreshPageContent(PivotSection.MUSIC) }
@@ -689,6 +698,11 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                                         onTestAiProviderConnection = { config ->
                                             viewModel.testOpenAiProviderConnection(config)
                                         },
+                                        customizationPacksSnapshot = customizationPacksSnapshot,
+                                        onCheckCustomizationPacks = { viewModel.checkProjectRepoCustomizationPacks() },
+                                        onDownloadCustomizationPack = { viewModel.downloadCustomizationPack(it, autoEnable = true) },
+                                        onSelectSkinMode = { viewModel.setSkinMode(it) },
+                                        onRemoveCustomizationPack = { viewModel.removeCustomizationPack(it) },
                                         isRefreshing = isRefreshingPage,
                                         onRefresh = { viewModel.refreshPageContent(PivotSection.SETTINGS) },
                                         requestedCategory = requestedSettingsCategory,
@@ -738,10 +752,12 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                     onTestTransition = { viewModel.triggerTransitionPreview(useSecondaryVariant = false) },
                     onPreviewSecondaryEffect = { viewModel.triggerTransitionPreview(useSecondaryVariant = true) },
                     onCollectAtmospherePacks = { viewModel.collectAtmosphereSoundPacks(forceRefresh = true) },
+                    onDownloadAndEnableSkinPack = { packId -> viewModel.downloadCustomizationPack(packId, autoEnable = true) },
                     onDismiss = { showPlaybackSettings = false }
                 )
             }
         }
+    }
     }
 }
 

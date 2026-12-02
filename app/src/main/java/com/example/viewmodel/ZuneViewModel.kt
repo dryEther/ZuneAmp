@@ -89,6 +89,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val playbackSettingsStorage = PlaybackSettingsStorage(application)
     val playlistStorage = PlaylistStorage(application)
     val playerManager = MusicPlayerManager(application)
+    val customizationPackManager = com.example.data.skins.CustomizationPackManager(application)
 
     val playbackState: StateFlow<PlaybackState> = playerManager.playbackState
     val mediaSessionSnapshot: StateFlow<SystemMediaSessionSnapshot> = playerManager.mediaSessionSnapshot
@@ -97,6 +98,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val storageMetrics: StateFlow<StorageMetricsSnapshot> = playerManager.storageManager.storageMetrics
     val downloadedTracks: StateFlow<Map<String, DownloadedTrackInfo>> = playerManager.storageManager.downloadedTracks
     val activeDownloads: StateFlow<Map<String, ActiveDownloadTask>> = playerManager.storageManager.activeDownloads
+    val customizationPacksSnapshot: StateFlow<com.example.data.skins.CustomizationPackRegistrySnapshot> =
+        customizationPackManager.registrySnapshot
 
     private val _currentArtistBackdropUrl = MutableStateFlow<String?>(null)
     val currentArtistBackdropUrl: StateFlow<String?> = _currentArtistBackdropUrl.asStateFlow()
@@ -739,7 +742,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
+        com.example.ui.theme.ZuneThemeColorController.setSkinMode(_playbackSettings.value.activeSkinMode)
         playerManager.updatePlaybackSettings(_playbackSettings.value)
+        checkProjectRepoCustomizationPacks()
 
         registerNetworkConnectivityObserver(application)
         observeOfflineMetadataCacheFlow()
@@ -2638,10 +2643,113 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     fun setSection(section: PivotSection) { _currentSection.value = section }
 
     fun updatePlaybackSettings(newSettings: PlaybackSettings) {
-        _playbackSettings.value = newSettings
-        playerManager.updatePlaybackSettings(newSettings)
+        val oldSettings = _playbackSettings.value
+        val skinChanged = newSettings.activeSkinMode != oldSettings.activeSkinMode
+        val normalizedSettings = if (skinChanged) {
+            newSettings.copy(
+                selectedAtmosphere = newSettings.selectedAtmosphere.mapToSkin(newSettings.activeSkinMode)
+            )
+        } else {
+            newSettings
+        }
+        _playbackSettings.value = normalizedSettings
+        if (skinChanged) {
+            com.example.ui.theme.ZuneThemeColorController.setSkinMode(normalizedSettings.activeSkinMode)
+            customizationPackManager.syncActiveSkinState(normalizedSettings.activeSkinMode)
+        }
+        playerManager.updatePlaybackSettings(normalizedSettings)
         viewModelScope.launch(Dispatchers.IO) {
-            playbackSettingsStorage.saveSettings(newSettings)
+            playbackSettingsStorage.saveSettings(normalizedSettings)
+        }
+    }
+
+    fun checkProjectRepoCustomizationPacks() {
+        viewModelScope.launch {
+            customizationPackManager.checkProjectRepositoryForPacks(
+                activeSkinMode = _playbackSettings.value.activeSkinMode
+            )
+        }
+    }
+
+    fun downloadCustomizationPack(packId: String, autoEnable: Boolean = true) {
+        viewModelScope.launch {
+            val result = customizationPackManager.downloadAndInstallPack(
+                packId = packId,
+                activeSkinMode = _playbackSettings.value.activeSkinMode,
+                atmosphereSoundPackRepository = com.example.data.player.AtmosphereSoundPackRepository(getApplication())
+            )
+            if (result.isSuccess) {
+                val updatedInstalled = _playbackSettings.value.installedSkinPackIds + packId
+                val targetSkin = if (autoEnable) {
+                    com.example.model.AppSkinMode.fromId(packId)
+                } else {
+                    _playbackSettings.value.activeSkinMode
+                }
+                val currentAtm = _playbackSettings.value.selectedAtmosphere
+                val nextAtm = if (targetSkin == com.example.model.AppSkinMode.DUNE_ARRAKIS && currentAtm == com.example.model.AtmosphereType.NONE) {
+                    com.example.model.AtmosphereType.CORIOLIS_SPICE_STORM
+                } else {
+                    currentAtm.mapToSkin(targetSkin)
+                }
+                updatePlaybackSettings(
+                    _playbackSettings.value.copy(
+                        installedSkinPackIds = updatedInstalled,
+                        activeSkinMode = targetSkin,
+                        selectedAtmosphere = nextAtm
+                    )
+                )
+            }
+        }
+    }
+
+    fun setSkinMode(skinMode: com.example.model.AppSkinMode) {
+        val current = _playbackSettings.value
+        val nextInstalled = if (skinMode.isBuiltInDefault) {
+            current.installedSkinPackIds
+        } else {
+            current.installedSkinPackIds + skinMode.id
+        }
+        if (!skinMode.isBuiltInDefault && !current.installedSkinPackIds.contains(skinMode.id)) {
+            downloadCustomizationPack(skinMode.id, autoEnable = true)
+            return
+        }
+        updatePlaybackSettings(
+            current.copy(
+                activeSkinMode = skinMode,
+                selectedAtmosphere = current.selectedAtmosphere.mapToSkin(skinMode),
+                installedSkinPackIds = nextInstalled
+            )
+        )
+    }
+
+    fun toggleSkinMode() {
+        val nextSkin = if (_playbackSettings.value.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS) {
+            com.example.model.AppSkinMode.ZUNE_CLASSIC
+        } else {
+            com.example.model.AppSkinMode.DUNE_ARRAKIS
+        }
+        setSkinMode(nextSkin)
+    }
+
+    fun removeCustomizationPack(packId: String) {
+        viewModelScope.launch {
+            val current = _playbackSettings.value
+            val fallbackSkin = if (current.activeSkinMode.id == packId) {
+                com.example.model.AppSkinMode.ZUNE_CLASSIC
+            } else {
+                current.activeSkinMode
+            }
+            customizationPackManager.removeInstalledPack(
+                packId = packId,
+                activeSkinMode = fallbackSkin
+            )
+            updatePlaybackSettings(
+                current.copy(
+                    activeSkinMode = fallbackSkin,
+                    selectedAtmosphere = current.selectedAtmosphere.mapToSkin(fallbackSkin),
+                    installedSkinPackIds = current.installedSkinPackIds - packId
+                )
+            )
         }
     }
 

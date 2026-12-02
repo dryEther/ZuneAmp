@@ -170,6 +170,58 @@ class AtmosphereSoundPackRepository(
                 secondaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/ambiences/outdoor_summer_ambience.ogg",
                 primaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/hissing_wind.ogg",
                 secondaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/ambiences/warm_evening_outdoors.ogg"
+            ),
+            AtmosphereType.CORIOLIS_SPICE_STORM to AtmosphereSoundPackDescriptor(
+                atmosphere = AtmosphereType.CORIOLIS_SPICE_STORM,
+                packName = "Coriolis Spice Storm & Silica Static (44.1kHz 3D Binaural Arrakis Pack)",
+                primaryLoopTitle = "Open Bleed Coriolis Silica Gale (44.1kHz Binaural Loop A)",
+                secondaryLoopTitle = "Triboelectric Spice Dust & Quartz Shear (Stereo Loop B)",
+                primaryEffectTitle = "Coriolis Gale Wall & Static Arc",
+                secondaryEffectTitle = "Triboelectric Spice Lightning Snap",
+                tertiaryEffectTitle = "Shield-Wall Canyon Dust Vortex",
+                primaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/weather/hissing_wind.ogg",
+                secondaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/weather/strong_wind.ogg",
+                primaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/thunder_crack.ogg",
+                secondaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/hissing_wind.ogg"
+            ),
+            AtmosphereType.SIETCH_WATER_CAVERN to AtmosphereSoundPackDescriptor(
+                atmosphere = AtmosphereType.SIETCH_WATER_CAVERN,
+                packName = "Sietch Tabr Water Cistern & Windtrap (44.1kHz 3D Binaural Arrakis Pack)",
+                primaryLoopTitle = "Subterranean Basalt Water Rings (44.1kHz Binaural Loop A)",
+                secondaryLoopTitle = "Windtrap Moisture Condenser & Qanat Drip (Stereo Loop B)",
+                primaryEffectTitle = "Sacred Water Cistern Echo & Plunge",
+                secondaryEffectTitle = "Windtrap Condenser Pressure Surge",
+                tertiaryEffectTitle = "Stillsuit Catchpocket Acoustic Chime",
+                primaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/water/gentle_water_flowing.ogg",
+                secondaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/water/water_dripping.ogg",
+                primaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/water/water_splash.ogg",
+                secondaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/water/gentle_water_flowing.ogg"
+            ),
+            AtmosphereType.THUMPER_SHAI_HULUD to AtmosphereSoundPackDescriptor(
+                atmosphere = AtmosphereType.THUMPER_SHAI_HULUD,
+                packName = "Fremen Thumper & Shai-Hulud Tremor (44.1kHz 3D Binaural Arrakis Pack)",
+                primaryLoopTitle = "Rhythmic Clockwork Thumper & Erg Wind (44.1kHz Binaural Loop A)",
+                secondaryLoopTitle = "32Hz Sandworm Seismic Tremor & Slip-Face Hiss (Stereo Loop B)",
+                primaryEffectTitle = "Thumper Drive Spike & Sub-Bass Impact",
+                secondaryEffectTitle = "Shai-Hulud Seismic Approach Wave",
+                tertiaryEffectTitle = "Dune Crest Sand Avalanche & Static",
+                primaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/ambiences/outdoor_summer_ambience.ogg",
+                secondaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/weather/rolling_thunder.ogg",
+                primaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/rolling_thunder.ogg",
+                secondaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/thunder_crack.ogg"
+            ),
+            AtmosphereType.ORNITHOPTER_COCKPIT to AtmosphereSoundPackDescriptor(
+                atmosphere = AtmosphereType.ORNITHOPTER_COCKPIT,
+                packName = "Imperial Ornithopter Cockpit & Holtzman Drive (44.1kHz 3D Binaural Pack)",
+                primaryLoopTitle = "Articulated Wing Beat & Holtzman Field Hum (44.1kHz Binaural Loop A)",
+                secondaryLoopTitle = "Armored Plasteel Canopy Dust Shear & Avionics (Stereo Loop B)",
+                primaryEffectTitle = "Wing-Fold Dive Thruster & Shield Surge",
+                secondaryEffectTitle = "Holtzman Field Harmonic Phase Shift",
+                tertiaryEffectTitle = "Cockpit Rangefinder Lock & Canopy Gust",
+                primaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/weather/strong_wind.ogg",
+                secondaryLoopRemoteUrl = "https://actions.google.com/sounds/v1/weather/hissing_wind.ogg",
+                primaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/strong_wind.ogg",
+                secondaryEffectRemoteUrl = "https://actions.google.com/sounds/v1/weather/rolling_thunder.ogg"
             )
         )
 
@@ -630,10 +682,14 @@ class AtmosphereSoundPackRepository(
         var refLpR = 0f
 
         val (refTap1Ms, refTap2Ms, refTap3Ms, refTap4Ms) = when (atmosphere) {
-            AtmosphereType.RAINING -> listOf(19f, 37f, 67f, 113f)       // Canopy & patio surround
-            AtmosphereType.BEACH_SIDE -> listOf(29f, 61f, 109f, 173f)   // Open coastal horizon
-            AtmosphereType.FIREPLACE -> listOf(11f, 23f, 41f, 71f)      // Cozy stone hearth alcove
-            AtmosphereType.NIGHT_FOREST -> listOf(47f, 97f, 167f, 283f) // Deep pine clearing & tree-line
+            AtmosphereType.RAINING -> listOf(19f, 37f, 67f, 113f)               // Canopy & patio surround
+            AtmosphereType.BEACH_SIDE -> listOf(29f, 61f, 109f, 173f)           // Open coastal horizon
+            AtmosphereType.FIREPLACE -> listOf(11f, 23f, 41f, 71f)              // Cozy stone hearth alcove
+            AtmosphereType.NIGHT_FOREST -> listOf(47f, 97f, 167f, 283f)         // Deep pine clearing & tree-line
+            AtmosphereType.CORIOLIS_SPICE_STORM -> listOf(31f, 73f, 139f, 229f) // Shield-Wall canyon & open erg
+            AtmosphereType.SIETCH_WATER_CAVERN -> listOf(53f, 113f, 197f, 317f) // Vast subterranean basalt water vault
+            AtmosphereType.THUMPER_SHAI_HULUD -> listOf(37f, 83f, 151f, 251f)   // Deep desert dune basin propagation
+            AtmosphereType.ORNITHOPTER_COCKPIT -> listOf(9f, 17f, 29f, 47f)     // Armored plasteel cockpit cabin
             AtmosphereType.NONE -> listOf(15f, 30f, 45f, 60f)
         }
         val refTap1 = ((refTap1Ms / 1000f) * SAMPLE_RATE).toInt().coerceIn(1, refBufLen - 1)
@@ -646,6 +702,10 @@ class AtmosphereSoundPackRepository(
             AtmosphereType.BEACH_SIDE -> 0.23f
             AtmosphereType.FIREPLACE -> 0.26f
             AtmosphereType.NIGHT_FOREST -> 0.31f
+            AtmosphereType.CORIOLIS_SPICE_STORM -> 0.27f
+            AtmosphereType.SIETCH_WATER_CAVERN -> 0.38f
+            AtmosphereType.THUMPER_SHAI_HULUD -> 0.28f
+            AtmosphereType.ORNITHOPTER_COCKPIT -> 0.22f
             AtmosphereType.NONE -> 0f
         }
         val refFeedback = when (atmosphere) {
@@ -653,6 +713,10 @@ class AtmosphereSoundPackRepository(
             AtmosphereType.BEACH_SIDE -> 0.24f
             AtmosphereType.FIREPLACE -> 0.22f
             AtmosphereType.NIGHT_FOREST -> 0.30f
+            AtmosphereType.CORIOLIS_SPICE_STORM -> 0.27f
+            AtmosphereType.SIETCH_WATER_CAVERN -> 0.36f
+            AtmosphereType.THUMPER_SHAI_HULUD -> 0.29f
+            AtmosphereType.ORNITHOPTER_COCKPIT -> 0.20f
             AtmosphereType.NONE -> 0f
         }
         val refDampAlpha = when (atmosphere) {
@@ -660,6 +724,10 @@ class AtmosphereSoundPackRepository(
             AtmosphereType.BEACH_SIDE -> 0.30f
             AtmosphereType.FIREPLACE -> 0.46f
             AtmosphereType.NIGHT_FOREST -> 0.34f
+            AtmosphereType.CORIOLIS_SPICE_STORM -> 0.33f
+            AtmosphereType.SIETCH_WATER_CAVERN -> 0.28f
+            AtmosphereType.THUMPER_SHAI_HULUD -> 0.32f
+            AtmosphereType.ORNITHOPTER_COCKPIT -> 0.44f
             AtmosphereType.NONE -> 0.35f
         }
 
@@ -1195,6 +1263,303 @@ class AtmosphereSoundPackRepository(
                             itdFarL[owlDelaySlot] += dryOwl * 0.44f
                             extraReflectL = dryOwl * 0.78f
                             extraReflectR = dryOwl * 0.56f
+                        }
+                    }
+                }
+
+                AtmosphereType.CORIOLIS_SPICE_STORM -> {
+                    // =========================================================================
+                    // DUNEAMP 3D BINAURAL: CORIOLIS SPICE STORM
+                    // 1. Howling desert canyon wind shear (dual asynchronous swept SVF formants)
+                    // 2. High-velocity silica grain & spice dust shimmer
+                    // 3. Binaural ITD triboelectric sand-static arcs & quartz grain ticks
+                    // =========================================================================
+                    rainGustWalkL = (rainGustWalkL + (rng.nextFloat() - 0.5f) * 0.0032f).coerceIn(0.45f, 1.35f)
+                    rainGustWalkR = (rainGustWalkR + (rng.nextFloat() - 0.5f) * 0.0032f).coerceIn(0.45f, 1.35f)
+                    val galeModL = (0.78f + 0.34f * sin(tSec * 0.44f + sin(tSec * 0.19f))) * rainGustWalkL
+                    val galeModR = (0.78f + 0.34f * sin(tSec * 0.39f + 1.42f + cos(tSec * 0.21f))) * rainGustWalkR
+                    val env = if (isOneShotEffect) {
+                        sin(normProgress * PI).toFloat() * 0.75f + exp(-normProgress * 1.9f) * 0.55f
+                    } else 1f
+
+                    // Swept canyon wind resonant formants (180 - 920 Hz)
+                    val windCutL = (190f + 540f * galeModL).coerceIn(140f, 1250f)
+                    val windCutR = (190f + 540f * galeModR).coerceIn(140f, 1250f)
+                    val fWindL = (2f * sin(PI.toFloat() * windCutL / sr)).coerceIn(0.012f, 0.26f)
+                    val fWindR = (2f * sin(PI.toFloat() * windCutR / sr)).coerceIn(0.012f, 0.26f)
+                    val qWind = if (isOneShotEffect) 0.52f else 0.64f
+
+                    svfLowL += fWindL * svfBandL
+                    val highL = pinkL - svfLowL - qWind * svfBandL
+                    svfBandL += fWindL * highL
+
+                    svfLowR += fWindR * svfBandR
+                    val highR = pinkR - svfLowR - qWind * svfBandR
+                    svfBandR += fWindR * highR
+
+                    // Deep desert pressure sub-rumble (52-64 Hz)
+                    lpL1 += 0.022f * (pinkL - lpL1); lpL2 += 0.022f * (lpL1 - lpL2)
+                    lpR1 += 0.022f * (pinkR - lpR1); lpR2 += 0.022f * (lpR1 - lpR2)
+
+                    // Crystalline airborne spice/silica grain hiss
+                    hiTexLpL += 0.34f * ((wL * 0.085f) - hiTexLpL)
+                    hiTexLpR += 0.34f * ((wR * 0.085f) - hiTexLpR)
+                    val silicaShearL = (hiTexLpL - svfLowL * 0.45f) * (0.28f + 0.32f * galeModL) * env
+                    val silicaShearR = (hiTexLpR - svfLowR * 0.45f) * (0.28f + 0.32f * galeModR) * env
+
+                    val galeGain = if (isOneShotEffect) 1.55f else 1.18f
+                    outL += (svfBandL * 0.88f + svfLowL * 0.52f + lpL2 * 0.62f) * galeModL * galeGain * env + silicaShearL
+                    outR += (svfBandR * 0.88f + svfLowR * 0.52f + lpR2 * 0.62f) * galeModR * galeGain * env + silicaShearR
+
+                    // Triboelectric sand-static sparks & quartz grain impacts with binaural ITD
+                    val staticProb = when {
+                        isOneShotEffect && effectVariantIndex == 1 -> 0.0036f
+                        isOneShotEffect -> 0.0024f
+                        isSecondaryLayer -> 0.0014f
+                        else -> 0.00085f
+                    }
+                    if (rng.nextFloat() < staticProb) {
+                        val slot = rng.nextInt(6)
+                        resFreq[slot] = 1650f + rng.nextFloat() * 2600f
+                        resChirp[slot] = -(0.22f + rng.nextFloat() * 0.35f)
+                        resAmp[slot] = (0.095f + rng.nextFloat() * 0.145f) * env
+                        resDecay[slot] = 0.981f + rng.nextFloat() * 0.010f
+                        resPhase[slot] = 0f
+                        resPan[slot] = rng.nextFloat() * 1.92f - 0.96f
+                        resBurstTicks[slot] = (0.0004f * sr).toInt().coerceAtLeast(1)
+                    }
+                    for (s in 0 until 6) {
+                        if (resAmp[s] > 0.0005f) {
+                            resPhase[s] += (2f * PI.toFloat() * resFreq[s]) / sr
+                            resFreq[s] = (resFreq[s] + resChirp[s]).coerceAtLeast(420f)
+                            val arcSnap = if (resBurstTicks[s] > 0) {
+                                resBurstTicks[s]--
+                                (wL - lpL1) * resAmp[s] * 1.45f
+                            } else 0f
+                            val grainSig = (sin(resPhase[s]) * 0.72f + 0.28f * sin(resPhase[s] * 2.4f)) * resAmp[s] + arcSnap
+                            resAmp[s] *= resDecay[s]
+                            val p = resPan[s].coerceIn(-0.98f, 0.98f)
+                            val absP = kotlin.math.abs(p)
+                            val delaySlot = (itdIdx + (absP * 28f).toInt().coerceIn(0, 30)) and itdMask
+                            if (p < 0f) {
+                                outL += grainSig * (0.58f + 0.42f * absP)
+                                itdFarR[delaySlot] += grainSig * ((1f - absP * 0.55f) * 0.64f)
+                            } else {
+                                outR += grainSig * (0.58f + 0.42f * absP)
+                                itdFarL[delaySlot] += grainSig * ((1f - absP * 0.55f) * 0.64f)
+                            }
+                        }
+                    }
+                }
+
+                AtmosphereType.SIETCH_WATER_CAVERN -> {
+                    // =========================================================================
+                    // DUNEAMP 3D BINAURAL: SIETCH WATER CAVERN
+                    // 1. Subterranean basalt vault water resonance & gentle qanat current
+                    // 2. Windtrap moisture-condenser harmonic hum (64 Hz & 128 Hz warm cavern air)
+                    // 3. High-Q Binaural ITD Minnaert sacred water droplets echoing across cistern walls
+                    // =========================================================================
+                    val env = if (isOneShotEffect) sin(normProgress * PI).toFloat() else 1f
+                    val cavernFlowL = 0.80f + 0.22f * sin(tSec * 0.29f)
+                    val cavernFlowR = 0.80f + 0.22f * sin(tSec * 0.27f + 1.55f)
+
+                    // Underground qanat water flow (warm 24dB/oct filtered stream)
+                    val alpha = if (isSecondaryLayer) 0.048f else 0.036f
+                    lpL1 += alpha * (pinkL - lpL1); lpL2 += alpha * (lpL1 - lpL2)
+                    lpL3 += alpha * (lpL2 - lpL3); lpL4 += alpha * (lpL3 - lpL4)
+                    lpR1 += alpha * (pinkR - lpR1); lpR2 += alpha * (lpR1 - lpR2)
+                    lpR3 += alpha * (lpR2 - lpR3); lpR4 += alpha * (lpR3 - lpR4)
+
+                    // Windtrap condenser fundamental & octave harmonic (64 Hz / 128 Hz)
+                    subPhaseL += (2.0 * PI * (64.0 + 0.8 * sin(tSec * 0.24))) / sr
+                    subPhaseR += (2.0 * PI * (64.2 + 0.8 * cos(tSec * 0.22))) / sr
+                    val windtrapHumL = (sin(subPhaseL).toFloat() * 0.045f + sin(subPhaseL * 2.0).toFloat() * 0.018f) * env
+                    val windtrapHumR = (sin(subPhaseR).toFloat() * 0.045f + sin(subPhaseR * 2.0).toFloat() * 0.018f) * env
+
+                    outL += ((lpL2 - lpL4) * 1.38f + lpL4 * 0.45f) * cavernFlowL * env + windtrapHumL
+                    outR += ((lpR2 - lpR4) * 1.38f + lpR4 * 0.45f) * cavernFlowR * env + windtrapHumR
+
+                    // Binaural ITD sacred cistern water droplets with upward Minnaert bubble chirp
+                    val dropProb = when {
+                        isOneShotEffect -> 0.0028f
+                        isSecondaryLayer -> 0.0014f
+                        else -> 0.00095f
+                    }
+                    if (rng.nextFloat() < dropProb) {
+                        val slot = rng.nextInt(6)
+                        resFreq[slot] = 540f + rng.nextFloat() * 1320f
+                        resChirp[slot] = 0.022f + rng.nextFloat() * 0.036f
+                        resAmp[slot] = (0.092f + rng.nextFloat() * 0.115f) * env
+                        resDecay[slot] = 0.9962f + rng.nextFloat() * 0.0018f
+                        resPhase[slot] = 0f
+                        resPan[slot] = rng.nextFloat() * 1.90f - 0.95f
+                        resBurstTicks[slot] = (0.0004f * sr).toInt().coerceAtLeast(1)
+                    }
+                    for (s in 0 until 6) {
+                        if (resAmp[s] > 0.0005f) {
+                            resPhase[s] += (2f * PI.toFloat() * resFreq[s]) / sr
+                            resFreq[s] += resChirp[s]
+                            val plungeTransient = if (resBurstTicks[s] > 0) {
+                                resBurstTicks[s]--
+                                (wL - lpL2) * resAmp[s] * 0.55f
+                            } else 0f
+                            val dropTone = (sin(resPhase[s]) + 0.24f * sin(resPhase[s] * 2.0f)) * resAmp[s] + plungeTransient
+                            resAmp[s] *= resDecay[s]
+
+                            val p = resPan[s].coerceIn(-0.98f, 0.98f)
+                            val absP = kotlin.math.abs(p)
+                            val delaySlot = (itdIdx + (absP * 28f).toInt().coerceIn(0, 30)) and itdMask
+                            if (p < 0f) {
+                                outL += dropTone * (0.58f + 0.42f * absP)
+                                itdFarR[delaySlot] += dropTone * ((1f - absP * 0.52f) * 0.68f)
+                            } else {
+                                outR += dropTone * (0.58f + 0.42f * absP)
+                                itdFarL[delaySlot] += dropTone * ((1f - absP * 0.52f) * 0.68f)
+                            }
+                            extraReflectL += dropTone * 0.42f
+                            extraReflectR += dropTone * 0.42f
+                        }
+                    }
+                }
+
+                AtmosphereType.THUMPER_SHAI_HULUD -> {
+                    // =========================================================================
+                    // DUNEAMP 3D BINAURAL: THUMPER & SHAI-HULUD
+                    // 1. Rhythmic Fremen clockwork thumper piston impact (~1.35s cycle: spring click + 52Hz stake thud)
+                    // 2. Deep 32-38 Hz Shai-Hulud sub-bass seismic sandworm tremor
+                    // 3. Cascading dune slip-face sand avalanche hiss & static sparks
+                    // =========================================================================
+                    val env = if (isOneShotEffect) {
+                        sin(normProgress * PI).toFloat() * 0.70f + exp(-normProgress * 1.4f) * 0.55f
+                    } else 1f
+
+                    // Trigger rhythmic Fremen thumper spike every ~1.34s (or at 0.12s, 1.38s, 2.64s in one-shot)
+                    val thumperPeriodSamples = (1.34f * sr).toInt().coerceAtLeast(1)
+                    val cyclePos = i % thumperPeriodSamples
+                    if (cyclePos == (0.08f * sr).toInt()) {
+                        logThudAmp = (if (isOneShotEffect) 0.46f else 0.34f) * env
+                        logThudFreq = 68.0
+                        logThudPhase = 0.0
+                        // Mechanical clockwork latch click immediately preceding the thud
+                        val slot = 0
+                        resFreq[slot] = 1180f
+                        resChirp[slot] = -0.35f
+                        resAmp[slot] = 0.15f * env
+                        resDecay[slot] = 0.972f
+                        resPhase[slot] = 0f
+                        resPan[slot] = if ((i / thumperPeriodSamples) % 2 == 0) -0.22f else 0.22f
+                        resBurstTicks[slot] = (0.0008f * sr).toInt().coerceAtLeast(1)
+                    }
+                    if (logThudAmp > 0.0004f) {
+                        logThudPhase += (2.0 * PI * logThudFreq) / sr
+                        logThudFreq = (logThudFreq * 0.99935).coerceAtLeast(31.0)
+                        val thumperSig = (sin(logThudPhase).toFloat() + 0.32f * sin(logThudPhase * 2.0).toFloat()) * logThudAmp
+                        logThudAmp *= 0.9974f
+                        outL += thumperSig * 0.88f
+                        outR += thumperSig * 0.86f
+                        extraReflectL += thumperSig * 0.45f
+                        extraReflectR += thumperSig * 0.45f
+                    }
+
+                    // 32-38 Hz Shai-Hulud seismic sandworm ground tremor & shifting sand bed
+                    val wormSwell = 0.55f + 0.45f * sin(tSec * 0.48f + sin(tSec * 0.21f))
+                    subPhaseL += (2.0 * PI * (33.5 + 3.5 * wormSwell)) / sr
+                    subPhaseR += (2.0 * PI * (34.2 + 3.5 * wormSwell)) / sr
+                    val seismicL = sin(subPhaseL).toFloat() * 0.095f * wormSwell * env
+                    val seismicR = sin(subPhaseR).toFloat() * 0.095f * wormSwell * env
+
+                    // Cascading dune slip-face sand avalanche (swept SVF 140 - 680 Hz)
+                    val sandCut = 150f + 460f * wormSwell
+                    val fSand = (2f * sin(PI.toFloat() * sandCut / sr)).coerceIn(0.010f, 0.22f)
+                    svfLowL += fSand * svfBandL
+                    svfBandL += fSand * (pinkL - svfLowL - 0.68f * svfBandL)
+                    svfLowR += fSand * svfBandR
+                    svfBandR += fSand * (pinkR - svfLowR - 0.68f * svfBandR)
+
+                    outL += (svfLowL * 0.86f + svfBandL * 0.54f) * (0.65f + 0.55f * wormSwell) * env + seismicL
+                    outR += (svfLowR * 0.86f + svfBandR * 0.54f) * (0.65f + 0.55f * wormSwell) * env + seismicR
+
+                    for (s in 0 until 4) {
+                        if (resAmp[s] > 0.0005f) {
+                            resPhase[s] += (2f * PI.toFloat() * resFreq[s]) / sr
+                            resFreq[s] = (resFreq[s] + resChirp[s]).coerceAtLeast(220f)
+                            val latchClick = if (resBurstTicks[s] > 0) {
+                                resBurstTicks[s]--
+                                (wL * 0.8f) * resAmp[s]
+                            } else 0f
+                            val sig = sin(resPhase[s]) * resAmp[s] + latchClick
+                            resAmp[s] *= resDecay[s]
+                            val p = resPan[s].coerceIn(-0.98f, 0.98f)
+                            val absP = kotlin.math.abs(p)
+                            val delaySlot = (itdIdx + (absP * 26f).toInt().coerceIn(0, 30)) and itdMask
+                            if (p < 0f) {
+                                outL += sig * (0.58f + 0.42f * absP)
+                                itdFarR[delaySlot] += sig * 0.52f
+                            } else {
+                                outR += sig * (0.58f + 0.42f * absP)
+                                itdFarL[delaySlot] += sig * 0.52f
+                            }
+                        }
+                    }
+                }
+
+                AtmosphereType.ORNITHOPTER_COCKPIT -> {
+                    // =========================================================================
+                    // DUNEAMP 3D BINAURAL: ORNITHOPTER COCKPIT
+                    // 1. Articulated dragonfly wing-beat harmonic pulse (19.5 Hz aerodynamic flutter)
+                    // 2. Phase-locked Holtzman field generator drone (98 Hz fundamental + 147 Hz fifth)
+                    // 3. Armored plasteel canopy wind shear & subtle rangefinder telemetry lock pings
+                    // =========================================================================
+                    val env = if (isOneShotEffect) {
+                        sin(normProgress * PI).toFloat() * 0.80f + exp(-normProgress * 1.6f) * 0.40f
+                    } else 1f
+
+                    // Articulated ornithopter wing-beat modulation (~19.5 Hz in cruise, ~26 Hz during one-shot maneuver)
+                    val wingRateHz = if (isOneShotEffect) 24.5f - 5.0f * normProgress else if (isSecondaryLayer) 20.2f else 18.8f
+                    val wingPulseL = 0.56f + 0.44f * sin(2.0 * PI * wingRateHz * tSec).toFloat()
+                    val wingPulseR = 0.56f + 0.44f * sin(2.0 * PI * wingRateHz * tSec + 0.42).toFloat()
+
+                    // Canopy aerodynamic airflow filtered by wing-beat pressure pulses
+                    val alphaL = (0.022f + 0.032f * wingPulseL).coerceIn(0.015f, 0.075f)
+                    val alphaR = (0.022f + 0.032f * wingPulseR).coerceIn(0.015f, 0.075f)
+                    lpL1 += alphaL * (pinkL - lpL1); lpL2 += alphaL * (lpL1 - lpL2); lpL3 += alphaL * (lpL2 - lpL3)
+                    lpR1 += alphaR * (pinkR - lpR1); lpR2 += alphaR * (lpR1 - lpR2); lpR3 += alphaR * (lpR2 - lpR3)
+
+                    // Holtzman suspensor field harmonic drone (98 Hz & 147 Hz warm cabin resonance)
+                    subPhaseL += (2.0 * PI * (98.0 + 0.6 * sin(tSec * 0.55))) / sr
+                    subPhaseR += (2.0 * PI * (98.3 + 0.6 * cos(tSec * 0.51))) / sr
+                    val holtzmanL = (sin(subPhaseL).toFloat() * 0.038f + sin(subPhaseL * 1.5).toFloat() * 0.022f) * (0.75f + 0.25f * wingPulseL) * env
+                    val holtzmanR = (sin(subPhaseR).toFloat() * 0.038f + sin(subPhaseR * 1.5).toFloat() * 0.022f) * (0.75f + 0.25f * wingPulseR) * env
+
+                    outL += (lpL2 * 1.32f + (lpL1 - lpL3) * 0.78f) * wingPulseL * env + holtzmanL
+                    outR += (lpR2 * 1.32f + (lpR1 - lpR3) * 0.78f) * wingPulseR * env + holtzmanR
+
+                    // Subtle Imperial avionics rangefinder telemetry lock ping / silica canopy tick
+                    val pingProb = if (isOneShotEffect) 0.0014f else 0.00032f
+                    if (rng.nextFloat() < pingProb) {
+                        val slot = rng.nextInt(4)
+                        resFreq[slot] = if (rng.nextBoolean()) 1320f else 1760f
+                        resChirp[slot] = 0f
+                        resAmp[slot] = (0.042f + rng.nextFloat() * 0.038f) * env
+                        resDecay[slot] = 0.9965f
+                        resPhase[slot] = 0f
+                        resPan[slot] = rng.nextFloat() * 1.6f - 0.8f
+                    }
+                    for (s in 0 until 4) {
+                        if (resAmp[s] > 0.0004f) {
+                            resPhase[s] += (2f * PI.toFloat() * resFreq[s]) / sr
+                            val pingTone = sin(resPhase[s]) * resAmp[s]
+                            resAmp[s] *= resDecay[s]
+                            val p = resPan[s].coerceIn(-0.98f, 0.98f)
+                            val absP = kotlin.math.abs(p)
+                            val delaySlot = (itdIdx + (absP * 24f).toInt().coerceIn(0, 30)) and itdMask
+                            if (p < 0f) {
+                                outL += pingTone * (0.58f + 0.42f * absP)
+                                itdFarR[delaySlot] += pingTone * 0.48f
+                            } else {
+                                outR += pingTone * (0.58f + 0.42f * absP)
+                                itdFarL[delaySlot] += pingTone * 0.48f
+                            }
                         }
                     }
                 }

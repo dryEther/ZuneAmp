@@ -20,6 +20,7 @@ import coil.request.SuccessResult
 import coil.size.Scale
 import com.example.data.local.ArtworkResolutionStage
 import com.example.data.remote.OnlineArtworkClient
+import com.example.model.AppSkinMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -30,7 +31,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Holds a cohesive Zune dynamic theme palette extracted from album or artist artwork.
+ * Holds a cohesive Zune/Dune dynamic theme palette extracted from album or artist artwork.
  */
 @Stable
 data class ZuneDynamicThemePalette(
@@ -69,7 +70,7 @@ data class ArtistDynamicGradientPalette(
 )
 
 /**
- * Reactive controller that manages the current target and smoothly animated Zune theme
+ * Reactive controller that manages the current target and smoothly animated Zune/Dune theme
  * accent colors extracted from the currently displayed album, artist, or track artwork.
  */
 object ZuneThemeColorController {
@@ -79,6 +80,96 @@ object ZuneThemeColorController {
     private val artistGradientCache = ConcurrentHashMap<String, ArtistDynamicGradientPalette>()
     private val albumBackdropCache = ConcurrentHashMap<String, ArtistDynamicGradientPalette>()
     private val blurredBackdropCache = ConcurrentHashMap<String, ImageBitmap>()
+
+    /** Currently active visual skin mode (ZuneAmp Classic vs. DuneAmp: Arrakis Field Deck). */
+    var activeSkinMode by mutableStateOf(AppSkinMode.ZUNE_CLASSIC)
+        private set
+
+    fun defaultPaletteForSkin(skinMode: AppSkinMode = activeSkinMode): ZuneDynamicThemePalette {
+        return when (skinMode) {
+            AppSkinMode.ZUNE_CLASSIC -> ZuneDynamicThemePalette(
+                primaryAccent = DefaultZunePink,
+                secondaryAccent = DefaultZuneOrange,
+                primaryGlow = DefaultZunePinkGlow,
+                sourceKey = "default_zune",
+                deepAmbient = Color(0xFF120718)
+            )
+            AppSkinMode.DUNE_ARRAKIS -> ZuneDynamicThemePalette(
+                primaryAccent = DuneSpiceOrange,
+                secondaryAccent = DuneErgSandstone,
+                primaryGlow = DunePoisonBlue,
+                sourceKey = "default_dune",
+                deepAmbient = Color(0xFF160B05)
+            )
+        }
+    }
+
+    private fun blendColors(base: Color, overlay: Color, overlayWeight: Float): Color {
+        val w = overlayWeight.coerceIn(0f, 1f)
+        val inv = 1f - w
+        return Color(
+            red = (base.red * inv + overlay.red * w).coerceIn(0f, 1f),
+            green = (base.green * inv + overlay.green * w).coerceIn(0f, 1f),
+            blue = (base.blue * inv + overlay.blue * w).coerceIn(0f, 1f),
+            alpha = 1f
+        )
+    }
+
+    private fun gradePaletteForSkin(
+        palette: ZuneDynamicThemePalette,
+        skinMode: AppSkinMode = activeSkinMode
+    ): ZuneDynamicThemePalette {
+        if (skinMode != AppSkinMode.DUNE_ARRAKIS) return palette
+        return palette.copy(
+            primaryAccent = DuneSpiceOrange,
+            secondaryAccent = DuneErgSandstone,
+            primaryGlow = DunePoisonBlue,
+            deepAmbient = Color(0xFF160B05)
+        )
+    }
+
+    private fun gradeGradientForSkin(
+        gradient: ArtistDynamicGradientPalette,
+        skinMode: AppSkinMode = activeSkinMode
+    ): ArtistDynamicGradientPalette {
+        if (skinMode != AppSkinMode.DUNE_ARRAKIS) return gradient
+        return gradient.copy(
+            dominantColor = blendColors(gradient.dominantColor, DuneSpiceOrange, 0.78f),
+            secondaryColor = blendColors(gradient.secondaryColor, DuneErgSandstone, 0.72f),
+            tertiaryColor = DunePoisonBlue,
+            deepAmbientColor = Color(0xFF140904)
+        )
+    }
+
+    fun setSkinMode(skinMode: AppSkinMode) {
+        val changed = activeSkinMode != skinMode
+        activeSkinMode = skinMode
+        if (skinMode == AppSkinMode.DUNE_ARRAKIS) {
+            val duneDefault = defaultPaletteForSkin(AppSkinMode.DUNE_ARRAKIS)
+            targetPalette = duneDefault
+            animatedPrimary = duneDefault.primaryAccent
+            animatedSecondary = duneDefault.secondaryAccent
+            animatedGlow = duneDefault.primaryGlow
+            activeArtistGradientPalette = gradeGradientForSkin(activeArtistGradientPalette, AppSkinMode.DUNE_ARRAKIS)
+            activeAlbumBackdropPalette = gradeGradientForSkin(activeAlbumBackdropPalette, AppSkinMode.DUNE_ARRAKIS)
+        } else if (changed && skinMode == AppSkinMode.ZUNE_CLASSIC) {
+            val cached = if (activeArtworkSourceKey.isNotEmpty()) paletteCache[activeArtworkSourceKey] else null
+            if (cached != null && isAutoDynamicEnabled) {
+                applyPalette(cached)
+            } else {
+                val zuneDefault = defaultPaletteForSkin(AppSkinMode.ZUNE_CLASSIC)
+                targetPalette = zuneDefault
+                animatedPrimary = zuneDefault.primaryAccent
+                animatedSecondary = zuneDefault.secondaryAccent
+                animatedGlow = zuneDefault.primaryGlow
+            }
+            val cachedBackdrop = if (activeAlbumBackdropKey.isNotEmpty()) albumBackdropCache[activeAlbumBackdropKey] else null
+            if (cachedBackdrop != null) {
+                activeAlbumBackdropPalette = cachedBackdrop
+                activeArtistGradientPalette = cachedBackdrop
+            }
+        }
+    }
 
     /** Target palette resolved from the most recently active album/artist/track artwork. */
     var targetPalette by mutableStateOf(ZuneDynamicThemePalette())
@@ -137,7 +228,6 @@ object ZuneThemeColorController {
     }
 
     fun applyPalette(palette: ZuneDynamicThemePalette) {
-        if (targetPalette == palette) return
         if (palette.sourceKey.isNotEmpty()) {
             if (paletteCache.size >= MAX_PALETTE_CACHE_ENTRIES) {
                 val keysToDrop = paletteCache.keys
@@ -147,17 +237,21 @@ object ZuneThemeColorController {
             }
             paletteCache[palette.sourceKey] = palette
         }
-        targetPalette = palette
+        val effectivePalette = gradePaletteForSkin(palette)
+        if (targetPalette == effectivePalette) return
+        targetPalette = effectivePalette
         // Also update animated colors immediately as initial values so non-composed callers see the update
-        animatedPrimary = palette.primaryAccent
-        animatedSecondary = palette.secondaryAccent
-        animatedGlow = palette.primaryGlow
+        animatedPrimary = effectivePalette.primaryAccent
+        animatedSecondary = effectivePalette.secondaryAccent
+        animatedGlow = effectivePalette.primaryGlow
         // Synchronize artist gradient fallback if no artist-specific gradient overrides it yet
         if (activeArtistGradientPalette.sourceKey == "default" ||
             activeArtistGradientPalette.sourceKey == palette.sourceKey
         ) {
-            activeArtistGradientPalette = palette.toArtistDynamicGradientPalette(
-                artistName = activeArtistGradientPalette.artistName
+            activeArtistGradientPalette = gradeGradientForSkin(
+                effectivePalette.toArtistDynamicGradientPalette(
+                    artistName = activeArtistGradientPalette.artistName
+                )
             )
         }
     }
@@ -170,7 +264,7 @@ object ZuneThemeColorController {
             }
             artistGradientCache[gradientPalette.sourceKey] = gradientPalette
         }
-        activeArtistGradientPalette = gradientPalette
+        activeArtistGradientPalette = gradeGradientForSkin(gradientPalette)
     }
 
     fun applyAlbumBackdropPalette(
@@ -195,8 +289,9 @@ object ZuneThemeColorController {
                 blurredBackdropCache[gradientPalette.sourceKey] = blurredBackdrop
             }
         }
-        activeAlbumBackdropPalette = gradientPalette
-        activeArtistGradientPalette = gradientPalette
+        val effectiveGradient = gradeGradientForSkin(gradientPalette)
+        activeAlbumBackdropPalette = effectiveGradient
+        activeArtistGradientPalette = effectiveGradient
         if (blurredBackdrop != null) {
             activeBlurredAlbumBackdrop = blurredBackdrop
         } else if (gradientPalette.sourceKey.isNotEmpty()) {
@@ -322,13 +417,13 @@ object ZuneThemeColorController {
     fun resetToDefault() {
         activeArtworkSourceKey = ""
         activeAlbumBackdropKey = ""
-        val def = ZuneDynamicThemePalette()
+        val def = defaultPaletteForSkin(activeSkinMode)
         targetPalette = def
         animatedPrimary = def.primaryAccent
         animatedSecondary = def.secondaryAccent
         animatedGlow = def.primaryGlow
-        activeArtistGradientPalette = ArtistDynamicGradientPalette()
-        activeAlbumBackdropPalette = ArtistDynamicGradientPalette()
+        activeArtistGradientPalette = def.toArtistDynamicGradientPalette()
+        activeAlbumBackdropPalette = def.toArtistDynamicGradientPalette()
         activeBlurredAlbumBackdrop = null
     }
 

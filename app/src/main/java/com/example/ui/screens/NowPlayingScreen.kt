@@ -5,8 +5,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -42,6 +46,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -80,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +105,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -109,12 +117,15 @@ import coil.compose.AsyncImage
 import com.example.data.remote.LrcParser
 import com.example.data.remote.LyricsDisplayMode
 import com.example.data.remote.LyricsTranslationState
+import com.example.model.AbrTransitionPhase
 import com.example.model.AtmosphereType
+import com.example.model.AudioQualityTier
 import com.example.model.DjMode
 import com.example.model.PlaybackSettings
 import com.example.model.PlaybackState
 import com.example.model.RepeatMode
 import com.example.model.Track
+import com.example.model.TrackBufferVisualState
 import com.example.ui.animation.rememberAnimatedPlayerBackdropBlur
 import com.example.ui.animation.zuneAtmosphereBackdropBlur
 import com.example.ui.animation.zuneKenBurns
@@ -130,6 +141,11 @@ import com.example.ui.components.ZuneAudioBadge
 import com.example.ui.components.ZuneLiveLyricTeleprompterCard
 import com.example.ui.components.ZuneSyncedLyricsViewer
 import com.example.ui.components.formatTime
+import com.example.ui.theme.DuneErgSandstone
+import com.example.ui.theme.DuneFontFamily
+import com.example.ui.theme.DunePoisonBlue
+import com.example.ui.theme.DuneSpiceOrange
+import com.example.ui.theme.DuneTelemetryFontFamily
 import com.example.ui.theme.PlexGold
 import com.example.ui.theme.ZuneCyan
 import com.example.ui.theme.ZuneDarkBackground
@@ -155,7 +171,6 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -748,6 +763,10 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
                     AtmosphereType.BEACH_SIDE -> AndroidColor.argb(46, 0x06, 0xB6, 0xD4)
                     AtmosphereType.FIREPLACE -> AndroidColor.argb(56, 0xF9, 0x73, 0x16)
                     AtmosphereType.NIGHT_FOREST -> AndroidColor.argb(46, 0x10, 0xB9, 0x81)
+                    AtmosphereType.CORIOLIS_SPICE_STORM -> AndroidColor.argb(58, 0xE0, 0x5A, 0x1B)
+                    AtmosphereType.SIETCH_WATER_CAVERN -> AndroidColor.argb(54, 0x00, 0xD8, 0xFF)
+                    AtmosphereType.THUMPER_SHAI_HULUD -> AndroidColor.argb(54, 0xDF, 0xA8, 0x58)
+                    AtmosphereType.ORNITHOPTER_COCKPIT -> AndroidColor.argb(48, 0x00, 0xD8, 0xFF)
                     AtmosphereType.NONE -> AndroidColor.TRANSPARENT
                 }
                 paint.shader = RadialGradient(
@@ -1167,26 +1186,41 @@ fun NowPlayingScreen(
                         )
                     }
 
+                    val isDuneSkin = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "now playing",
+                            text = if (isDuneSkin) "ARRAKIS FIELD DECK" else "now playing",
                             style = MaterialTheme.typography.titleMedium,
-                            color = ZuneWhite,
-                            fontWeight = FontWeight.Light,
-                            letterSpacing = (-0.5).sp
+                            fontFamily = if (isDuneSkin) DuneFontFamily else null,
+                            color = if (isDuneSkin) DuneErgSandstone else ZuneWhite,
+                            fontWeight = if (isDuneSkin) FontWeight.Bold else FontWeight.Light,
+                            letterSpacing = if (isDuneSkin) 1.6.sp else (-0.5).sp
                         )
                         val isBitPerfect = playbackState.isBitPerfectActive ||
                             playbackSettings.isEffectiveBitPerfect(playbackState.isUsbDacConnected)
                         val subtitleBadge = buildString {
                             if (isCurrentTrackDownloaded) {
-                                append("OFFLINE • ")
+                                append(if (isDuneSkin) "WATER SEALED • OFFLINE • " else "OFFLINE • ")
                             }
-                            append(if (isBitPerfect) "BIT-PERFECT" else "DIRECT PLAY")
+                            append(
+                                when {
+                                    isBitPerfect && isDuneSkin -> "HOLTZMAN PURE"
+                                    isBitPerfect -> "BIT-PERFECT"
+                                    isDuneSkin -> "SPICE STREAM"
+                                    else -> "DIRECT PLAY"
+                                }
+                            )
                             if (playbackState.isUsbDacConnected) {
                                 append(" • USB DAC")
                             }
                             if (playbackState.shuffle) {
-                                append(if (playbackState.smartShuffle) " • SMART SHUFFLE" else " • SHUFFLE")
+                                append(
+                                    when {
+                                        playbackState.smartShuffle && isDuneSkin -> " • SANDWALK CADENCE"
+                                        playbackState.smartShuffle -> " • SMART SHUFFLE"
+                                        else -> " • SHUFFLE"
+                                    }
+                                )
                             }
                             when (playbackState.repeatMode) {
                                 RepeatMode.ALL -> append(" • REPEAT ALL")
@@ -1194,7 +1228,7 @@ fun NowPlayingScreen(
                                 RepeatMode.OFF -> {}
                             }
                             if (playbackState.djMode != DjMode.OFF) {
-                                append(" • DJ ${playbackState.djMode.shortLabel}")
+                                append(" • ${playbackState.djMode.displayShortLabel(playbackSettings.activeSkinMode)}")
                             }
                             if (playbackSettings.crossfadeEnabled && !isBitPerfect) {
                                 append(" • XFADE ${playbackSettings.crossfadeDurationSeconds}S")
@@ -1209,7 +1243,11 @@ fun NowPlayingScreen(
                         Text(
                             text = subtitleBadge,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isBitPerfect) ZuneCyan else PlexGold,
+                            color = if (isBitPerfect || (isDuneSkin && (isCurrentTrackDownloaded || playbackState.djMode != DjMode.OFF))) {
+                                ZuneCyan
+                            } else {
+                                PlexGold
+                            },
                             fontSize = 9.sp,
                             letterSpacing = 1.sp,
                             fontWeight = FontWeight.Bold
@@ -1376,24 +1414,43 @@ fun NowPlayingScreen(
                                         verticalAlignment = Alignment.Top
                                     ) {
                                         // Interactive floating album tile with 3D tilt
+                                        val isDuneBackdrop = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
+                                        val badgeShape = if (isDuneBackdrop) {
+                                            CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp, topEnd = 4.dp, bottomStart = 4.dp)
+                                        } else {
+                                            RoundedCornerShape(16.dp)
+                                        }
                                         Row(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(ZuneSurfaceVariant.copy(alpha = 0.72f))
+                                                .clip(badgeShape)
+                                                .background(
+                                                    if (isDuneBackdrop) Color(0xFF1A0E07).copy(alpha = 0.86f)
+                                                    else ZuneSurfaceVariant.copy(alpha = 0.72f)
+                                                )
                                                 .border(
                                                     width = 1.dp,
-                                                    color = Color.White.copy(alpha = 0.15f),
-                                                    shape = RoundedCornerShape(16.dp)
+                                                    brush = if (isDuneBackdrop) {
+                                                        Brush.horizontalGradient(listOf(DuneSpiceOrange, DunePoisonBlue))
+                                                    } else {
+                                                        Brush.horizontalGradient(
+                                                            listOf(
+                                                                Color.White.copy(alpha = 0.15f),
+                                                                Color.White.copy(alpha = 0.15f)
+                                                            )
+                                                        )
+                                                    },
+                                                    shape = badgeShape
                                                 )
                                                 .clickable { currentMode = ZuneNowPlayingMode.COVER }
                                                 .zuneTilt(scaleDown = 0.94f)
                                                 .padding(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            val thumbClip = if (isDuneBackdrop) CutCornerShape(8.dp) else RoundedCornerShape(10.dp)
                                             Box(
                                                 modifier = Modifier
                                                     .size(54.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(thumbClip)
                                                     .background(ZuneDarkBackground)
                                             ) {
                                                 com.example.ui.components.ZuneArtworkImage(
@@ -1430,9 +1487,10 @@ fun NowPlayingScreen(
 
                                             Column {
                                                 Text(
-                                                    text = "ALBUM VIEW",
+                                                    text = if (isDuneBackdrop) "ORNITHOPTER // ALBUM VIEW" else "ALBUM VIEW",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = ZunePinkGlow,
+                                                    fontFamily = if (isDuneBackdrop) DuneTelemetryFontFamily else null,
+                                                    color = if (isDuneBackdrop) DunePoisonBlue else ZunePinkGlow,
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     letterSpacing = 1.sp
@@ -1440,12 +1498,75 @@ fun NowPlayingScreen(
                                                 Text(
                                                     text = track.album,
                                                     style = MaterialTheme.typography.titleSmall,
+                                                    fontFamily = if (isDuneBackdrop) DuneFontFamily else null,
                                                     color = ZuneWhite,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.width(130.dp)
                                                 )
+                                            }
+                                        }
+                                    }
+
+                                    // DuneAmp Imperial Ornithopter Avionics & Stillsuit Water Discipline HUD
+                                    if (playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS) {
+                                        val duneHudShape = CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp, topEnd = 3.dp, bottomStart = 3.dp)
+                                        Surface(
+                                            color = Color(0xFF150A04).copy(alpha = 0.82f),
+                                            shape = duneHudShape,
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                Brush.horizontalGradient(listOf(DuneSpiceOrange, DunePoisonBlue))
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { showPlaybackSettings = true }
+                                                .testTag("now_playing_dune_avionics_hud")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(6.dp)
+                                                                .background(DunePoisonBlue, CutCornerShape(2.dp))
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            text = if (isCurrentTrackDownloaded) {
+                                                                "STILLSUIT WATER: 99.8% SEALED"
+                                                            } else {
+                                                                "STILLSUIT LINK: SPICE STREAM"
+                                                            },
+                                                            fontFamily = DuneTelemetryFontFamily,
+                                                            color = DunePoisonBlue,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            letterSpacing = 1.sp
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (playbackSettings.selectedAtmosphere != AtmosphereType.NONE) {
+                                                            "ATMOS // ${playbackSettings.selectedAtmosphere.tag.uppercase()}"
+                                                        } else {
+                                                            "ATMOS // TAP TO ENGAGE"
+                                                        },
+                                                        fontFamily = DuneTelemetryFontFamily,
+                                                        color = DuneErgSandstone,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = 0.8.sp
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1555,16 +1676,27 @@ fun NowPlayingScreen(
                         }
 
                         ZuneNowPlayingMode.COVER -> {
-                            // Classic Square CD / Vinyl Jewel Case with 3D Tilt Feedback
+                            // Classic Square CD / Vinyl Jewel Case or Chamfered Imperial Ornithopter Avionics Reticle
+                            val isDuneCover = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
+                            val coverShape = if (isDuneCover) CutCornerShape(24.dp) else RoundedCornerShape(24.dp)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(0.85f)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .clip(coverShape)
                                     .border(
-                                        width = 1.5.dp,
-                                        color = Color.White.copy(alpha = 0.20f),
-                                        shape = RoundedCornerShape(24.dp)
+                                        width = if (isDuneCover) 2.dp else 1.5.dp,
+                                        brush = if (isDuneCover) {
+                                            Brush.linearGradient(listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone))
+                                        } else {
+                                            Brush.linearGradient(
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.20f),
+                                                    Color.White.copy(alpha = 0.20f)
+                                                )
+                                            )
+                                        },
+                                        shape = coverShape
                                     )
                                     .zuneTilt(scaleDown = 0.95f)
                                     .background(ZuneSurfaceVariant)
@@ -1599,6 +1731,28 @@ fun NowPlayingScreen(
                                     }
                                 }
 
+                                if (isDuneCover) {
+                                    // Imperial Ornithopter Cockpit Targeting Reticle Overlay
+                                    Surface(
+                                        color = Color(0xFF140904).copy(alpha = 0.78f),
+                                        shape = CutCornerShape(bottomEnd = 10.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(12.dp)
+                                            .border(1.dp, DunePoisonBlue.copy(alpha = 0.7f), CutCornerShape(bottomEnd = 10.dp))
+                                    ) {
+                                        Text(
+                                            text = "HOLTZMAN LOCK // 22°N ARRAKIS",
+                                            fontFamily = DuneTelemetryFontFamily,
+                                            color = DunePoisonBlue,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.1.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
                                 if (playbackState.isBuffering) {
                                     Box(
                                         modifier = Modifier
@@ -1606,7 +1760,7 @@ fun NowPlayingScreen(
                                             .background(Color.Black.copy(alpha = 0.45f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        CircularProgressIndicator(color = ZunePink)
+                                        CircularProgressIndicator(color = if (isDuneCover) DunePoisonBlue else ZunePink)
                                     }
                                 }
                             }
@@ -1639,8 +1793,9 @@ fun NowPlayingScreen(
             }
 
             // =========================================================================
-            // 3. ICONIC ZUNE MASSIVE TYPOGRAPHY SECTION WITH TRACK-CHANGE SLIDE
+            // 3. ICONIC ZUNE / DUNEAMP TYPOGRAPHY SECTION WITH TRACK-CHANGE SLIDE
             // =========================================================================
+            val isDuneTypography = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
             AnimatedContent(
                 targetState = track,
                 contentKey = { it.id },
@@ -1653,15 +1808,38 @@ fun NowPlayingScreen(
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
                 ) {
-                    // Massive lowercase artist name characteristic of the original Zune (Clickable to view Artist)
+                    if (isDuneTypography) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(DunePoisonBlue, CutCornerShape(2.dp))
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "SIETCH ACOUSTIC SIGNAL // SPICE HARMONIC LOCK",
+                                fontFamily = DuneTelemetryFontFamily,
+                                color = DunePoisonBlue,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp
+                            )
+                        }
+                    }
+
+                    // Massive artist name (Zune lowercase vs DuneAmp geometric display)
                     Text(
-                        text = activeTrack.artist.lowercase(),
+                        text = if (isDuneTypography) activeTrack.artist.uppercase() else activeTrack.artist.lowercase(),
                         style = MaterialTheme.typography.displayMedium,
-                        fontSize = 42.sp,
-                        lineHeight = 44.sp,
-                        color = ZuneWhite,
-                        fontWeight = FontWeight.Light,
-                        letterSpacing = (-2).sp,
+                        fontFamily = if (isDuneTypography) DuneFontFamily else null,
+                        fontSize = if (isDuneTypography) 36.sp else 42.sp,
+                        lineHeight = if (isDuneTypography) 40.sp else 44.sp,
+                        color = if (isDuneTypography) DuneErgSandstone else ZuneWhite,
+                        fontWeight = if (isDuneTypography) FontWeight.Bold else FontWeight.Light,
+                        letterSpacing = if (isDuneTypography) 1.sp else (-2).sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -1672,20 +1850,28 @@ fun NowPlayingScreen(
                             .testTag("now_playing_artist_name")
                     )
 
-                    // Bold track title with Zune neon pink glow
+                    // Bold track title with Zune neon pink or Dune Water of Life Poison Blue / Spice Orange glow
                     Text(
                         text = activeTrack.title,
                         style = MaterialTheme.typography.headlineMedium,
+                        fontFamily = if (isDuneTypography) DuneFontFamily else null,
                         fontSize = 24.sp,
                         lineHeight = 28.sp,
-                        color = ZunePinkGlow,
+                        color = if (isDuneTypography) DunePoisonBlue else ZunePinkGlow,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
+                        letterSpacing = if (isDuneTypography) 0.4.sp else (-0.5).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
                     // Album & Release Year subline (Clickable to view Album)
+                    var showBufferPeekCaption by remember { mutableStateOf(false) }
+                    LaunchedEffect(showBufferPeekCaption) {
+                        if (showBufferPeekCaption) {
+                            kotlinx.coroutines.delay(3_200L)
+                            showBufferPeekCaption = false
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -1693,7 +1879,8 @@ fun NowPlayingScreen(
                         Text(
                             text = activeTrack.album,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = ZuneTextSecondary,
+                            fontFamily = if (isDuneTypography) DuneFontFamily else null,
+                            color = if (isDuneTypography) DuneErgSandstone.copy(alpha = 0.85f) else ZuneTextSecondary,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1708,35 +1895,156 @@ fun NowPlayingScreen(
                             Text(
                                 text = "  •  ${activeTrack.year}",
                                 style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = if (isDuneTypography) DuneTelemetryFontFamily else null,
                                 color = ZuneTextTertiary
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            color = ZuneSurfaceHighlight.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(4.dp)
-                        ) {
-                            val formatBadge = when {
-                                playbackState.isBitPerfectActive -> "BIT-PERFECT FLAC"
-                                playbackState.effectiveAudioBitrateKbps > 0 && playbackState.adaptiveAudioQualityLabel.isNotBlank() ->
-                                    "PLEX ${playbackState.adaptiveAudioQualityLabel.uppercase()}"
-                                com.example.data.player.MusicPlayerManager.isLosslessTrack(activeTrack) ->
-                                    "PLEX OGG 256 KBPS (${playbackState.networkType.uppercase()})"
-                                playbackState.adaptiveAudioQualityLabel.isNotBlank() ->
-                                    "${activeTrack.format.uppercase()} • ${playbackState.adaptiveAudioQualityLabel.uppercase()}"
-                                else -> activeTrack.format.uppercase()
+
+                        val activeTier = playbackState.activeQualityTier
+                        val abrPhase = playbackState.abrTransitionState.phase
+                        val isUpgradingQuality = abrPhase == AbrTransitionPhase.PREPARING_UPGRADE ||
+                            abrPhase == AbrTransitionPhase.CROSSFADING_UP
+                        val isSteppingDownQuality = abrPhase == AbrTransitionPhase.STEPPING_DOWN
+                        val survivalAmber = Color(0xFFFFB347)
+
+                        val tierDotColor by animateColorAsState(
+                            targetValue = when {
+                                isCurrentTrackDownloaded -> ZuneGreen
+                                playbackState.isBitPerfectActive -> if (isDuneTypography) DunePoisonBlue else PlexGold
+                                activeTier.isOriginal -> if (isDuneTypography) DunePoisonBlue else PlexGold
+                                activeTier.isSurvival -> survivalAmber
+                                else -> ZuneCyan
+                            },
+                            animationSpec = tween(260),
+                            label = "qualityDotColor"
+                        )
+                        val formatBadge = when {
+                            isCurrentTrackDownloaded -> "OFFLINE • ORIG"
+                            playbackState.isBitPerfectActive && isDuneTypography -> "HOLTZMAN PURE FLAC"
+                            playbackState.isBitPerfectActive -> "BIT-PERFECT FLAC"
+                            activeTier.isOriginal -> {
+                                if (com.example.data.player.MusicPlayerManager.isLosslessTrack(activeTrack)) {
+                                    "ORIGINAL • FLAC"
+                                } else {
+                                    "ORIGINAL"
+                                }
                             }
-                            Text(
-                                text = formatBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PlexGold,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    .testTag("now_playing_audio_format_badge")
-                            )
+                            else -> activeTier.badgeLabel
                         }
+
+                        val upgradePulseAlpha = if (isUpgradingQuality || isSteppingDownQuality) {
+                            val infiniteTransition = rememberInfiniteTransition(label = "abrBadgePulse")
+                            infiniteTransition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1.0f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(650, easing = FastOutSlowInEasing),
+                                    repeatMode = AnimRepeatMode.Reverse
+                                ),
+                                label = "abrPulseAlpha"
+                            ).value
+                        } else {
+                            0f
+                        }
+
+                        val badgeShape = if (isDuneTypography) CutCornerShape(4.dp) else RoundedCornerShape(4.dp)
+                        Surface(
+                            color = if (isDuneTypography) Color(0xFF221107) else ZuneSurfaceHighlight.copy(alpha = 0.72f),
+                            shape = badgeShape,
+                            border = if (isDuneTypography) {
+                                androidx.compose.foundation.BorderStroke(1.dp, DuneSpiceOrange.copy(alpha = 0.65f))
+                            } else if (isUpgradingQuality) {
+                                androidx.compose.foundation.BorderStroke(0.75.dp, ZuneCyan.copy(alpha = 0.55f * upgradePulseAlpha))
+                            } else null,
+                            modifier = Modifier
+                                .clip(badgeShape)
+                                .clickable { showBufferPeekCaption = !showBufferPeekCaption }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(tierDotColor)
+                                )
+                                AnimatedContent(
+                                    targetState = formatBadge,
+                                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                                    label = "liveQualityBadgeText"
+                                ) { labelText ->
+                                    Text(
+                                        text = labelText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = if (isDuneTypography) DuneTelemetryFontFamily else null,
+                                        color = tierDotColor,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.testTag("now_playing_audio_format_badge")
+                                    )
+                                }
+                                if (isUpgradingQuality || isSteppingDownQuality) {
+                                    Text(
+                                        text = if (isUpgradingQuality) "↑" else "↓",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isUpgradingQuality) ZuneCyan else survivalAmber,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier
+                                            .alpha(upgradePulseAlpha)
+                                            .testTag("now_playing_abr_transition_arrow")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showBufferPeekCaption,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(220))
+                    ) {
+                        val bufferedSec = (playbackState.bufferedAheadMs / 1000L).coerceAtLeast(0L)
+                        val stabilityLabel = when {
+                            playbackState.networkStabilityScore >= 0.72f -> "Stable"
+                            playbackState.networkStabilityScore >= 0.50f -> "Adaptive"
+                            else -> "Survival"
+                        }
+                        val upcomingReadyCount = playbackState.queue
+                            .drop((playbackState.queueIndex + 1).coerceAtLeast(0))
+                            .take(5)
+                            .count { upcoming ->
+                                val key = upcoming.ratingKey.ifBlank { upcoming.id }
+                                val st = playbackState.queueBufferStates[key]
+                                st == TrackBufferVisualState.SURVIVAL_READY ||
+                                    st == TrackBufferVisualState.HIGH_READY ||
+                                    st == TrackBufferVisualState.ORIGINAL_OR_OFFLINE
+                            }
+                        val peekSummary = buildString {
+                            if (bufferedSec > 0L) append("${bufferedSec}s buffered • ")
+                            append("$stabilityLabel ${playbackState.networkType}")
+                            if (playbackSettings.alwaysTranscodeOnMobileData &&
+                                playbackState.networkType.equals("Cellular", ignoreCase = true)
+                            ) {
+                                append(" • Cap ${playbackSettings.mobileDataMaxBitrateKbps}k")
+                            }
+                            if (upcomingReadyCount > 0) append(" • $upcomingReadyCount ready ahead")
+                        }
+                        Text(
+                            text = peekSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .testTag("now_playing_buffer_peek_caption")
+                        )
                     }
                 }
             }
@@ -1761,6 +2069,8 @@ fun NowPlayingScreen(
             // =========================================================================
             // 6. TRANSPORT CONTROLS DECK (GPU-cached hardware layer)
             // =========================================================================
+            val sideBtnShape = if (isDuneTypography) CutCornerShape(12.dp) else CircleShape
+            val mainPlayShape = if (isDuneTypography) CutCornerShape(20.dp) else CircleShape
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1772,34 +2082,40 @@ fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val activeShuffleColor = if (isDuneTypography) DunePoisonBlue else ZunePink
                     IconButton(
                         onClick = onToggleShuffle,
                         modifier = Modifier
                             .size(48.dp)
-                            .clip(CircleShape)
+                            .clip(sideBtnShape)
                             .background(
-                                if (playbackState.shuffle) ZunePink.copy(alpha = 0.22f) else Color.Transparent
+                                if (playbackState.shuffle) activeShuffleColor.copy(alpha = 0.22f) else Color.Transparent
                             )
                             .border(
                                 width = if (playbackState.shuffle) 1.dp else 0.dp,
-                                color = if (playbackState.shuffle) ZunePink.copy(alpha = 0.65f) else Color.Transparent,
-                                shape = CircleShape
+                                color = if (playbackState.shuffle) activeShuffleColor.copy(alpha = 0.75f) else Color.Transparent,
+                                shape = sideBtnShape
                             )
                             .testTag("shuffle_toggle_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Shuffle,
                             contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
-                            tint = if (playbackState.shuffle) ZunePink else ZuneTextTertiary,
+                            tint = if (playbackState.shuffle) activeShuffleColor else ZuneTextTertiary,
                             modifier = Modifier.size(24.dp)
                         )
                     }
                     Text(
-                        text = if (playbackState.shuffle) "SHUFFLE" else "OFF",
+                        text = if (playbackState.shuffle) {
+                            if (isDuneTypography) "SANDWALK" else "SHUFFLE"
+                        } else {
+                            "OFF"
+                        },
                         style = MaterialTheme.typography.labelSmall,
+                        fontFamily = if (isDuneTypography) DuneTelemetryFontFamily else null,
                         fontSize = 8.sp,
                         fontWeight = if (playbackState.shuffle) FontWeight.Bold else FontWeight.Normal,
-                        color = if (playbackState.shuffle) ZunePink else ZuneTextTertiary,
+                        color = if (playbackState.shuffle) activeShuffleColor else ZuneTextTertiary,
                         letterSpacing = 0.8.sp,
                         modifier = Modifier.testTag("shuffle_state_label")
                     )
@@ -1812,18 +2128,33 @@ fun NowPlayingScreen(
                     Icon(
                         imageVector = Icons.Default.SkipPrevious,
                         contentDescription = "Previous Track",
-                        tint = ZuneWhite,
+                        tint = if (isDuneTypography) DuneErgSandstone else ZuneWhite,
                         modifier = Modifier.size(36.dp)
                     )
                 }
 
-                // Oversized Zune glowing play/pause button with 3D perspective tilt
+                // Oversized Zune glowing circle or DuneAmp Chamfered Holtzman Core play/pause button
                 Box(
                     modifier = Modifier
                         .size(72.dp)
-                        .clip(CircleShape)
+                        .clip(mainPlayShape)
                         .background(
-                            Brush.linearGradient(listOf(ZunePink, ZuneOrange))
+                            if (isDuneTypography) {
+                                Brush.linearGradient(listOf(DuneSpiceOrange, Color(0xFF8F330B)))
+                            } else {
+                                Brush.linearGradient(listOf(ZunePink, ZuneOrange))
+                            }
+                        )
+                        .then(
+                            if (isDuneTypography) {
+                                Modifier.border(
+                                    width = 1.5.dp,
+                                    brush = Brush.linearGradient(listOf(DunePoisonBlue, DuneErgSandstone)),
+                                    shape = mainPlayShape
+                                )
+                            } else {
+                                Modifier
+                            }
                         )
                         .zuneTilt(scaleDown = 0.91f, onClick = onTogglePlayPause)
                         .testTag("now_playing_play_pause_button"),
@@ -1844,13 +2175,14 @@ fun NowPlayingScreen(
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Next Track",
-                        tint = ZuneWhite,
+                        tint = if (isDuneTypography) DuneErgSandstone else ZuneWhite,
                         modifier = Modifier.size(36.dp)
                     )
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     val isRepeatActive = playbackState.repeatMode != RepeatMode.OFF
+                    val activeRepeatColor = if (isDuneTypography) DunePoisonBlue else ZunePink
                     val repeatLabel = when (playbackState.repeatMode) {
                         RepeatMode.OFF -> "OFF"
                         RepeatMode.ALL -> "ALL"
@@ -1860,30 +2192,31 @@ fun NowPlayingScreen(
                         onClick = onToggleRepeat,
                         modifier = Modifier
                             .size(48.dp)
-                            .clip(CircleShape)
+                            .clip(sideBtnShape)
                             .background(
-                                if (isRepeatActive) ZunePink.copy(alpha = 0.22f) else Color.Transparent
+                                if (isRepeatActive) activeRepeatColor.copy(alpha = 0.22f) else Color.Transparent
                             )
                             .border(
                                 width = if (isRepeatActive) 1.dp else 0.dp,
-                                color = if (isRepeatActive) ZunePink.copy(alpha = 0.65f) else Color.Transparent,
-                                shape = CircleShape
+                                color = if (isRepeatActive) activeRepeatColor.copy(alpha = 0.75f) else Color.Transparent,
+                                shape = sideBtnShape
                             )
                             .testTag("repeat_toggle_button")
                     ) {
                         Icon(
                             imageVector = if (playbackState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                             contentDescription = "Repeat $repeatLabel",
-                            tint = if (isRepeatActive) ZunePink else ZuneTextTertiary,
+                            tint = if (isRepeatActive) activeRepeatColor else ZuneTextTertiary,
                             modifier = Modifier.size(24.dp)
                         )
                     }
                     Text(
                         text = repeatLabel,
                         style = MaterialTheme.typography.labelSmall,
+                        fontFamily = if (isDuneTypography) DuneTelemetryFontFamily else null,
                         fontSize = 8.sp,
                         fontWeight = if (isRepeatActive) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isRepeatActive) ZunePink else ZuneTextTertiary,
+                        color = if (isRepeatActive) activeRepeatColor else ZuneTextTertiary,
                         letterSpacing = 0.8.sp,
                         modifier = Modifier.testTag("repeat_state_label")
                     )
@@ -1943,10 +2276,19 @@ fun NowPlayingScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
+                            val isDuneOffline = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
                             Icon(
                                 imageVector = if (isCurrentTrackDownloaded) Icons.Default.CheckCircle else Icons.Default.Download,
-                                contentDescription = if (isCurrentTrackDownloaded) "Downloaded for Offline" else "Download Track for Offline",
-                                tint = if (isCurrentTrackDownloaded) ZuneGreen else ZuneTextSecondary,
+                                contentDescription = if (isCurrentTrackDownloaded) {
+                                    if (isDuneOffline) "Stillsuit Water Sealed Offline" else "Downloaded for Offline"
+                                } else {
+                                    "Download Track for Offline"
+                                },
+                                tint = if (isCurrentTrackDownloaded) {
+                                    if (isDuneOffline) ZuneCyan else ZuneGreen
+                                } else {
+                                    ZuneTextSecondary
+                                },
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -2014,13 +2356,30 @@ fun NowPlayingScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val bufferedAheadCount = remember(playbackState.queue, playbackState.queueIndex, playbackState.queueBufferStates) {
+                                playbackState.queue
+                                    .drop((playbackState.queueIndex + 1).coerceAtLeast(0))
+                                    .take(5)
+                                    .count { upcoming ->
+                                        val key = upcoming.ratingKey.ifBlank { upcoming.id }
+                                        val st = playbackState.queueBufferStates[key]
+                                        st == TrackBufferVisualState.SURVIVAL_READY ||
+                                            st == TrackBufferVisualState.HIGH_READY ||
+                                            st == TrackBufferVisualState.ORIGINAL_OR_OFFLINE
+                                    }
+                            }
+                            val baseQueueSubline = if ((playbackState.djMode != DjMode.OFF || (playbackState.shuffle && playbackState.smartShuffle)) &&
+                                playbackState.smartShuffleSummary.isNotBlank()
+                            ) {
+                                "${playbackState.queue.size} tracks • ${playbackState.smartShuffleSummary}"
+                            } else {
+                                "${playbackState.queue.size} tracks in line"
+                            }
                             Text(
-                                text = if ((playbackState.djMode != DjMode.OFF || (playbackState.shuffle && playbackState.smartShuffle)) &&
-                                    playbackState.smartShuffleSummary.isNotBlank()
-                                ) {
-                                    "${playbackState.queue.size} tracks • ${playbackState.smartShuffleSummary}"
+                                text = if (bufferedAheadCount > 0) {
+                                    "$baseQueueSubline • $bufferedAheadCount buffered ahead"
                                 } else {
-                                    "${playbackState.queue.size} tracks in line"
+                                    baseQueueSubline
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (playbackState.djMode != DjMode.OFF) ZuneCyan
@@ -2135,7 +2494,13 @@ fun NowPlayingScreen(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = if (isQueueDjActive) playbackState.djMode.title.uppercase() else "GUEST DJ",
+                                text = if (isQueueDjActive) {
+                                    playbackState.djMode.displayTitle(playbackSettings.activeSkinMode).uppercase()
+                                } else if (playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS) {
+                                    "FREMEN DJ"
+                                } else {
+                                    "GUEST DJ"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isQueueDjActive) ZuneCyan else ZuneTextSecondary,
                                 fontSize = 10.sp,
@@ -2238,11 +2603,27 @@ fun NowPlayingScreen(
                                     )
                                 }
 
-                                Text(
-                                    text = formatTime(item.durationMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ZuneTextTertiary
-                                )
+                                val itemKey = item.ratingKey.ifBlank { item.id }
+                                val bufferState = playbackState.queueBufferStates[itemKey]
+                                    ?: if (isCurrent && isCurrentTrackDownloaded) {
+                                        TrackBufferVisualState.ORIGINAL_OR_OFFLINE
+                                    } else {
+                                        TrackBufferVisualState.NONE
+                                    }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    QueueBufferStatusDot(
+                                        state = bufferState,
+                                        modifier = Modifier.testTag("queue_buffer_dot_$idx")
+                                    )
+                                    Text(
+                                        text = formatTime(item.durationMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuneTextTertiary
+                                    )
+                                }
                             }
                         }
                     }
@@ -2253,6 +2634,7 @@ fun NowPlayingScreen(
         if (showGuestDjSheet) {
             GuestDjModalSheet(
                 activeDjMode = playbackState.djMode,
+                skinMode = playbackSettings.activeSkinMode,
                 onSelectDjMode = { selectedMode ->
                     showGuestDjSheet = false
                     onUpdatePlaybackSettings(playbackSettings.copy(djMode = selectedMode))
@@ -2294,14 +2676,16 @@ fun NowPlayingScreen(
 @Composable
 private fun GuestDjModalSheet(
     activeDjMode: DjMode,
+    skinMode: com.example.model.AppSkinMode = com.example.model.AppSkinMode.ZUNE_CLASSIC,
     onSelectDjMode: (DjMode) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isDuneSkin = skinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121018),
+        containerColor = com.example.ui.theme.ZuneSurface,
         scrimColor = Color.Black.copy(alpha = 0.72f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
@@ -2338,14 +2722,18 @@ private fun GuestDjModalSheet(
                     }
                     Column {
                         Text(
-                            text = "guest dj",
+                            text = if (isDuneSkin) "fremen acoustic navigator" else "guest dj",
                             style = MaterialTheme.typography.headlineSmall,
                             color = ZuneWhite,
                             fontWeight = FontWeight.Light,
                             letterSpacing = (-0.5).sp
                         )
                         Text(
-                            text = "Automated sonic & metadata queue companions",
+                            text = if (isDuneSkin) {
+                                "Non-rhythmic Sandwalk & Spice Trance queue companions"
+                            } else {
+                                "Automated sonic & metadata queue companions"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = ZuneTextSecondary
                         )
@@ -2393,7 +2781,7 @@ private fun GuestDjModalSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = mode.title,
+                                    text = mode.displayTitle(skinMode),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = if (isSelected) ZuneCyan else ZuneWhite,
                                     fontWeight = FontWeight.Bold
@@ -2408,7 +2796,7 @@ private fun GuestDjModalSheet(
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = mode.shortLabel,
+                                            text = mode.displayShortLabel(skinMode),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (isSelected) ZuneCyan else ZuneTextSecondary,
                                             fontSize = 9.sp,
@@ -2419,7 +2807,7 @@ private fun GuestDjModalSheet(
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = mode.subtitle,
+                                text = mode.displaySubtitle(skinMode),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isSelected) ZuneTextPrimary else ZuneTextSecondary,
                                 fontSize = 11.sp
@@ -2449,3 +2837,65 @@ private fun GuestDjModalSheet(
         }
     }
 }
+
+@Composable
+private fun QueueBufferStatusDot(
+    state: TrackBufferVisualState,
+    modifier: Modifier = Modifier
+) {
+    val survivalAmber = Color(0xFFFFB347)
+    val description = when (state) {
+        TrackBufferVisualState.ORIGINAL_OR_OFFLINE -> "Buffered at original quality"
+        TrackBufferVisualState.HIGH_READY -> "Buffered at high adaptive quality"
+        TrackBufferVisualState.SURVIVAL_READY -> "Survival buffer ready"
+        TrackBufferVisualState.BUFFERING -> "Buffering track in background"
+        TrackBufferVisualState.NONE -> "Not buffered"
+    }
+
+    when (state) {
+        TrackBufferVisualState.NONE -> {
+            Spacer(
+                modifier = modifier
+                    .size(6.dp)
+                    .semantics { contentDescription = description }
+            )
+        }
+        TrackBufferVisualState.BUFFERING -> {
+            val infiniteTransition = rememberInfiniteTransition(label = "queueBufferPulse")
+            val pulseAlpha by infiniteTransition.animateFloat(
+                initialValue = 0.28f,
+                targetValue = 0.95f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(720, easing = FastOutSlowInEasing),
+                    repeatMode = AnimRepeatMode.Reverse
+                ),
+                label = "queueBufferPulseAlpha"
+            )
+            Box(
+                modifier = modifier
+                    .size(7.dp)
+                    .alpha(pulseAlpha)
+                    .clip(CircleShape)
+                    .border(width = 1.4.dp, color = PlexGold, shape = CircleShape)
+                    .semantics { contentDescription = description }
+            )
+        }
+        TrackBufferVisualState.SURVIVAL_READY,
+        TrackBufferVisualState.HIGH_READY,
+        TrackBufferVisualState.ORIGINAL_OR_OFFLINE -> {
+            val dotColor = when (state) {
+                TrackBufferVisualState.ORIGINAL_OR_OFFLINE -> ZuneGreen
+                TrackBufferVisualState.HIGH_READY -> ZuneCyan
+                else -> survivalAmber
+            }
+            Box(
+                modifier = modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor.copy(alpha = 0.9f))
+                    .semantics { contentDescription = description }
+            )
+        }
+    }
+}
+

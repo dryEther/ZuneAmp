@@ -4347,5 +4347,106 @@ class ExampleRobolectricTest {
       )
     }
   }
+
+  @Test
+  fun duneAmpArrakisSoundscapes_synthesize44100Hz3dBinauralAudioAndTransitionVariants() {
+    val repo = com.example.data.player.AtmosphereSoundPackRepository(context)
+    val sampleCount = com.example.data.player.AtmosphereSoundPackRepository.SAMPLE_RATE * 2 // 2 seconds
+
+    val duneAtmospheres = listOf(
+      com.example.model.AtmosphereType.CORIOLIS_SPICE_STORM,
+      com.example.model.AtmosphereType.SIETCH_WATER_CAVERN,
+      com.example.model.AtmosphereType.THUMPER_SHAI_HULUD,
+      com.example.model.AtmosphereType.ORNITHOPTER_COCKPIT
+    )
+
+    for (atm in duneAtmospheres) {
+      assertEquals(com.example.model.AppSkinMode.DUNE_ARRAKIS, atm.linkedSkin)
+      val variants = com.example.model.AtmosphereTransitionVariant.variantsFor(atm)
+      assertEquals("${atm.name} must expose 3 distinct track-change transition variants", 3, variants.size)
+
+      val left = FloatArray(sampleCount)
+      val right = FloatArray(sampleCount)
+      repo.synthesizeStereoAcousticSamples(
+        atmosphere = atm,
+        isSecondaryLayer = false,
+        isOneShotEffect = false,
+        leftOut = left,
+        rightOut = right,
+        seed = 84001L + atm.ordinal
+      )
+      val metrics = com.example.data.player.AtmosphereSoundPackRepository.analyzeSynthesizedRealismMetrics(left, right)
+      assertTrue("${atm.name} must produce audible 3D stereo audio (rms=${metrics.rmsEnergy})", metrics.rmsEnergy > 0.01f)
+      assertTrue("${atm.name} must remain clip-free (peak=${metrics.peakAmplitude})", metrics.peakAmplitude <= 0.99f)
+      assertTrue(
+        "${atm.name} must exhibit wide 3D binaural stereo decorrelation (decorrelation=${metrics.stereoDecorrelation})",
+        metrics.stereoDecorrelation >= 0.20f
+      )
+    }
+  }
+
+  @Test
+  fun customizationPackManager_discoversDownloadsInstallsAndMapsSkinLinkedAtmospheres() = runBlocking {
+    val packManager = com.example.data.skins.CustomizationPackManager(context)
+    val soundRepo = com.example.data.player.AtmosphereSoundPackRepository(context)
+    val storage = com.example.data.local.PlaybackSettingsStorage(context)
+
+    // Ensure clean state first
+    packManager.removeInstalledPack("dune_arrakis", com.example.model.AppSkinMode.ZUNE_CLASSIC)
+
+    // 1. Discover packs from the connected project GitHub repository catalog
+    val snapshot1 = packManager.checkProjectRepositoryForPacks(
+      activeSkinMode = com.example.model.AppSkinMode.ZUNE_CLASSIC
+    )
+    assertTrue("Project repository catalog must list DuneAmp pack", snapshot1.packs.any { it.id == "dune_arrakis" })
+    val duneEntry = snapshot1.packs.first { it.id == "dune_arrakis" }
+    assertEquals(com.example.model.AppSkinMode.DUNE_ARRAKIS, duneEntry.skinMode)
+    assertEquals("#00D8FF", duneEntry.highContrastAccentHex)
+    assertEquals(4, duneEntry.atmospheres.size)
+
+    // 2. Verify skin-linked atmosphere filtering & mapping
+    val zuneAtmospheres = com.example.model.AtmosphereType.entriesForSkin(com.example.model.AppSkinMode.ZUNE_CLASSIC)
+    val duneAtmospheres = com.example.model.AtmosphereType.entriesForSkin(com.example.model.AppSkinMode.DUNE_ARRAKIS)
+    assertEquals(5, zuneAtmospheres.size) // NONE + 4 Zune nature soundscapes
+    assertEquals(5, duneAtmospheres.size) // NONE + 4 Dune Arrakis soundscapes
+    assertEquals(
+      com.example.model.AtmosphereType.CORIOLIS_SPICE_STORM,
+      com.example.model.AtmosphereType.RAINING.mapToSkin(com.example.model.AppSkinMode.DUNE_ARRAKIS)
+    )
+    assertEquals(
+      com.example.model.AtmosphereType.SIETCH_WATER_CAVERN,
+      com.example.model.AtmosphereType.BEACH_SIDE.mapToSkin(com.example.model.AppSkinMode.DUNE_ARRAKIS)
+    )
+
+    // 3. Download and install DuneAmp pack on demand to device storage
+    val installResult = packManager.downloadAndInstallPack(
+      packId = "dune_arrakis",
+      activeSkinMode = com.example.model.AppSkinMode.DUNE_ARRAKIS,
+      atmosphereSoundPackRepository = soundRepo
+    )
+    assertTrue("DuneAmp pack download and install must succeed", installResult.isSuccess)
+    assertTrue("DuneAmp pack must be installed on disk", packManager.isPackInstalledOnDisk("dune_arrakis"))
+
+    // 4. Persist DuneAmp skin mode & verify theme palette uses Spice Orange + Water of Life Poison Blue (#00D8FF)
+    com.example.ui.theme.ZuneThemeColorController.setSkinMode(com.example.model.AppSkinMode.DUNE_ARRAKIS)
+    assertEquals(com.example.ui.theme.DunePoisonBlue, com.example.ui.theme.ZuneCyan)
+    assertEquals(com.example.ui.theme.DuneSietchBasalt, com.example.ui.theme.ZuneDarkBackground)
+
+    storage.saveSettings(
+      com.example.model.PlaybackSettings(
+        activeSkinMode = com.example.model.AppSkinMode.DUNE_ARRAKIS,
+        installedSkinPackIds = setOf("dune_arrakis"),
+        selectedAtmosphere = com.example.model.AtmosphereType.RAINING // should automatically map to CORIOLIS_SPICE_STORM
+      )
+    )
+    val persisted = storage.getSettings()
+    assertEquals(com.example.model.AppSkinMode.DUNE_ARRAKIS, persisted.activeSkinMode)
+    assertTrue(persisted.installedSkinPackIds.contains("dune_arrakis"))
+    assertEquals(com.example.model.AtmosphereType.CORIOLIS_SPICE_STORM, persisted.selectedAtmosphere)
+
+    // Restore default skin mode for subsequent tests
+    com.example.ui.theme.ZuneThemeColorController.setSkinMode(com.example.model.AppSkinMode.ZUNE_CLASSIC)
+  }
 }
+
 

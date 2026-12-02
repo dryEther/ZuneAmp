@@ -76,11 +76,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.core.content.ContextCompat
 import com.example.data.player.AtmosphereEngineSnapshot
 import com.example.data.player.UsbDacSignalSnapshot
+import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
 import com.example.model.DjMode
 import com.example.model.PlaybackSettings
 import com.example.ui.theme.DefaultZuneOrange
 import com.example.ui.theme.DefaultZunePink
+import com.example.ui.theme.DuneErgSandstone
+import com.example.ui.theme.DuneSpiceOrange
+import com.example.ui.theme.DuneWaterPoisonBlue
 import com.example.ui.theme.PlexGold
 import com.example.ui.theme.ZuneAmber
 import com.example.ui.theme.ZuneCyan
@@ -109,7 +113,8 @@ fun PlaybackSettingsSheet(
     onRescanUsbDac: () -> Unit = {},
     atmosphereSnapshot: AtmosphereEngineSnapshot = AtmosphereEngineSnapshot(),
     onCollectAtmospherePacks: () -> Unit = {},
-    onPreviewSecondaryEffect: () -> Unit = {}
+    onPreviewSecondaryEffect: () -> Unit = {},
+    onDownloadAndEnableSkinPack: ((String) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -147,14 +152,22 @@ fun PlaybackSettingsSheet(
             ) {
                 Column {
                     Text(
-                        text = "Sound & Atmosphere",
+                        text = if (settings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS) {
+                            "Arrakis Field Deck & Acoustics"
+                        } else {
+                            "Sound & Atmosphere"
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         color = ZuneWhite,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.5).sp
                     )
                     Text(
-                        text = "Ambient background, transitions & audio quality",
+                        text = if (settings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS) {
+                            "Fremen stillsuit acoustics, 3D Arrakis soundscapes & Holtzman DAC"
+                        } else {
+                            "Ambient background, transitions & audio quality"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = ZuneTextSecondary
                     )
@@ -174,6 +187,133 @@ fun PlaybackSettingsSheet(
             Spacer(modifier = Modifier.height(18.dp))
 
             // =========================================================================
+            // 00. SKIN & CUSTOMIZATION PACK SELECTOR
+            // =========================================================================
+            SheetSectionHeader(title = "Active Player Skin")
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ZuneSurface),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("playback_sheet_skin_selector_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppSkinMode.entries.forEach { skinMode ->
+                        val isSelected = settings.activeSkinMode == skinMode
+                        val isInstalled = skinMode.isBuiltInDefault || settings.installedSkinPackIds.contains(skinMode.id)
+                        val accentColor = if (skinMode == AppSkinMode.DUNE_ARRAKIS) DuneSpiceOrange else DefaultZunePink
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (!isInstalled && onDownloadAndEnableSkinPack != null) {
+                                        onDownloadAndEnableSkinPack(skinMode.id)
+                                    } else {
+                                        val nextAtm = settings.selectedAtmosphere.mapToSkin(skinMode)
+                                        val nextInstalled = if (skinMode.isBuiltInDefault) {
+                                            settings.installedSkinPackIds
+                                        } else {
+                                            settings.installedSkinPackIds + skinMode.id
+                                        }
+                                        onUpdateSettings(
+                                            settings.copy(
+                                                activeSkinMode = skinMode,
+                                                selectedAtmosphere = nextAtm,
+                                                installedSkinPackIds = nextInstalled
+                                            )
+                                        )
+                                    }
+                                }
+                                .testTag("playback_sheet_skin_option_${skinMode.id}"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) accentColor.copy(alpha = 0.20f) else ZuneSurfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) accentColor else Color.Transparent,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = skinMode.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = ZuneWhite,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (skinMode == AppSkinMode.DUNE_ARRAKIS) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(DuneSpiceOrange)
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(DuneErgSandstone)
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(DuneWaterPoisonBlue)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = skinMode.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ZuneTextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = when {
+                                        isSelected -> accentColor
+                                        isInstalled -> ZuneSurfaceHighlight
+                                        else -> DuneWaterPoisonBlue.copy(alpha = 0.22f)
+                                    }
+                                ) {
+                                    Text(
+                                        text = when {
+                                            isSelected -> "ACTIVE"
+                                            isInstalled -> "ENABLE"
+                                            else -> "INSTALL & ENABLE"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (!isSelected && !isInstalled) DuneWaterPoisonBlue else ZuneWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // =========================================================================
             // 0. ACCENT COLOR (Interactive Rainbow Bar)
             // =========================================================================
             SheetSectionHeader(title = "Appearance & Accent Color")
@@ -184,7 +324,13 @@ fun PlaybackSettingsSheet(
             // =========================================================================
             // 0B. PROGRESS BAR DESIGN (Simple, Pixel Wavy, Plexamp Pitch Diagram)
             // =========================================================================
-            SheetSectionHeader(title = "Progress Bar Design")
+            SheetSectionHeader(
+                title = if (settings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS) {
+                    "Acoustic Telemetry Waveform"
+                } else {
+                    "Progress Bar Design"
+                }
+            )
             ProgressBarStyleSelectorCard(
                 selectedStyle = settings.progressBarStyle,
                 onSelectStyle = { style ->
@@ -195,9 +341,15 @@ fun PlaybackSettingsSheet(
             Spacer(modifier = Modifier.height(18.dp))
 
             // =========================================================================
-            // 1. AMBIENT SOUNDSCAPE
+            // 1. AMBIENT SOUNDSCAPE (Strictly linked to active skin)
             // =========================================================================
-            SheetSectionHeader(title = "Ambient Soundscape")
+            SheetSectionHeader(
+                title = if (settings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS) {
+                    "Arrakis 3D Binaural Soundscapes"
+                } else {
+                    "Ambient Soundscape"
+                }
+            )
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = ZuneSurface),
@@ -210,28 +362,17 @@ fun PlaybackSettingsSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        AtmosphereType.entries.forEach { atm ->
+                        AtmosphereType.entriesForSkin(settings.activeSkinMode).forEach { atm ->
                             val isSelected = settings.selectedAtmosphere == atm
-                            val iconEmoji = when (atm) {
-                                AtmosphereType.NONE -> "🎵"
-                                AtmosphereType.RAINING -> "🌧️"
-                                AtmosphereType.BEACH_SIDE -> "🌊"
-                                AtmosphereType.FIREPLACE -> "🔥"
-                                AtmosphereType.NIGHT_FOREST -> "🌲"
-                            }
-                            val label = when (atm) {
-                                AtmosphereType.NONE -> "Off"
-                                AtmosphereType.RAINING -> "Rain"
-                                AtmosphereType.BEACH_SIDE -> "Beach"
-                                AtmosphereType.FIREPLACE -> "Fireplace"
-                                AtmosphereType.NIGHT_FOREST -> "Forest"
-                            }
+                            val iconEmoji = atm.iconEmoji
+                            val label = if (atm == AtmosphereType.NONE) "Off" else atm.tag
                             Surface(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
                                         onUpdateSettings(settings.copy(selectedAtmosphere = atm))
-                                    },
+                                    }
+                                    .testTag("sheet_atmosphere_option_${atm.id}"),
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isSelected) ZunePink else ZuneSurfaceVariant
                             ) {
@@ -511,13 +652,17 @@ fun PlaybackSettingsSheet(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Guest DJ Mode",
+                                    text = if (settings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS) {
+                                        "Fremen Acoustic Navigator"
+                                    } else {
+                                        "Guest DJ Mode"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = ZuneWhite,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = settings.djMode.subtitle,
+                                    text = settings.djMode.displaySubtitle(settings.activeSkinMode),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ZuneTextSecondary,
                                     fontSize = 11.sp,
@@ -533,7 +678,7 @@ fun PlaybackSettingsSheet(
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = settings.djMode.shortLabel,
+                                    text = settings.djMode.displayShortLabel(settings.activeSkinMode),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (settings.djMode != DjMode.OFF) ZuneCyan else ZuneTextSecondary,
                                     fontWeight = FontWeight.Bold,
@@ -568,7 +713,7 @@ fun PlaybackSettingsSheet(
                                         .testTag("dj_mode_option_${mode.id}")
                                 ) {
                                     Text(
-                                        text = mode.title,
+                                        text = mode.displayTitle(settings.activeSkinMode),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (isSelected) ZuneCyan else ZuneTextSecondary,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
@@ -655,7 +800,7 @@ fun PlaybackSettingsSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val bitrateOptions = listOf(64, 96, 128, 192, 256)
+                                val bitrateOptions = listOf(64, 96, 128, 192, 256, 320)
                                 bitrateOptions.forEach { kbps ->
                                     val isSelected = settings.mobileDataMaxBitrateKbps == kbps
                                     Box(

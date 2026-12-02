@@ -9,9 +9,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import com.example.model.AppSkinMode
 
 @Composable
 fun MyApplicationTheme(
+    skinMode: AppSkinMode = ZuneThemeColorController.activeSkinMode,
     content: @Composable () -> Unit
 ) {
     val targetPalette = ZuneThemeColorController.targetPalette
@@ -38,7 +40,7 @@ fun MyApplicationTheme(
         ZuneThemeColorController.animatedGlow = animatedGlow
     }
 
-    val dynamicColorScheme = remember(animatedPrimary, animatedSecondary, animatedGlow) {
+    val dynamicColorScheme = remember(animatedPrimary, animatedSecondary, animatedGlow, skinMode) {
         darkColorScheme(
             primary = animatedPrimary,
             onPrimary = ZuneWhite,
@@ -48,7 +50,7 @@ fun MyApplicationTheme(
             onSecondary = ZuneWhite,
             secondaryContainer = ZuneSurfaceHighlight,
             onSecondaryContainer = ZuneAmber,
-            tertiary = PlexGold,
+            tertiary = if (skinMode == AppSkinMode.DUNE_ARRAKIS) DunePoisonBlue else PlexGold,
             onTertiary = ZuneBlack,
             background = ZuneDarkBackground,
             onBackground = ZuneTextPrimary,
@@ -62,7 +64,7 @@ fun MyApplicationTheme(
 
     MaterialTheme(
         colorScheme = dynamicColorScheme,
-        typography = ZuneTypography,
+        typography = typographyForSkin(skinMode),
         content = content
     )
 }

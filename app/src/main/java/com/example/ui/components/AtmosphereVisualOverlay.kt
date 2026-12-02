@@ -125,47 +125,66 @@ fun computeAtmosphereVisualImpactFrame(
         AtmosphereType.NIGHT_FOREST -> {
             stochasticWave * 3.5f + (if (resolvedVariant == AtmosphereTransitionVariant.FOREST_CANOPY_GUST_FIREFLY_SWARM) 11f * flashVal else 4.5f * flashVal)
         }
+        AtmosphereType.CORIOLIS_SPICE_STORM -> {
+            16f + stochasticWave * 8f + 24f * flashVal * durationScale
+        }
+        AtmosphereType.ORNITHOPTER_COCKPIT -> {
+            12f + stochasticWave * 5f + 18f * flashVal
+        }
         else -> stochasticWave * 3.0f
     }
 
-    val waveSurgePx = if (atmosphere == AtmosphereType.BEACH_SIDE) {
-        val baseSwell = 14f + stochasticWave * 5f
-        val surgeBonus = when (resolvedVariant) {
-            AtmosphereTransitionVariant.BEACH_CRESTING_BREAKER_SURGE -> 46f * flashVal * durationScale
-            AtmosphereTransitionVariant.BEACH_BIOLUMINESCENT_TIDE_WASH -> 32f * flashVal * durationScale
-            AtmosphereTransitionVariant.BEACH_SEVENTH_WAVE_UNDERTOW -> 38f * flashVal * durationScale
-            else -> 28f * flashVal
+    val waveSurgePx = when (atmosphere) {
+        AtmosphereType.BEACH_SIDE -> {
+            val baseSwell = 14f + stochasticWave * 5f
+            val surgeBonus = when (resolvedVariant) {
+                AtmosphereTransitionVariant.BEACH_CRESTING_BREAKER_SURGE -> 46f * flashVal * durationScale
+                AtmosphereTransitionVariant.BEACH_BIOLUMINESCENT_TIDE_WASH -> 32f * flashVal * durationScale
+                AtmosphereTransitionVariant.BEACH_SEVENTH_WAVE_UNDERTOW -> 38f * flashVal * durationScale
+                else -> 28f * flashVal
+            }
+            baseSwell + surgeBonus
         }
-        baseSwell + surgeBonus
-    } else 0f
+        AtmosphereType.SIETCH_WATER_CAVERN,
+        AtmosphereType.THUMPER_SHAI_HULUD -> {
+            16f + stochasticWave * 6f + 42f * flashVal * durationScale
+        }
+        else -> 0f
+    }
 
     val boltCount = when (resolvedVariant) {
         AtmosphereTransitionVariant.RAIN_FORKED_THUNDERBOLT -> if (flashVal > 0.05f) 2 else 0
         AtmosphereTransitionVariant.RAIN_STACCATO_STORM_FRONT -> if (flashVal > 0.05f) 3 else 0
         AtmosphereTransitionVariant.RAIN_SHEET_LIGHTNING_DELUGE -> if (flashVal > 0.15f) 1 else 0
-        else -> if (atmosphere == AtmosphereType.RAINING && flashVal > 0.05f) 1 else 0
+        AtmosphereTransitionVariant.STORM_STATIC_LIGHTNING_DISCHARGE -> if (flashVal > 0.05f) 3 else 0
+        AtmosphereTransitionVariant.STORM_SPICE_BLOW_ERUPTION -> if (flashVal > 0.08f) 2 else 0
+        AtmosphereTransitionVariant.STORM_SHIELD_WALL_VORTEX -> if (flashVal > 0.10f) 2 else 0
+        else -> if ((atmosphere == AtmosphereType.RAINING || atmosphere == AtmosphereType.CORIOLIS_SPICE_STORM) && flashVal > 0.05f) 1 else 0
     }
 
     val sprayCount = when (resolvedVariant) {
         AtmosphereTransitionVariant.BEACH_CRESTING_BREAKER_SURGE -> if (flashVal > 0.05f) 18 else 6
         AtmosphereTransitionVariant.BEACH_SEVENTH_WAVE_UNDERTOW -> if (flashVal > 0.05f) 14 else 4
         AtmosphereTransitionVariant.BEACH_BIOLUMINESCENT_TIDE_WASH -> if (flashVal > 0.05f) 12 else 5
-        else -> if (atmosphere == AtmosphereType.BEACH_SIDE) 5 else 0
+        else -> if (atmosphere == AtmosphereType.BEACH_SIDE || atmosphere == AtmosphereType.SIETCH_WATER_CAVERN) 8 else 0
     }
 
     val sparkMult = when (resolvedVariant) {
         AtmosphereTransitionVariant.FIRE_LOG_COLLAPSE_SPARK_SHOWER -> 1f + 1.85f * flashVal * durationScale
         AtmosphereTransitionVariant.FIRE_CHIMNEY_UPDRAFT_VORTEX -> 1f + 1.45f * flashVal * durationScale
         AtmosphereTransitionVariant.FIRE_RESIN_POCKET_FLARE -> 1f + 1.60f * flashVal * durationScale
+        AtmosphereTransitionVariant.THUMPER_MAKER_SEISMIC_BREACH,
+        AtmosphereTransitionVariant.THUMPER_DOUBLE_PISTON_CADENCE,
+        AtmosphereTransitionVariant.THUMPER_MAKER_HOOK_STATIC_SURGE -> 1f + 1.75f * flashVal * durationScale
         else -> 1f + 0.5f * flashVal
     }
 
-    val beamAlpha = if (atmosphere == AtmosphereType.NIGHT_FOREST) {
+    val beamAlpha = if (atmosphere == AtmosphereType.NIGHT_FOREST || atmosphere == AtmosphereType.ORNITHOPTER_COCKPIT) {
         when (resolvedVariant) {
             AtmosphereTransitionVariant.FOREST_MOONLIGHT_OWL_ECHO -> (135f * flashVal).toInt().coerceIn(0, 165)
             AtmosphereTransitionVariant.FOREST_CANOPY_GUST_FIREFLY_SWARM -> (95f * flashVal).toInt().coerceIn(0, 130)
             AtmosphereTransitionVariant.FOREST_BIOLUMINESCENT_GLADE_PULSE -> (115f * flashVal).toInt().coerceIn(0, 145)
-            else -> (80f * flashVal).toInt().coerceIn(0, 120)
+            else -> (110f * flashVal).toInt().coerceIn(0, 155)
         }
     } else 0
 
@@ -794,6 +813,201 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                             ff.radius * (0.8f + pulse * 0.45f + flashVal * 0.55f),
                             fillPaint
                         )
+                    }
+                }
+
+                AtmosphereType.CORIOLIS_SPICE_STORM -> {
+                    // Horizontal Spice Mélange & Erg Sandstone silica gale streaks + Poison Blue (#00D8FF) triboelectric arcs
+                    val speedScale = impact.particleSpeedMultiplier
+                    val windDrift = impact.windAngleOffsetPx
+                    for ((idx, grain) in rainParticles.withIndex()) {
+                        grain.x = (grain.x + grain.speed * speedScale * 0.85f) % 1.0f
+                        grain.y = (grain.y + sin(stochasticPhaseRad + idx * 0.35f) * 0.0018f + 1.0f) % 1.0f
+                        val sx = grain.x * w
+                        val sy = grain.y * ht
+                        val isBlueIonMote = idx % 7 == 0
+                        val boostAlpha = (grain.alpha + (flashVal * 70f).toInt()).coerceIn(25, 225)
+                        strokePaint.strokeWidth = if (isBlueIonMote) 2.3f else 1.8f
+                        strokePaint.color = if (isBlueIonMote) {
+                            AndroidColor.argb(boostAlpha, 0x00, 0xD8, 0xFF) // Water of Life Poison Blue static mote
+                        } else if (idx % 2 == 0) {
+                            AndroidColor.argb(boostAlpha, 0xE0, 0x5A, 0x1B) // Spice Mélange Cinnamon-Orange
+                        } else {
+                            AndroidColor.argb(boostAlpha, 0xDF, 0xA8, 0x58) // Erg Sandstone Gold
+                        }
+                        val streakLen = grain.length * (1.15f + 0.55f * flashVal) + windDrift * 0.35f
+                        c.drawLine(sx, sy, sx + streakLen, sy - 2.5f, strokePaint)
+                    }
+
+                    if (flashVal > 0.001f && dynamicEffectsEnabled) {
+                        fillPaint.shader = LinearGradient(
+                            0f, 0f, w, ht,
+                            intArrayOf(
+                                AndroidColor.argb((0.46f * flashVal * 255).toInt().coerceIn(0, 255), 0xE0, 0x5A, 0x1B),
+                                AndroidColor.argb((0.28f * flashVal * 255).toInt().coerceIn(0, 255), 0xDF, 0xA8, 0x58),
+                                AndroidColor.TRANSPARENT
+                            ),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                        c.drawRect(0f, 0f, w, ht, fillPaint)
+                        fillPaint.shader = null
+
+                        // High-contrast Water of Life Poison Blue (#00D8FF) triboelectric sand-lightning arcs
+                        val rand = Random(lightningSeed)
+                        for (arcIdx in 0 until impact.lightningBoltCount) {
+                            var curX = w * (0.08f + rand.nextFloat() * 0.25f)
+                            var curY = ht * (0.18f + arcIdx * 0.24f + rand.nextFloat() * 0.14f).coerceIn(0.12f, 0.85f)
+                            reusablePath.reset()
+                            reusablePath.moveTo(curX, curY)
+                            val steps = 7
+                            for (s in 1..steps) {
+                                val nextX = curX + (w * 0.72f / steps)
+                                val nextY = curY + (rand.nextFloat() * 56f - 28f)
+                                reusablePath.lineTo(nextX, nextY)
+                                curX = nextX
+                                curY = nextY
+                            }
+                            strokePaint.strokeWidth = 6.2f
+                            strokePaint.color = AndroidColor.argb((0.65f * flashVal * 255).toInt().coerceIn(0, 255), 0x00, 0xD8, 0xFF)
+                            c.drawPath(reusablePath, strokePaint)
+                            strokePaint.strokeWidth = 2.0f
+                            strokePaint.color = AndroidColor.argb((0.92f * flashVal * 255).toInt().coerceIn(0, 255), 0xE0, 0xFA, 0xFF)
+                            c.drawPath(reusablePath, strokePaint)
+                        }
+                    }
+                }
+
+                AtmosphereType.SIETCH_WATER_CAVERN -> {
+                    // Subterranean Sietch Tabr cistern: Poison Blue (#00D8FF) & Ibad Indigo (#0066CC) concentric water rings
+                    val centerX = w * 0.5f
+                    val centerY = ht * 0.74f
+                    val maxRadius = w * (0.58f + 0.18f * flashVal)
+                    strokePaint.style = Paint.Style.STROKE
+                    for (ringIdx in 0 until 4) {
+                        val ringPhase = ((animPhase + ringIdx * 0.25f) % 1.0f)
+                        val r = maxRadius * ringPhase
+                        val ringAlpha = ((1f - ringPhase) * (0.48f + 0.45f * flashVal) * 255f).toInt().coerceIn(10, 220)
+                        strokePaint.strokeWidth = 2.2f + (1f - ringPhase) * 2.4f
+                        strokePaint.color = if (ringIdx % 2 == 0) {
+                            AndroidColor.argb(ringAlpha, 0x00, 0xD8, 0xFF) // Poison Blue
+                        } else {
+                            AndroidColor.argb(ringAlpha, 0x2C, 0xE5, 0x9B) // Oasis Verdigris caustic
+                        }
+                        c.drawOval(
+                            centerX - r,
+                            centerY - r * 0.38f,
+                            centerX + r,
+                            centerY + r * 0.38f,
+                            strokePaint
+                        )
+                    }
+
+                    // Floating windtrap moisture condensation motes
+                    for ((idx, ff) in fireflies.withIndex()) {
+                        ff.y = (ff.y - 0.0018f * impact.particleSpeedMultiplier + 1.0f) % 1.0f
+                        ff.x = (ff.x + sin(ff.pulsePhase + idx) * 0.0009f + 1.0f) % 1.0f
+                        ff.pulsePhase += 0.05f
+                        val pulse = (sin(ff.pulsePhase) * 0.5f + 0.5f)
+                        val alpha = ((0.42f + 0.45f * flashVal) * pulse * 255f).toInt().coerceIn(18, 230)
+                        fillPaint.color = AndroidColor.argb(alpha, 0x00, 0xD8, 0xFF)
+                        c.drawCircle(ff.x * w, ff.y * ht, ff.radius * (0.85f + 0.45f * flashVal), fillPaint)
+                    }
+                }
+
+                AtmosphereType.THUMPER_SHAI_HULUD -> {
+                    // Fremen Thumper seismic shockwave rings + rising Erg Sandstone & Spice dust particles
+                    val thumperX = w * 0.5f
+                    val thumperY = ht * 0.88f
+                    val maxShockRadius = w * (0.72f + 0.24f * flashVal)
+                    for (waveIdx in 0 until 3) {
+                        val p = ((animPhase * 1.25f + waveIdx * 0.33f) % 1.0f)
+                        val r = maxShockRadius * p
+                        val alpha = ((1f - p) * (0.44f + 0.50f * flashVal) * 255f).toInt().coerceIn(12, 225)
+                        strokePaint.strokeWidth = 2.6f + (1f - p) * 2.5f
+                        strokePaint.color = if (waveIdx == 0 && flashVal > 0.1f) {
+                            AndroidColor.argb(alpha, 0x00, 0xD8, 0xFF) // Poison Blue electrostatic crest
+                        } else {
+                            AndroidColor.argb(alpha, 0xDF, 0xA8, 0x58) // Erg Sandstone seismic ring
+                        }
+                        c.drawArc(
+                            thumperX - r,
+                            thumperY - r * 0.55f,
+                            thumperX + r,
+                            thumperY + r * 0.55f,
+                            195f,
+                            150f,
+                            false,
+                            strokePaint
+                        )
+                    }
+
+                    // Rising sand avalanche & spice motes kicked up by the thumper
+                    val boost = impact.sparkBurstMultiplier
+                    for ((idx, ember) in emberParticles.withIndex()) {
+                        ember.y -= ember.speedY * boost * 1.15f
+                        ember.phase += 0.05f * boost
+                        ember.x = (ember.x + sin(ember.phase) * ember.driftSpeedX * 1.5f + 1.0f) % 1.0f
+                        if (ember.y < 0.12f) {
+                            ember.y = 0.96f
+                            ember.x = Random.nextFloat()
+                        }
+                        fillPaint.color = if (idx % 6 == 0) {
+                            AndroidColor.argb(175, 0x00, 0xD8, 0xFF)
+                        } else {
+                            ember.colorInt
+                        }
+                        c.drawCircle(ember.x * w, ember.y * ht, ember.size * (1f + 0.35f * flashVal), fillPaint)
+                    }
+                }
+
+                AtmosphereType.ORNITHOPTER_COCKPIT -> {
+                    // Imperial Ornithopter Cockpit HUD: aerodynamic canopy spice shear + subtle avionics elevation ticks
+                    val hudAlpha = (48 + (flashVal * 120f).toInt()).coerceIn(32, 185)
+                    strokePaint.strokeWidth = 1.4f
+                    strokePaint.color = AndroidColor.argb(hudAlpha, 0x00, 0xD8, 0xFF) // Poison Blue avionics reticle ticks
+
+                    // Subtle side pitch-ladder ticks along left & right cockpit canopy edges
+                    val tickCount = 6
+                    for (t in 1..tickCount) {
+                        val ty = ht * (0.20f + t * 0.09f) + sin(animPhase * 2f * PI.toFloat()) * 4f
+                        val tickW = if (t % 2 == 0) 22f else 13f
+                        c.drawLine(18f, ty, 18f + tickW, ty, strokePaint)
+                        c.drawLine(w - 18f - tickW, ty, w - 18f, ty, strokePaint)
+                    }
+
+                    // Diagonal canopy dust shear particles
+                    val speedScale = impact.particleSpeedMultiplier
+                    for ((idx, drop) in rainParticles.withIndex()) {
+                        if (idx % 2 != 0) continue
+                        drop.x = (drop.x + drop.speed * speedScale * 0.75f) % 1.0f
+                        drop.y = (drop.y + drop.speed * speedScale * 0.35f) % 1.0f
+                        val sx = drop.x * w
+                        val sy = drop.y * ht
+                        strokePaint.strokeWidth = 1.7f
+                        strokePaint.color = AndroidColor.argb(
+                            (drop.alpha + (flashVal * 60f).toInt()).coerceIn(20, 195),
+                            0xDF,
+                            0xA8,
+                            0x58
+                        )
+                        c.drawLine(sx, sy, sx + 18f, sy + 8f, strokePaint)
+                    }
+
+                    if (flashVal > 0.01f && dynamicEffectsEnabled) {
+                        // Holtzman shield harmonic shimmer across the canopy
+                        fillPaint.shader = RadialGradient(
+                            w * 0.5f, ht * 0.38f, w * 0.78f,
+                            intArrayOf(
+                                AndroidColor.argb((0.36f * flashVal * 255).toInt().coerceIn(0, 255), 0x00, 0xD8, 0xFF),
+                                AndroidColor.argb((0.20f * flashVal * 255).toInt().coerceIn(0, 255), 0xE0, 0x5A, 0x1B),
+                                AndroidColor.TRANSPARENT
+                            ),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                        c.drawRect(0f, 0f, w, ht, fillPaint)
+                        fillPaint.shader = null
                     }
                 }
 

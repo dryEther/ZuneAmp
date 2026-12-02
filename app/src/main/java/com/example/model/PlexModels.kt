@@ -121,19 +121,111 @@ enum class VisualizerMode(val label: String) {
     OSCILLOSCOPE("Waveform")
 }
 
-enum class PivotSection(val title: String, val subtitle: String) {
-    MUSIC("music", "quickplay & mixes"),
-    RECENTLY_ADDED("recently added", "latest albums"),
-    ARTISTS("artists", "by name"),
-    ALBUMS("albums", "by release"),
-    SONGS("songs", "all tracks"),
-    PLAYLISTS("playlists", "collections"),
-    SETTINGS("settings", "plex & preferences");
+enum class PivotSection(
+    val title: String,
+    val subtitle: String,
+    val duneTitle: String,
+    val duneCode: String
+) {
+    MUSIC("music", "quickplay & mixes", "SIETCH HUB", "SEC-01 // SIETCH"),
+    RECENTLY_ADDED("recently added", "latest albums", "SPICE DROPS", "SEC-02 // HARVEST"),
+    ARTISTS("artists", "by name", "FEDAYKIN", "SEC-03 // HOUSES"),
+    ALBUMS("albums", "by release", "ARCHIVES", "SEC-04 // VAULT"),
+    SONGS("songs", "all tracks", "SIGNALS", "SEC-05 // ACOUSTIC"),
+    PLAYLISTS("playlists", "collections", "WATER CACHES", "SEC-06 // RESERVES"),
+    SETTINGS("settings", "plex & preferences", "DECK RIG", "SEC-07 // AVIONICS");
+
+    fun displayTitle(skinMode: AppSkinMode): String {
+        return when (skinMode) {
+            AppSkinMode.ZUNE_CLASSIC -> title
+            AppSkinMode.DUNE_ARRAKIS -> duneTitle
+        }
+    }
 
     companion object {
         val PLEX_SERVER: PivotSection get() = SETTINGS
     }
 }
+
+enum class AudioQualityTier(
+    val bitrateKbps: Int,
+    val badgeLabel: String,
+    val shortLabel: String,
+    val isSurvival: Boolean,
+    val isOriginal: Boolean
+) {
+    SURVIVAL_64(64, "SURVIVAL 64K", "64K", isSurvival = true, isOriginal = false),
+    LOW_96(96, "OPUS 96K", "96K", isSurvival = true, isOriginal = false),
+    BALANCED_128(128, "OPUS 128K", "128K", isSurvival = false, isOriginal = false),
+    HIGH_192(192, "OPUS 192K", "192K", isSurvival = false, isOriginal = false),
+    ULTRA_256(256, "OPUS 256K", "256K", isSurvival = false, isOriginal = false),
+    MAX_320(320, "OPUS 320K", "320K", isSurvival = false, isOriginal = false),
+    ORIGINAL(0, "ORIGINAL", "ORIG", isSurvival = false, isOriginal = true);
+
+    val rank: Int
+        get() = ordinal
+
+    fun isHigherThan(other: AudioQualityTier): Boolean = rank > other.rank
+
+    fun isLowerThan(other: AudioQualityTier): Boolean = rank < other.rank
+
+    fun nextHigher(cap: AudioQualityTier = ORIGINAL): AudioQualityTier {
+        val nextIdx = (ordinal + 1).coerceAtMost(cap.ordinal)
+        return entries[nextIdx]
+    }
+
+    fun nextLower(): AudioQualityTier {
+        val prevIdx = (ordinal - 1).coerceAtLeast(0)
+        return entries[prevIdx]
+    }
+
+    fun effectiveBitrateKbps(sourceBitrateKbps: Int = 950): Int {
+        return if (isOriginal) sourceBitrateKbps.coerceAtLeast(320) else bitrateKbps
+    }
+
+    companion object {
+        fun fromBitrateKbps(kbps: Int): AudioQualityTier = when {
+            kbps <= 0 -> ORIGINAL
+            kbps <= 72 -> SURVIVAL_64
+            kbps <= 112 -> LOW_96
+            kbps <= 160 -> BALANCED_128
+            kbps <= 224 -> HIGH_192
+            kbps <= 288 -> ULTRA_256
+            else -> MAX_320
+        }
+
+        fun capFromMaxBitrateKbps(maxBitrateKbps: Int): AudioQualityTier = when {
+            maxBitrateKbps <= 0 -> ORIGINAL
+            maxBitrateKbps <= 64 -> SURVIVAL_64
+            maxBitrateKbps <= 96 -> LOW_96
+            maxBitrateKbps <= 128 -> BALANCED_128
+            maxBitrateKbps <= 192 -> HIGH_192
+            maxBitrateKbps <= 256 -> ULTRA_256
+            else -> MAX_320
+        }
+    }
+}
+
+enum class TrackBufferVisualState {
+    NONE,
+    BUFFERING,
+    SURVIVAL_READY,
+    HIGH_READY,
+    ORIGINAL_OR_OFFLINE
+}
+
+enum class AbrTransitionPhase {
+    IDLE,
+    PREPARING_UPGRADE,
+    CROSSFADING_UP,
+    STEPPING_DOWN
+}
+
+@Immutable
+data class AbrTransitionState(
+    val phase: AbrTransitionPhase = AbrTransitionPhase.IDLE,
+    val targetTier: AudioQualityTier? = null
+)
 
 @Immutable
 data class PlaybackState(
@@ -165,5 +257,11 @@ data class PlaybackState(
     val networkType: String = "Wi-Fi",
     val isTransitBufferingActive: Boolean = false,
     val adaptiveAudioQualityLabel: String = "Original Quality",
-    val effectiveAudioBitrateKbps: Int = 0
+    val effectiveAudioBitrateKbps: Int = 0,
+    val activeQualityTier: AudioQualityTier = AudioQualityTier.ORIGINAL,
+    val abrTransitionState: AbrTransitionState = AbrTransitionState(),
+    val bufferedAheadMs: Long = 0L,
+    val networkStabilityScore: Float = 1.0f,
+    val isSurvivalBufferingActive: Boolean = false,
+    val queueBufferStates: Map<String, TrackBufferVisualState> = emptyMap()
 )

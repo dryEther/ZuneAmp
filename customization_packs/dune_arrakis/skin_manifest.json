@@ -1,0 +1,59 @@
+{
+  "packId": "dune_arrakis",
+  "skinModeId": "dune_arrakis",
+  "title": "DuneAmp: Arrakis Field Deck",
+  "subtitle": "Fremen Sietch Acoustic Receiver & Imperial Ornithopter Avionics HUD",
+  "version": "1.0.0",
+  "author": "Sietch Tabr Acoustic Foundry",
+  "brandHeader": "DUNEAMP // ARRAKIS FIELD DECK",
+  "palette": {
+    "backgroundHex": "#0B0806",
+    "surfaceHex": "#16110D",
+    "surfaceVariantHex": "#241B14",
+    "surfaceHighlightHex": "#33261C",
+    "primarySpiceHex": "#E05A1B",
+    "primaryGlowHex": "#FF7F38",
+    "secondarySandstoneHex": "#DFA858",
+    "highContrastPoisonBlueHex": "#00D8FF",
+    "deepIbadBlueHex": "#0066CC",
+    "oasisVerdigrisHex": "#2CE59B",
+    "textPrimaryHex": "#F7EFE2",
+    "textSecondaryHex": "#C8B398",
+    "textTertiaryHex": "#8E775D"
+  },
+  "terminology": {
+    "offlineBadge": "WATER SEALED • OFFLINE",
+    "losslessBadge": "HOLTZMAN PURE",
+    "directStreamBadge": "SPICE TRANSCODE",
+    "smartShuffleBadge": "SANDWALK CADENCE",
+    "standardShuffleBadge": "RHYTHMIC STEP",
+    "favoriteLabel": "PRECIOUS WATER",
+    "guestDjHeader": "FREMEN SANDWALK SEQUENCER"
+  },
+  "linkedAtmospheres": [
+    {
+      "id": "coriolis_storm",
+      "title": "Coriolis Spice Storm",
+      "subtitle": "Hagga Basin gale with silica dust & static discharge",
+      "tag": "Storm"
+    },
+    {
+      "id": "sietch_cavern",
+      "title": "Sietch Water Cavern",
+      "subtitle": "Subterranean catchbasin with sacred water rings",
+      "tag": "Cavern"
+    },
+    {
+      "id": "thumper_worm",
+      "title": "Thumper & Shai-Hulud",
+      "subtitle": "Rhythmic desert thumper with seismic worm tremor",
+      "tag": "Thumper"
+    },
+    {
+      "id": "ornithopter_hud",
+      "title": "Ornithopter Cockpit",
+      "subtitle": "Dragonfly wing flutter with Holtzman shield hum",
+      "tag": "Thopter"
+    }
+  ]
+}

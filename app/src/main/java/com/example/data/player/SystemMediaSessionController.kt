@@ -579,13 +579,19 @@ class SystemMediaSessionController(
             supportedActions = supportedActions or AndroidPlaybackState.ACTION_SEEK_TO
         }
 
+        val reportedPosMs = playbackState.positionMs.coerceAtLeast(0L)
+        val reportedBufferedMs = if (playbackState.bufferedAheadMs > 0L) {
+            (reportedPosMs + playbackState.bufferedAheadMs).coerceAtMost(effectiveDuration.coerceAtLeast(reportedPosMs))
+        } else {
+            reportedPosMs
+        }
         val stateBuilder = AndroidPlaybackState.Builder()
             .setActions(supportedActions)
             .setActiveQueueItemId(activeQueueIndex.toLong())
-            .setBufferedPosition(effectiveDuration)
+            .setBufferedPosition(reportedBufferedMs)
             .setState(
                 sessionStateCode,
-                playbackState.positionMs.coerceAtLeast(0L),
+                reportedPosMs,
                 if (playbackState.isPlaying) 1.0f else 0.0f,
                 SystemClock.elapsedRealtime()
             )

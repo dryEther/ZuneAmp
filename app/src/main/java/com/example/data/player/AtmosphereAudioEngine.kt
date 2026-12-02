@@ -175,6 +175,30 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
                 "Pine Canopy Night Breeze",
                 "Distant Glade & Foliage Rustle",
                 "Nocturnal Woodland Air Swell"
+            ),
+            AtmosphereType.CORIOLIS_SPICE_STORM to listOf(
+                "Open Bleed Silica Gale & Spice Drift",
+                "Triboelectric Sand Static Discharge",
+                "Hagga Basin Leeward Dune Shear",
+                "High-Velocity Coriolis Dust Wall"
+            ),
+            AtmosphereType.SIETCH_WATER_CAVERN to listOf(
+                "Deep Basalt Cistern Ring & Ripple",
+                "Subterranean Windtrap Condenser Hum",
+                "Sacred Qanat Water Echo & Drip",
+                "Stillsuit Catchpocket Acoustic Resonance"
+            ),
+            AtmosphereType.THUMPER_SHAI_HULUD to listOf(
+                "Rhythmic Clockwork Thumper Piston",
+                "32Hz Sub-Bass Sandworm Seismic Tremor",
+                "Cascading Erg Slip-Face Sand Avalanche",
+                "Maker Approach Electrostatic Hiss"
+            ),
+            AtmosphereType.ORNITHOPTER_COCKPIT to listOf(
+                "Articulated Dragonfly Wing Beat",
+                "Holtzman Field Phase-Locked Harmonic",
+                "Armored Plasteel Canopy Dust Shear",
+                "Imperial Avionics Rangefinder Telemetry"
             )
         )
 

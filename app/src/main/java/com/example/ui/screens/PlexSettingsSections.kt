@@ -998,22 +998,10 @@ internal fun SettingsAtmosphereSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AtmosphereType.entries.forEach { atm ->
+                    AtmosphereType.entriesForSkin(playbackSettings.activeSkinMode).forEach { atm ->
                         val isSelected = playbackSettings.selectedAtmosphere == atm
-                        val emoji = when (atm) {
-                            AtmosphereType.NONE -> "🎵"
-                            AtmosphereType.RAINING -> "🌧️"
-                            AtmosphereType.BEACH_SIDE -> "🌊"
-                            AtmosphereType.FIREPLACE -> "🔥"
-                            AtmosphereType.NIGHT_FOREST -> "🌲"
-                        }
-                        val label = when (atm) {
-                            AtmosphereType.NONE -> "Off"
-                            AtmosphereType.RAINING -> "Rain"
-                            AtmosphereType.BEACH_SIDE -> "Beach"
-                            AtmosphereType.FIREPLACE -> "Fireplace"
-                            AtmosphereType.NIGHT_FOREST -> "Forest"
-                        }
+                        val emoji = atm.iconEmoji
+                        val label = if (atm == AtmosphereType.NONE) "Off" else atm.tag
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
@@ -1654,3 +1642,372 @@ internal fun AppleToggleRow(
         )
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsCustomizationPacksCard(
+    playbackSettings: PlaybackSettings,
+    registrySnapshot: com.example.data.skins.CustomizationPackRegistrySnapshot,
+    onCheckForPacks: () -> Unit,
+    onDownloadPack: (String) -> Unit,
+    onSelectSkinMode: (com.example.model.AppSkinMode) -> Unit,
+    onRemovePack: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_customization_packs_section")
+    ) {
+        AppleSectionHeader(title = "Customization Packs (Project GitHub Repo)")
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = ZuneSurface)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = registrySnapshot.repositorySourceLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ZuneWhite,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = registrySnapshot.errorMessage ?: registrySnapshot.lastCheckedLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCheckForPacks,
+                        enabled = !registrySnapshot.isCheckingRepo,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("check_project_repo_packs_button")
+                    ) {
+                        if (registrySnapshot.isCheckingRepo) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = PlexGold,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Check Project Repo for Packs",
+                                tint = PlexGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (registrySnapshot.isCheckingRepo) "Checking…" else "Check Project Repo",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ZuneWhite,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = ZuneSurfaceHighlight.copy(alpha = 0.55f)
+                )
+
+                // Built-In Default Skin: ZuneAmp Classic
+                val isZuneActive = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.ZUNE_CLASSIC
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            onSelectSkinMode(com.example.model.AppSkinMode.ZUNE_CLASSIC)
+                        }
+                        .testTag("customization_pack_card_zune_classic"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isZuneActive) com.example.ui.theme.DefaultZunePink.copy(alpha = 0.16f) else ZuneSurfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.dp,
+                                color = if (isZuneActive) com.example.ui.theme.DefaultZunePink else Color.Transparent,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = com.example.model.AppSkinMode.ZUNE_CLASSIC.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ZuneSurfaceHighlight
+                                ) {
+                                    Text(
+                                        text = "Built-In Default",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuneTextSecondary,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = com.example.model.AppSkinMode.ZUNE_CLASSIC.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Button(
+                            onClick = { onSelectSkinMode(com.example.model.AppSkinMode.ZUNE_CLASSIC) },
+                            enabled = !isZuneActive,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isZuneActive) com.example.ui.theme.DefaultZunePink else ZuneSurfaceHighlight,
+                                disabledContainerColor = com.example.ui.theme.DefaultZunePink.copy(alpha = 0.28f)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("customization_pack_action_zune_classic")
+                        ) {
+                            Text(
+                                text = if (isZuneActive) "Active Skin" else "Enable Skin",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Project Repository Downloadable Packs (e.g., DuneAmp: Arrakis Field Deck)
+                for (pack in registrySnapshot.packs) {
+                    val isDuneActive = playbackSettings.activeSkinMode == pack.skinMode &&
+                        pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_ACTIVE
+                    val isInstalled = pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_INACTIVE ||
+                        pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_ACTIVE ||
+                        playbackSettings.installedSkinPackIds.contains(pack.id)
+                    val isDownloading = pack.installState == com.example.data.skins.CustomizationPackInstallState.DOWNLOADING
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .testTag("customization_pack_card_${pack.id}"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDuneActive) {
+                            com.example.ui.theme.DuneSpiceOrange.copy(alpha = 0.16f)
+                        } else {
+                            ZuneSurfaceVariant
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = when {
+                                        isDuneActive -> com.example.ui.theme.DuneSpiceOrange
+                                        isInstalled -> com.example.ui.theme.DuneWaterPoisonBlue.copy(alpha = 0.45f)
+                                        else -> Color.Transparent
+                                    },
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .padding(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = pack.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = ZuneWhite,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "v${pack.version}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = com.example.ui.theme.DuneWaterPoisonBlue,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = pack.tagline,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ZuneTextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                // Palette Preview Dots (Spice Orange, Erg Sandstone, Water Poison Blue)
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(com.example.ui.theme.DuneSpiceOrange)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(com.example.ui.theme.DuneErgSandstone)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(com.example.ui.theme.DuneWaterPoisonBlue)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = pack.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                fontSize = 11.sp
+                            )
+
+                            if (pack.atmospheres.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    for (atmId in pack.atmospheres) {
+                                        val atm = AtmosphereType.fromId(atmId)
+                                        val chipLabel = if (atm != AtmosphereType.NONE) {
+                                            "${atm.iconEmoji} ${atm.tag}"
+                                        } else {
+                                            "🏜️ $atmId"
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = ZuneDarkBackground.copy(alpha = 0.65f)
+                                        ) {
+                                            Text(
+                                                text = chipLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ZuneTextPrimary,
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = when {
+                                        isDownloading -> "Installing 3D binaural sound packs (${(pack.downloadProgress * 100).roundToInt()}%)…"
+                                        isDuneActive -> "Active on Device • 4 Arrakis 3D Sound Packs Ready"
+                                        isInstalled -> pack.statusNote.ifBlank { "Downloaded to Device • Ready to Enable" }
+                                        else -> "Available in Project Repo (${pack.estimatedSizeMb} MB) • On-Demand Download"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isInstalled || isDuneActive) com.example.ui.theme.DuneWaterPoisonBlue else ZuneTextTertiary,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isInstalled) {
+                                        TextButton(
+                                            onClick = { onRemovePack(pack.id) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("customization_pack_remove_${pack.id}")
+                                        ) {
+                                            Text(
+                                                text = "Remove",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ZuneTextTertiary
+                                            )
+                                        }
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            when {
+                                                isDownloading -> {}
+                                                !isInstalled -> onDownloadPack(pack.id)
+                                                !isDuneActive -> onSelectSkinMode(pack.skinMode)
+                                                else -> {}
+                                            }
+                                        },
+                                        enabled = !isDownloading && !isDuneActive,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = when {
+                                                isDuneActive -> com.example.ui.theme.DuneSpiceOrange
+                                                isInstalled -> com.example.ui.theme.DuneWaterPoisonBlue
+                                                else -> com.example.ui.theme.DuneSpiceOrange
+                                            },
+                                            disabledContainerColor = com.example.ui.theme.DuneSpiceOrange.copy(alpha = 0.35f)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("customization_pack_action_${pack.id}")
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                isDownloading -> "Downloading…"
+                                                !isInstalled -> "Download Pack"
+                                                isDuneActive -> "Active Skin"
+                                                else -> "Enable Skin"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isInstalled && !isDuneActive) ZuneDarkBackground else ZuneWhite,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

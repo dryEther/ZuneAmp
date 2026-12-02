@@ -142,6 +142,11 @@ fun PlexServerScreen(
     isTestingAiProvider: Boolean = false,
     aiProviderTestStatus: OpenAiConnectionTestResult? = null,
     onTestAiProviderConnection: ((OpenAiProviderConfig) -> Unit)? = null,
+    customizationPacksSnapshot: com.example.data.skins.CustomizationPackRegistrySnapshot = com.example.data.skins.CustomizationPackRegistrySnapshot(),
+    onCheckCustomizationPacks: () -> Unit = {},
+    onDownloadCustomizationPack: (String) -> Unit = {},
+    onSelectSkinMode: (com.example.model.AppSkinMode) -> Unit = {},
+    onRemoveCustomizationPack: (String) -> Unit = {},
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     requestedCategory: SettingsCategory? = null,
@@ -295,7 +300,7 @@ fun PlexServerScreen(
             }
 
             // =====================================================================
-            // APPEARANCE & ACCENT COLOR
+            // APPEARANCE, CUSTOMIZATION PACKS & ACCENT COLOR
             // =====================================================================
             if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.APPEARANCE) {
                 item(key = "section_accent_color") {
@@ -304,6 +309,17 @@ fun PlexServerScreen(
                             .fillMaxWidth()
                             .testTag("subsection_accent_color")
                     ) {
+                        SettingsCustomizationPacksCard(
+                            playbackSettings = playbackSettings,
+                            registrySnapshot = customizationPacksSnapshot,
+                            onCheckForPacks = onCheckCustomizationPacks,
+                            onDownloadPack = onDownloadCustomizationPack,
+                            onSelectSkinMode = onSelectSkinMode,
+                            onRemovePack = onRemoveCustomizationPack
+                        )
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
                         AppleSectionHeader(title = "Appearance & Accent Color")
                         ZuneRainbowColorBar(modifier = Modifier.fillMaxWidth())
 

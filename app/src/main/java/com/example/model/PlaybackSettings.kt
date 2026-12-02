@@ -2,19 +2,141 @@ package com.example.model
 
 import androidx.compose.runtime.Immutable
 
+/**
+ * Defines the switchable visual & acoustic skin modes of the player.
+ * [ZUNE_CLASSIC] is the built-in default; [DUNE_ARRAKIS] is an optional downloadable customization pack
+ * managed in this project's GitHub repository.
+ */
+enum class AppSkinMode(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val brandHeader: String
+) {
+    ZUNE_CLASSIC(
+        id = "zune_classic",
+        title = "ZuneAmp Classic",
+        subtitle = "Metro Swiss typography, OLED magenta/gold & nature atmospheres",
+        brandHeader = "ZUNE // PLEXAMP"
+    ),
+    DUNE_ARRAKIS(
+        id = "dune_arrakis",
+        title = "DuneAmp: Arrakis Field Deck",
+        subtitle = "Fremen sietch acoustic receiver, Spice & Water of Life Poison Blue HUD",
+        brandHeader = "DUNEAMP // ARRAKIS FIELD DECK"
+    );
+
+    val isDune: Boolean
+        get() = this == DUNE_ARRAKIS
+
+    val isBuiltInDefault: Boolean
+        get() = this == ZUNE_CLASSIC
+
+    companion object {
+        fun fromId(id: String): AppSkinMode {
+            return entries.find { it.id.equals(id, ignoreCase = true) } ?: ZUNE_CLASSIC
+        }
+    }
+}
+
 enum class AtmosphereType(
     val id: String,
     val title: String,
     val subtitle: String,
     val tag: String,
     val baseBackdropBlurDp: Float,
-    val blurProfileLabel: String
+    val blurProfileLabel: String,
+    val linkedSkin: AppSkinMode? = null,
+    val iconEmoji: String = "🎵"
 ) {
-    NONE("none", "none", "pure music playback", "Off", 0f, "Crisp Focus"),
-    RAINING("raining", "raining", "rain with dynamic lightning & thunder", "Rain", 14f, "Rain Mist Blur"),
-    BEACH_SIDE("beach", "beach side", "ocean waves with tidal swell", "Beach", 10f, "Tidal Haze Blur"),
-    FIREPLACE("fireplace", "fireplace", "crackling hearth with ember sparks", "Fire", 8.5f, "Hearth Bokeh Blur"),
-    NIGHT_FOREST("forest", "night forest", "crickets & wind with firefly aura", "Forest", 12f, "Canopy Mist Blur")
+    NONE("none", "none", "pure music playback", "Off", 0f, "Crisp Focus", linkedSkin = null, iconEmoji = "🎵"),
+
+    // ZuneAmp Classic Nature Atmospheres
+    RAINING("raining", "raining", "rain with dynamic lightning & thunder", "Rain", 14f, "Rain Mist Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌧️"),
+    BEACH_SIDE("beach", "beach side", "ocean waves with tidal swell", "Beach", 10f, "Tidal Haze Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌊"),
+    FIREPLACE("fireplace", "fireplace", "crackling hearth with ember sparks", "Fire", 8.5f, "Hearth Bokeh Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🔥"),
+    NIGHT_FOREST("forest", "night forest", "crickets & wind with firefly aura", "Forest", 12f, "Canopy Mist Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌲"),
+
+    // DuneAmp Arrakis 3D Binaural Atmospheres
+    CORIOLIS_SPICE_STORM(
+        id = "coriolis_storm",
+        title = "coriolis spice storm",
+        subtitle = "hagga basin gale with silica dust & static discharge",
+        tag = "Storm",
+        baseBackdropBlurDp = 13.5f,
+        blurProfileLabel = "Spice Haze Blur",
+        linkedSkin = AppSkinMode.DUNE_ARRAKIS,
+        iconEmoji = "🌪️"
+    ),
+    SIETCH_WATER_CAVERN(
+        id = "sietch_cavern",
+        title = "sietch water cavern",
+        subtitle = "subterranean catchbasin with sacred water rings",
+        tag = "Cavern",
+        baseBackdropBlurDp = 10.5f,
+        blurProfileLabel = "Cistern Mist Blur",
+        linkedSkin = AppSkinMode.DUNE_ARRAKIS,
+        iconEmoji = "💧"
+    ),
+    THUMPER_SHAI_HULUD(
+        id = "thumper_worm",
+        title = "thumper & shai-hulud",
+        subtitle = "rhythmic desert thumper with seismic worm tremor",
+        tag = "Thumper",
+        baseBackdropBlurDp = 9.0f,
+        blurProfileLabel = "Seismic Heat Blur",
+        linkedSkin = AppSkinMode.DUNE_ARRAKIS,
+        iconEmoji = "🏜️"
+    ),
+    ORNITHOPTER_COCKPIT(
+        id = "ornithopter_hud",
+        title = "ornithopter cockpit",
+        subtitle = "dragonfly wing flutter with holtzman shield hum",
+        tag = "Thopter",
+        baseBackdropBlurDp = 11.5f,
+        blurProfileLabel = "Avionics Canopy Blur",
+        linkedSkin = AppSkinMode.DUNE_ARRAKIS,
+        iconEmoji = "🛸"
+    );
+
+    /**
+     * Maps this atmosphere to its counterpart when switching between [AppSkinMode.ZUNE_CLASSIC]
+     * and [AppSkinMode.DUNE_ARRAKIS] so skin-linked atmospheres stay strictly paired with their skin.
+     */
+    fun mapToSkin(targetSkin: AppSkinMode): AtmosphereType {
+        if (this == NONE || this.linkedSkin == targetSkin) return this
+        return when (targetSkin) {
+            AppSkinMode.DUNE_ARRAKIS -> when (this) {
+                RAINING -> CORIOLIS_SPICE_STORM
+                BEACH_SIDE -> SIETCH_WATER_CAVERN
+                FIREPLACE -> THUMPER_SHAI_HULUD
+                NIGHT_FOREST -> ORNITHOPTER_COCKPIT
+                else -> this
+            }
+            AppSkinMode.ZUNE_CLASSIC -> when (this) {
+                CORIOLIS_SPICE_STORM -> RAINING
+                SIETCH_WATER_CAVERN -> BEACH_SIDE
+                THUMPER_SHAI_HULUD -> FIREPLACE
+                ORNITHOPTER_COCKPIT -> NIGHT_FOREST
+                else -> this
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * Returns [NONE] plus the 4 atmospheres strictly linked to [skinMode].
+         */
+        fun entriesForSkin(skinMode: AppSkinMode): List<AtmosphereType> {
+            return entries.filter { it == NONE || it.linkedSkin == skinMode }
+        }
+
+        fun fromId(id: String): AtmosphereType {
+            return entries.find {
+                it.id.equals(id, ignoreCase = true) || it.name.equals(id, ignoreCase = true)
+            } ?: NONE
+        }
+    }
 }
 
 /**
@@ -141,6 +263,110 @@ enum class AtmosphereTransitionVariant(
         title = "Bioluminescent Spore Drift & Night Breeze",
         visualSummary = "Rising golden-lime firefly drift with pulsing woodland aura",
         audioSummary = "Warm evening breeze swell, twig rustle & antiphonal crickets"
+    ),
+
+    // CORIOLIS_SPICE_STORM variations (DuneAmp)
+    STORM_STATIC_LIGHTNING_DISCHARGE(
+        id = "storm_static_lightning_discharge",
+        atmosphere = AtmosphereType.CORIOLIS_SPICE_STORM,
+        variantIndex = 0,
+        title = "Triboelectric Sand-Static Arc & Gale",
+        visualSummary = "Poison-blue static arcs slicing through horizontally whipped spice clouds",
+        audioSummary = "High-velocity silica sand blast & triboelectric static discharge snap"
+    ),
+    STORM_SPICE_BLOW_ERUPTION(
+        id = "storm_spice_blow_eruption",
+        atmosphere = AtmosphereType.CORIOLIS_SPICE_STORM,
+        variantIndex = 1,
+        title = "Pre-Spice Mass Blow & Cinnamon Plume",
+        visualSummary = "Erupting cinnamon-orange spice plume with glowing amber dust vortex",
+        audioSummary = "Sub-bass pre-spice pressure eruption & swirling dune ridge gale"
+    ),
+    STORM_SHIELD_WALL_VORTEX(
+        id = "storm_shield_wall_vortex",
+        atmosphere = AtmosphereType.CORIOLIS_SPICE_STORM,
+        variantIndex = 2,
+        title = "Shield Wall Coriolis Shear & Dust Squall",
+        visualSummary = "Cross-shearing sandstone dust ribbons with high-contrast blue ozone flash",
+        audioSummary = "Binaural canyon wind shear & crystal-grain hull abrasion"
+    ),
+
+    // SIETCH_WATER_CAVERN variations (DuneAmp)
+    SIETCH_WATER_OF_LIFE_DROPLET_RING(
+        id = "sietch_water_of_life_droplet_ring",
+        atmosphere = AtmosphereType.SIETCH_WATER_CAVERN,
+        variantIndex = 0,
+        title = "Water of Life Droplet & Poison-Blue Ring",
+        visualSummary = "Expanding bioluminescent poison-blue caustic rings across dark cavern water",
+        audioSummary = "Sacred catchbasin water plunge with 3D stone vault reflections"
+    ),
+    SIETCH_WINDTRAP_RESONANCE_SWELL(
+        id = "sietch_windtrap_resonance_swell",
+        atmosphere = AtmosphereType.SIETCH_WATER_CAVERN,
+        variantIndex = 1,
+        title = "Windtrap Condenser Harmonic Swell",
+        visualSummary = "Twin turquoise-blue condensation waves with warm glowglobe reflections",
+        audioSummary = "Deep windtrap harmonic drone & binaural stillsuit reclamation chimes"
+    ),
+    SIETCH_CISTERN_MEASURE_CHIME(
+        id = "sietch_cistern_measure_chime",
+        atmosphere = AtmosphereType.SIETCH_WATER_CAVERN,
+        variantIndex = 2,
+        title = "Tribal Water-Ring Measure & Echo",
+        visualSummary = "Floating blue-and-amber water rings shimmering across subterranean basalt",
+        audioSummary = "Metallic Fremen water-ring bell chime & deep cistern ripple wash"
+    ),
+
+    // THUMPER_SHAI_HULUD variations (DuneAmp)
+    THUMPER_MAKER_SEISMIC_BREACH(
+        id = "thumper_maker_seismic_breach",
+        atmosphere = AtmosphereType.THUMPER_SHAI_HULUD,
+        variantIndex = 0,
+        title = "Thumper Strike & Shai-Hulud Sand Breach",
+        visualSummary = "Concentric seismic shockwave rings with poison-blue static lightning",
+        audioSummary = "Mechanical thumper piston strike followed by 32Hz sandworm breach roar"
+    ),
+    THUMPER_DOUBLE_PISTON_CADENCE(
+        id = "thumper_double_piston_cadence",
+        atmosphere = AtmosphereType.THUMPER_SHAI_HULUD,
+        variantIndex = 1,
+        title = "Twin Thumper Cadence & Dune Avalanche",
+        visualSummary = "Dual radiating sandstone pressure waves & rising spice-ember cascade",
+        audioSummary = "Spring-wound clockwork release, double thud & cascading dune slipface"
+    ),
+    THUMPER_MAKER_HOOK_STATIC_SURGE(
+        id = "thumper_maker_hook_static_surge",
+        atmosphere = AtmosphereType.THUMPER_SHAI_HULUD,
+        variantIndex = 2,
+        title = "Maker Hook Metallic Ring & Friction Surge",
+        visualSummary = "High-contrast blue static corona over golden-orange sand wave",
+        audioSummary = "Binaural Maker-hook ring & massive dry sand displacement hiss"
+    ),
+
+    // ORNITHOPTER_COCKPIT variations (DuneAmp)
+    THOPTER_HOLTZMAN_SHIELD_IGNITION(
+        id = "thopter_holtzman_shield_ignition",
+        atmosphere = AtmosphereType.ORNITHOPTER_COCKPIT,
+        variantIndex = 0,
+        title = "Holtzman Shield Harmonics & Wing Dive",
+        visualSummary = "Poison-blue Holtzman barrier shimmer with amber rangefinder sweep",
+        audioSummary = "Phase-locked Holtzman field hum & articulated dragonfly wing dive"
+    ),
+    THOPTER_ARTICULATED_WING_BANK(
+        id = "thopter_articulated_wing_bank",
+        atmosphere = AtmosphereType.ORNITHOPTER_COCKPIT,
+        variantIndex = 1,
+        title = "High-G Wing-Beat Bank & Telemetry Lock",
+        visualSummary = "Tilting ornithopter reticle scanlines with high-altitude spice mist",
+        audioSummary = "Doppler-panned ornithopter wing flutter & cockpit gyro chime"
+    ),
+    THOPTER_SPICE_HARVESTER_BEACON(
+        id = "thopter_spice_harvester_beacon",
+        atmosphere = AtmosphereType.ORNITHOPTER_COCKPIT,
+        variantIndex = 2,
+        title = "Carryall Radar Ping & Jet Afterburner",
+        visualSummary = "Sweeping cyan-blue radar pulse across warm amber cockpit glass",
+        audioSummary = "Binaural carryall transponder ping & turbine surge"
     );
 
     companion object {
@@ -165,6 +391,26 @@ enum class AtmosphereTransitionVariant(
                 FOREST_CANOPY_GUST_FIREFLY_SWARM,
                 FOREST_MOONLIGHT_OWL_ECHO,
                 FOREST_BIOLUMINESCENT_GLADE_PULSE
+            )
+            AtmosphereType.CORIOLIS_SPICE_STORM -> listOf(
+                STORM_STATIC_LIGHTNING_DISCHARGE,
+                STORM_SPICE_BLOW_ERUPTION,
+                STORM_SHIELD_WALL_VORTEX
+            )
+            AtmosphereType.SIETCH_WATER_CAVERN -> listOf(
+                SIETCH_WATER_OF_LIFE_DROPLET_RING,
+                SIETCH_WINDTRAP_RESONANCE_SWELL,
+                SIETCH_CISTERN_MEASURE_CHIME
+            )
+            AtmosphereType.THUMPER_SHAI_HULUD -> listOf(
+                THUMPER_MAKER_SEISMIC_BREACH,
+                THUMPER_DOUBLE_PISTON_CADENCE,
+                THUMPER_MAKER_HOOK_STATIC_SURGE
+            )
+            AtmosphereType.ORNITHOPTER_COCKPIT -> listOf(
+                THOPTER_HOLTZMAN_SHIELD_IGNITION,
+                THOPTER_ARTICULATED_WING_BANK,
+                THOPTER_SPICE_HARVESTER_BEACON
             )
         }
 
@@ -229,7 +475,34 @@ enum class ProgressBarStyle(
         title = "Pitch & Frequency",
         subtitle = "Plexamp-style acoustic pitch & frequency waveform diagram",
         shortLabel = "Pitch / Freq"
-    )
+    );
+
+    fun displayTitle(skinMode: AppSkinMode): String {
+        if (!skinMode.isDune) return title
+        return when (this) {
+            SIMPLE -> "Lasgun Beam Line"
+            WAVY -> "Sandworm Seismic Wave"
+            FREQUENCY_DIAGRAM -> "Dune Topography & Poison Needle"
+        }
+    }
+
+    fun displayShortLabel(skinMode: AppSkinMode): String {
+        if (!skinMode.isDune) return shortLabel
+        return when (this) {
+            SIMPLE -> "Lasgun"
+            WAVY -> "Worm Wave"
+            FREQUENCY_DIAGRAM -> "Dune Crest"
+        }
+    }
+
+    fun displaySubtitle(skinMode: AppSkinMode): String {
+        if (!skinMode.isDune) return subtitle
+        return when (this) {
+            SIMPLE -> "Focused spice-orange lasgun trace with Water of Life poison-blue reticle"
+            WAVY -> "Seismic Shai-Hulud pressure wave flowing through Arrakeen sand"
+            FREQUENCY_DIAGRAM -> "Erg dune-ridge topography with high-contrast poison-blue playhead needle"
+        }
+    }
 }
 
 enum class DjMode(
@@ -293,6 +566,51 @@ enum class DjMode(
         subtitle = "Crate digger: surfaces unplayed B-sides, album deep cuts & dormant gems"
     );
 
+    fun displayTitle(skinMode: AppSkinMode): String {
+        if (!skinMode.isDune) return title
+        return when (this) {
+            OFF -> "Sandwalk Off"
+            DJ_STRETCH -> "Sandwalk Bridge"
+            DJ_GEMINI -> "Fedaykin Twin-Step"
+            DJ_FREEZE -> "Stillsuit Lock"
+            DJ_TWOFER -> "Ghola Echo"
+            DJ_DOPPELGANGER -> "Face Dancer Twin"
+            DJ_GROUPIE -> "Sietch Troop Triad"
+            DJ_CONTEMPO -> "Imperial Chronicle"
+            DJ_CRATE_DIGGER -> "Deep Desert Cache"
+        }
+    }
+
+    fun displayShortLabel(skinMode: AppSkinMode): String {
+        if (!skinMode.isDune) return shortLabel
+        return when (this) {
+            OFF -> "CADENCE OFF"
+            DJ_STRETCH -> "SANDWALK"
+            DJ_GEMINI -> "FEDAYKIN"
+            DJ_FREEZE -> "STILLSUIT"
+            DJ_TWOFER -> "GHOLA"
+            DJ_DOPPELGANGER -> "TWIN"
+            DJ_GROUPIE -> "SIETCH"
+            DJ_CONTEMPO -> "CHRONICLE"
+            DJ_CRATE_DIGGER -> "DEEP ERG"
+        }
+    }
+
+    fun displaySubtitle(skinMode: AppSkinMode): String {
+        if (!skinMode.isDune) return subtitle
+        return when (this) {
+            OFF -> "Direct linear march without Fremen Sandwalk sequencing"
+            DJ_STRETCH -> "Non-rhythmic Sandwalk bridge: links songs across the open erg without attracting worms"
+            DJ_GEMINI -> "Fedaykin two-step: pairs each transmission with a second track by the same artist"
+            DJ_FREEZE -> "Stillsuit seal: locks the current acoustic mood and harmonic pocket"
+            DJ_TWOFER -> "Ghola resonance: pairs songs with alternate versions, live takes, or echoes"
+            DJ_DOPPELGANGER -> "Face Dancer mimic: follows each track with a sonically kindred artist"
+            DJ_GROUPIE -> "Sietch triad: sequences 3-track formations from each artist's archive"
+            DJ_CONTEMPO -> "Imperial calendar: plays transmissions from the same era (±5 standard years)"
+            DJ_CRATE_DIGGER -> "Deep desert excavation: uncovers buried B-sides and unplayed spice caches"
+        }
+    }
+
     companion object {
         /** Alias for backwards compatibility with Two-Fer artist blocks. */
         val DJ_TWINS: DjMode = DJ_GEMINI
@@ -342,13 +660,15 @@ data class PlaybackSettings(
     val watchControlEnabled: Boolean = true,
     val bitPerfectStreamingEnabled: Boolean = false,
     val adaptiveAudioStreamingEnabled: Boolean = true,
-    val alwaysTranscodeOnMobileData: Boolean = true,
-    val mobileDataMaxBitrateKbps: Int = 128, // 64, 96, 128, 192, 256 kbps Ogg Opus on cellular
+    val alwaysTranscodeOnMobileData: Boolean = false,
+    val mobileDataMaxBitrateKbps: Int = 128, // Optional Data Saver Cap: 64, 96, 128, 192, 256, 320 kbps Ogg Opus on cellular
     val usbDacSupportEnabled: Boolean = true,
     val usbDacAutoBitPerfect: Boolean = true,
     val usbDacUnplugAutoPause: Boolean = true,
     val progressBarStyle: ProgressBarStyle = ProgressBarStyle.SIMPLE,
-    val openAiProvider: OpenAiProviderConfig = OpenAiProviderConfig()
+    val openAiProvider: OpenAiProviderConfig = OpenAiProviderConfig(),
+    val activeSkinMode: AppSkinMode = AppSkinMode.ZUNE_CLASSIC,
+    val installedSkinPackIds: Set<String> = emptySet()
 ) {
     /**
      * Returns true when Bit-Perfect Streaming is explicitly enabled or when USB DAC Support
@@ -470,25 +790,25 @@ data class PlaybackSettings(
                 val transitionPulse = if (isTransitioning && crossfadeEnabled) 3.5f * xfadeScale else 0f
                 transitionPulse * scale
             }
-            AtmosphereType.RAINING -> {
+            AtmosphereType.RAINING, AtmosphereType.CORIOLIS_SPICE_STORM -> {
                 val base = selectedAtmosphere.baseBackdropBlurDp * volumeFactor
                 val ripple = clampedPhase * 2.5f
                 val transitionSurge = if (isTransitioning && dynamicEffectsEnabled) 6.5f * xfadeScale else 0f
                 (base + ripple + transitionSurge) * scale
             }
-            AtmosphereType.BEACH_SIDE -> {
+            AtmosphereType.BEACH_SIDE, AtmosphereType.SIETCH_WATER_CAVERN -> {
                 val base = selectedAtmosphere.baseBackdropBlurDp * volumeFactor
                 val swell = clampedPhase * 3.5f
                 val transitionSurge = if (isTransitioning && dynamicEffectsEnabled) 5.0f * xfadeScale else 0f
                 (base + swell + transitionSurge) * scale
             }
-            AtmosphereType.FIREPLACE -> {
+            AtmosphereType.FIREPLACE, AtmosphereType.THUMPER_SHAI_HULUD -> {
                 val base = selectedAtmosphere.baseBackdropBlurDp * volumeFactor
                 val shimmer = clampedPhase * 2.0f
                 val transitionSurge = if (isTransitioning && dynamicEffectsEnabled) 4.5f * xfadeScale else 0f
                 (base + shimmer + transitionSurge) * scale
             }
-            AtmosphereType.NIGHT_FOREST -> {
+            AtmosphereType.NIGHT_FOREST, AtmosphereType.ORNITHOPTER_COCKPIT -> {
                 val base = selectedAtmosphere.baseBackdropBlurDp * volumeFactor
                 val mist = clampedPhase * 2.8f
                 val transitionSurge = if (isTransitioning && dynamicEffectsEnabled) 5.5f * xfadeScale else 0f

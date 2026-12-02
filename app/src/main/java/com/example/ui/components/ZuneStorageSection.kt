@@ -425,9 +425,9 @@ fun ZuneStorageSection(
                     iconColor = ZuneGreen,
                     title = "Automatic Server-Side Transcoding on Mobile Data",
                     subtitle = if (alwaysTranscodeOnMobileData) {
-                        "Transcode non-offline tracks server-side to ${mobileDataMaxBitrateKbps} kbps Ogg Opus on mobile data for consistent playback without excessive data usage"
+                        "Cap mobile streaming at ${mobileDataMaxBitrateKbps} kbps Ogg Opus to save cellular data (offline tracks still play Original)"
                     } else {
-                        "Off — Stream original un-transcoded quality even over mobile data"
+                        "Off — Smart Adaptive automatically climbs from 64k up to Original FLAC on strong 5G+/LTE"
                     },
                     checked = alwaysTranscodeOnMobileData,
                     onCheckedChange = onToggleAlwaysTranscodeOnMobileData,
@@ -465,7 +465,7 @@ fun ZuneStorageSection(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val mobileBitrates = listOf(64, 96, 128, 192, 256)
+                            val mobileBitrates = listOf(64, 96, 128, 192, 256, 320)
                             mobileBitrates.forEach { kbps ->
                                 val isSelected = mobileDataMaxBitrateKbps == kbps
                                 Box(

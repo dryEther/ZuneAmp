@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Equalizer
@@ -93,9 +95,17 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.example.data.local.ArtworkResolutionStage
+import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
 import com.example.model.PivotSection
 import com.example.model.RepeatMode
+import com.example.ui.theme.DuneErgSandstone
+import com.example.ui.theme.DuneFontFamily
+import com.example.ui.theme.DunePoisonBlue
+import com.example.ui.theme.DuneSietchBasalt
+import com.example.ui.theme.DuneSpiceOrange
+import com.example.ui.theme.DuneTelemetryFontFamily
+import com.example.ui.theme.ZuneCyan
 import com.example.ui.theme.ZuneFontFamily
 import com.example.model.PlaybackSettings
 import com.example.model.PlaybackState
@@ -162,18 +172,23 @@ private fun ZunePanoramicHeader(
     pagerState: PagerState,
     sections: List<PivotSection>,
     onTitleClick: (Int) -> Unit,
+    isDuneSkin: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val headerTextStyle = MaterialTheme.typography.displayLarge.copy(
-        fontFamily = ZuneFontFamily,
-        fontSize = 50.sp,
-        lineHeight = 54.sp,
+        fontFamily = if (isDuneSkin) DuneFontFamily else ZuneFontFamily,
+        fontSize = if (isDuneSkin) 44.sp else 50.sp,
+        lineHeight = if (isDuneSkin) 48.sp else 54.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-1.8).sp,
+        letterSpacing = if (isDuneSkin) 0.5.sp else (-1.8).sp,
         textAlign = TextAlign.Start
     )
-    val underlineBrush = remember {
-        Brush.horizontalGradient(listOf(ZunePink, ZuneOrange))
+    val underlineBrush = remember(isDuneSkin, ZunePink, ZuneOrange) {
+        if (isDuneSkin) {
+            Brush.horizontalGradient(listOf(DuneSpiceOrange, DuneErgSandstone, DunePoisonBlue))
+        } else {
+            Brush.horizontalGradient(listOf(ZunePink, ZuneOrange))
+        }
     }
 
     Box(
@@ -182,16 +197,86 @@ private fun ZunePanoramicHeader(
             .clipToBounds()
             .zuneHeaderHorizontalDrag(pagerState = pagerState, maxPagesPerFlick = 2)
     ) {
-        // Background Layer 0 inside Header: Ghosted oversized Zune section watermark moving at 0.22x counter-parallax
+        // DuneAmp Imperial Ornithopter Avionics HUD & Desert Topography Backdrop inside Header
+        if (isDuneSkin) {
+            Canvas(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val continuousOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
+
+                // Subtle Spice Mélange warm glow sweep across the header
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            DuneSpiceOrange.copy(alpha = 0.14f),
+                            DuneErgSandstone.copy(alpha = 0.06f),
+                            DunePoisonBlue.copy(alpha = 0.11f)
+                        )
+                    )
+                )
+
+                // Topographic Erg sand ridge contour lines shifting with parallax
+                val parallaxShift = -(continuousOffset * 38f) % 120f
+                val contourPath = Path().apply {
+                    moveTo(0f, h * 0.72f)
+                    cubicTo(
+                        w * 0.28f + parallaxShift,
+                        h * 0.34f,
+                        w * 0.62f - parallaxShift,
+                        h * 0.92f,
+                        w,
+                        h * 0.48f
+                    )
+                }
+                drawPath(
+                    path = contourPath,
+                    color = DuneErgSandstone.copy(alpha = 0.16f),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+
+                // Imperial Ornithopter Azimuth Compass Tick Marks along top edge
+                val tickCount = 24
+                val tickSpacing = w / tickCount
+                for (i in 0..tickCount) {
+                    val tx = i * tickSpacing
+                    val isMajor = i % 4 == 0
+                    drawLine(
+                        color = if (isMajor) DunePoisonBlue.copy(alpha = 0.48f) else DuneErgSandstone.copy(alpha = 0.22f),
+                        start = Offset(tx, 0f),
+                        end = Offset(tx, if (isMajor) 7.dp.toPx() else 3.5.dp.toPx()),
+                        strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
+                    )
+                }
+
+                // Corner Ornithopter HUD Reticle Brackets (Water of Life Poison Blue #00D8FF)
+                val bracketLen = 12.dp.toPx()
+                val strokeW = 1.6.dp.toPx()
+                // Top-left reticle
+                drawLine(DunePoisonBlue.copy(alpha = 0.75f), Offset(0f, 0f), Offset(bracketLen, 0f), strokeW)
+                drawLine(DunePoisonBlue.copy(alpha = 0.75f), Offset(0f, 0f), Offset(0f, bracketLen), strokeW)
+                // Top-right reticle
+                drawLine(DunePoisonBlue.copy(alpha = 0.75f), Offset(w - bracketLen, 0f), Offset(w, 0f), strokeW)
+                drawLine(DunePoisonBlue.copy(alpha = 0.75f), Offset(w, 0f), Offset(w, bracketLen), strokeW)
+                // Bottom-left Spice reticle
+                drawLine(DuneSpiceOrange.copy(alpha = 0.75f), Offset(0f, h), Offset(bracketLen, h), strokeW)
+                drawLine(DuneSpiceOrange.copy(alpha = 0.75f), Offset(0f, h - bracketLen), Offset(0f, h), strokeW)
+            }
+        }
+
+        // Background Layer 0 inside Header: Ghosted oversized section watermark moving at 0.22x counter-parallax
         val settledSection = sections.getOrElse(pagerState.currentPage) { sections.first() }
         Text(
-            text = settledSection.title,
+            text = if (isDuneSkin) settledSection.duneTitle else settledSection.title,
             style = headerTextStyle.copy(
-                fontSize = 96.sp,
-                lineHeight = 96.sp,
-                letterSpacing = (-3.2).sp
+                fontSize = if (isDuneSkin) 82.sp else 96.sp,
+                lineHeight = if (isDuneSkin) 84.sp else 96.sp,
+                letterSpacing = if (isDuneSkin) 2.sp else (-3.2).sp
             ),
-            color = ZuneWhite.copy(alpha = 0.035f),
+            color = if (isDuneSkin) DuneErgSandstone.copy(alpha = 0.08f) else ZuneWhite.copy(alpha = 0.035f),
             maxLines = 1,
             softWrap = false,
             modifier = Modifier
@@ -217,10 +302,42 @@ private fun ZunePanoramicHeader(
                             .testTag("pivot_${section.name.lowercase()}"),
                         horizontalAlignment = Alignment.Start
                     ) {
+                        if (isDuneSkin) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .padding(bottom = 1.dp)
+                                    .graphicsLayer {
+                                        val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                        val pageOffset = (index - continuousPage).absoluteValue
+                                        val activeFraction = (1f - pageOffset).coerceIn(0f, 1f)
+                                        this.alpha = (0.35f + 0.65f * activeFraction).coerceIn(0.35f, 1f)
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .background(
+                                            color = DunePoisonBlue,
+                                            shape = CutCornerShape(2.dp)
+                                        )
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "${section.duneCode} // ${section.duneTitle}",
+                                    fontFamily = DuneTelemetryFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.4.sp,
+                                    color = DunePoisonBlue
+                                )
+                            }
+                        }
+
                         Text(
                             text = section.title,
                             style = headerTextStyle,
-                            color = ZuneWhite,
+                            color = if (isDuneSkin) DuneErgSandstone else ZuneWhite,
                             modifier = Modifier.graphicsLayer {
                                 val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
                                 val signedDelta = index - continuousPage
@@ -237,12 +354,11 @@ private fun ZunePanoramicHeader(
                             }
                         )
 
-                        // Signature Zune gradient underline anchored on the left beneath the bold title
-                        Box(
+                        // Signature gradient underline (or DuneAmp chamfered Spice + Poison Blue laser bar)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .padding(top = 2.dp)
-                                .height(4.dp)
-                                .width(46.dp)
                                 .graphicsLayer {
                                     val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
                                     val pageOffset = (continuousPage - index).absoluteValue
@@ -251,9 +367,26 @@ private fun ZunePanoramicHeader(
                                     this.scaleX = activeFraction.coerceIn(0.02f, 1f)
                                     this.alpha = if (activeFraction > 0.05f) activeFraction else 0f
                                 }
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(underlineBrush)
-                        )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .height(if (isDuneSkin) 3.dp else 4.dp)
+                                    .width(if (isDuneSkin) 58.dp else 46.dp)
+                                    .clip(if (isDuneSkin) CutCornerShape(2.dp) else RoundedCornerShape(2.dp))
+                                    .background(underlineBrush)
+                            )
+                            if (isDuneSkin) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(
+                                            color = DunePoisonBlue,
+                                            shape = CutCornerShape(3.dp)
+                                        )
+                                )
+                            }
+                        }
                     }
                 }
             },
@@ -307,13 +440,14 @@ private fun ZunePanoramicParallaxHorizon(
     pagerState: PagerState,
     sectionCount: Int,
     activeGestureIntent: ZuneHorizontalGestureIntent,
+    isDuneSkin: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val safeCount = sectionCount.coerceAtLeast(1)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(3.dp)
+            .height(if (isDuneSkin) 4.dp else 3.dp)
             .padding(horizontal = 20.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -323,7 +457,7 @@ private fun ZunePanoramicParallaxHorizon(
 
             // Subtle base track
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.06f),
+                color = if (isDuneSkin) DuneSpiceOrange.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
                 cornerRadius = CornerRadius(4f, 4f)
             )
 
@@ -334,8 +468,9 @@ private fun ZunePanoramicParallaxHorizon(
             val maxStart = (size.width - stretchedWidth).coerceAtLeast(0f)
             val startX = (progress * maxStart).coerceIn(0f, maxStart)
 
-            val indicatorColors = when (activeGestureIntent) {
-                ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL -> listOf(PlexGold, ZuneOrange)
+            val indicatorColors = when {
+                isDuneSkin -> listOf(DuneSpiceOrange, DuneErgSandstone, DunePoisonBlue)
+                activeGestureIntent == ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL -> listOf(PlexGold, ZuneOrange)
                 else -> listOf(ZunePink, ZuneOrange)
             }
 
@@ -349,6 +484,14 @@ private fun ZunePanoramicParallaxHorizon(
                 size = Size(stretchedWidth, size.height),
                 cornerRadius = CornerRadius(4f, 4f)
             )
+            if (isDuneSkin) {
+                // High-contrast Water of Life Poison Blue laser reticle dot at indicator tip
+                drawCircle(
+                    color = DunePoisonBlue,
+                    radius = size.height * 0.75f,
+                    center = Offset((startX + stretchedWidth - 2f).coerceAtLeast(2f), size.height / 2f)
+                )
+            }
         }
     }
 }
@@ -531,6 +674,7 @@ fun ZuneSwipeablePivot(
     onHapticTriggered: ((ZunePivotHapticEvent, Int) -> Unit)? = null,
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     onOpenPlaybackSettings: (() -> Unit)? = null,
+    onToggleSkinMode: (() -> Unit)? = null,
     headerModifier: Modifier = Modifier,
     windowRadius: Int = 1,
     pageContent: @Composable (PivotSection) -> Unit
@@ -605,15 +749,26 @@ fun ZuneSwipeablePivot(
                 .fillMaxSize()
                 .background(ZuneDarkBackground)
         ) {
-            // Zune Pivot Header with branding and bleeding panoramic typography
+            val activeSection = sections.getOrElse(pagerState.settledPage) { sections.first() }
+            val isDuneSkin = playbackSettings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
+            // Zune / DuneAmp Pivot Header with branding and bleeding panoramic typography
             Column(
                 modifier = headerModifier
                     .fillMaxWidth()
-                    .background(ZuneDarkBackground)
+                    .background(
+                        if (isDuneSkin) {
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF1F1007),
+                                    DuneSietchBasalt
+                                )
+                            )
+                        } else {
+                            Brush.verticalGradient(listOf(ZuneDarkBackground, ZuneDarkBackground))
+                        }
+                    )
                     .padding(top = 10.dp, bottom = 4.dp)
             ) {
-                // App identifier label with dynamic section subtitle cue & parallax drift
-                val activeSection = sections.getOrElse(pagerState.settledPage) { sections.first() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -623,45 +778,63 @@ fun ZuneSwipeablePivot(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.graphicsLayer {
-                            // Subtle 0.25x parallax drift on the top metadata strip during swipe
-                            this.translationX = -pagerState.currentPageOffsetFraction * 18f * density
-                        }
+                        modifier = Modifier
+                            .graphicsLayer {
+                                // Subtle 0.25x parallax drift on the top metadata strip during swipe
+                                this.translationX = -pagerState.currentPageOffsetFraction * 18f * density
+                            }
+                            .then(
+                                if (onToggleSkinMode != null) {
+                                    Modifier.clickable {
+                                        hapticController.performHeaderTap()
+                                        onToggleSkinMode()
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
-                                .clip(CircleShape)
-                                .background(ZunePink)
+                                .clip(if (isDuneSkin) CutCornerShape(3.dp) else CircleShape)
+                                .background(if (isDuneSkin) DuneSpiceOrange else ZunePink)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
-                                .clip(CircleShape)
-                                .background(ZuneOrange)
+                                .clip(if (isDuneSkin) CutCornerShape(3.dp) else CircleShape)
+                                .background(if (isDuneSkin) DunePoisonBlue else ZuneOrange)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "ZUNE // PLEXAMP",
+                            text = playbackSettings.activeSkinMode.brandHeader,
                             style = MaterialTheme.typography.labelSmall,
-                            color = ZuneTextTertiary,
-                            letterSpacing = 2.sp,
-                            fontWeight = FontWeight.Bold
+                            fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                            color = if (isDuneSkin) DuneErgSandstone else ZuneTextTertiary,
+                            letterSpacing = if (isDuneSkin) 1.5.sp else 2.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("pivot_skin_brand_header")
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         val subtitleCue = when (activeGestureIntent) {
                             ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL -> "// SCROLLING CONTENT"
                             ZuneHorizontalGestureIntent.PIVOT_TAB_SWITCH -> "// PIVOTING SECTION"
-                            else -> "// ${activeSection.subtitle.uppercase()}"
+                            else -> if (isDuneSkin) {
+                                "// ${activeSection.duneCode}"
+                            } else {
+                                "// ${activeSection.subtitle.uppercase()}"
+                            }
                         }
                         Text(
                             text = subtitleCue,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (activeGestureIntent == ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL) {
-                                PlexGold.copy(alpha = 0.9f)
-                            } else {
-                                ZuneTextSecondary.copy(alpha = 0.7f)
+                            fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                            color = when {
+                                isDuneSkin -> DunePoisonBlue.copy(alpha = 0.92f)
+                                activeGestureIntent == ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL -> PlexGold.copy(alpha = 0.9f)
+                                else -> ZuneTextSecondary.copy(alpha = 0.7f)
                             },
                             fontSize = 8.sp,
                             letterSpacing = 1.sp,
@@ -669,11 +842,27 @@ fun ZuneSwipeablePivot(
                         )
                     }
 
+                    val badgeShape = if (isDuneSkin) {
+                        CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp)
+                    } else {
+                        RoundedCornerShape(8.dp)
+                    }
                     Surface(
-                        color = ZuneSurfaceHighlight.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(8.dp),
+                        color = if (isDuneSkin) Color(0xFF211209) else ZuneSurfaceHighlight.copy(alpha = 0.6f),
+                        shape = badgeShape,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(badgeShape)
+                            .then(
+                                if (isDuneSkin) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        brush = Brush.horizontalGradient(listOf(DuneSpiceOrange, DunePoisonBlue)),
+                                        shape = badgeShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable(enabled = onOpenPlaybackSettings != null) {
                                 hapticController.performHeaderTap()
                                 onOpenPlaybackSettings?.invoke()
@@ -681,19 +870,25 @@ fun ZuneSwipeablePivot(
                             .testTag("pivot_playback_settings_badge")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(if (playbackSettings.selectedAtmosphere != AtmosphereType.NONE) ZunePink else PlexGold)
+                                    .clip(if (isDuneSkin) CutCornerShape(2.dp) else CircleShape)
+                                    .background(
+                                        when {
+                                            isDuneSkin -> DunePoisonBlue
+                                            playbackSettings.selectedAtmosphere != AtmosphereType.NONE -> ZunePink
+                                            else -> PlexGold
+                                        }
+                                    )
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             val badgeLabel = buildString {
                                 if (playbackSettings.bitPerfectStreamingEnabled) {
-                                    append("BIT-PERFECT")
+                                    append(if (isDuneSkin) "HOLTZMAN PURE" else "BIT-PERFECT")
                                 } else if (playbackSettings.selectedAtmosphere != AtmosphereType.NONE) {
                                     append(playbackSettings.selectedAtmosphere.tag.uppercase())
                                     if (playbackSettings.crossfadeEnabled) {
@@ -702,13 +897,14 @@ fun ZuneSwipeablePivot(
                                 } else if (playbackSettings.crossfadeEnabled) {
                                     append("XFADE ${playbackSettings.crossfadeDurationSeconds}S")
                                 } else {
-                                    append("DIRECT PLAY")
+                                    append(if (isDuneSkin) "SPICE STREAM" else "DIRECT PLAY")
                                 }
                             }
                             Text(
                                 text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = PlexGold,
+                                fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                                color = if (isDuneSkin) DunePoisonBlue else PlexGold,
                                 fontSize = 9.sp,
                                 letterSpacing = 1.sp,
                                 fontWeight = FontWeight.Bold
@@ -721,6 +917,7 @@ fun ZuneSwipeablePivot(
                 ZunePanoramicHeader(
                     pagerState = pagerState,
                     sections = sections,
+                    isDuneSkin = isDuneSkin,
                     onTitleClick = { targetIndex ->
                         if (targetIndex != pagerState.currentPage) {
                             hapticController.performHeaderTap(targetIndex)
@@ -741,7 +938,8 @@ fun ZuneSwipeablePivot(
                 ZunePanoramicParallaxHorizon(
                     pagerState = pagerState,
                     sectionCount = sections.size,
-                    activeGestureIntent = activeGestureIntent
+                    activeGestureIntent = activeGestureIntent,
+                    isDuneSkin = isDuneSkin
                 )
             }
 
@@ -919,12 +1117,17 @@ fun ZuneSpectrumVisualizer(
     barSpacing: Dp = 3.dp,
     maxHeight: Dp = 44.dp
 ) {
+    val isDuneSkin = com.example.ui.theme.ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     Canvas(modifier = modifier.height(maxHeight)) {
         val totalWidth = bands.size * (barWidth.toPx() + barSpacing.toPx()) - barSpacing.toPx()
         val startX = (size.width - totalWidth) / 2f
 
         val gradient = Brush.verticalGradient(
-            colors = listOf(ZuneAmber, ZuneOrange, ZunePink),
+            colors = if (isDuneSkin) {
+                listOf(DunePoisonBlue, DuneErgSandstone, DuneSpiceOrange)
+            } else {
+                listOf(ZuneAmber, ZuneOrange, ZunePink)
+            },
             startY = 0f,
             endY = size.height
         )
@@ -941,6 +1144,14 @@ fun ZuneSpectrumVisualizer(
                 size = Size(barWidth.toPx(), barHeight),
                 cornerRadius = CornerRadius(barWidth.toPx() / 2f, barWidth.toPx() / 2f)
             )
+            if (isDuneSkin) {
+                // High-contrast Water of Life Poison Blue peak cap
+                drawRect(
+                    color = DunePoisonBlue,
+                    topLeft = Offset(x, (y - 3.dp.toPx()).coerceAtLeast(0f)),
+                    size = Size(barWidth.toPx(), 2.dp.toPx())
+                )
+            }
         }
     }
 }
@@ -974,10 +1185,11 @@ fun SingleVUDial(
     level: Float,
     modifier: Modifier = Modifier
 ) {
+    val isDuneSkin = com.example.ui.theme.ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     Canvas(modifier = modifier.height(44.dp)) {
         // Dial container background
         drawRoundRect(
-            color = Color(0xFF16141D),
+            color = if (isDuneSkin) Color(0xFF1A100A) else Color(0xFF16141D),
             topLeft = Offset(0f, 0f),
             size = size,
             cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
@@ -995,7 +1207,12 @@ fun SingleVUDial(
             val endR = arcRadius * 0.95f
             val p1 = Offset(arcCenter.x + (startR * cos(rad)).toFloat(), arcCenter.y + (startR * sin(rad)).toFloat())
             val p2 = Offset(arcCenter.x + (endR * cos(rad)).toFloat(), arcCenter.y + (endR * sin(rad)).toFloat())
-            val tickColor = if (i >= 2) Color(0xFFFF4444) else Color(0xFF7A7585)
+            val tickColor = when {
+                isDuneSkin && i >= 2 -> DunePoisonBlue
+                isDuneSkin -> DuneErgSandstone.copy(alpha = 0.65f)
+                i >= 2 -> Color(0xFFFF4444)
+                else -> Color(0xFF7A7585)
+            }
             drawLine(
                 color = tickColor,
                 start = p1,
@@ -1015,7 +1232,12 @@ fun SingleVUDial(
 
         // Needle line
         drawLine(
-            color = if (level > 0.85f) Color(0xFFFF5500) else Color(0xFFEC008C),
+            color = when {
+                isDuneSkin && level > 0.75f -> DunePoisonBlue
+                isDuneSkin -> DuneSpiceOrange
+                level > 0.85f -> Color(0xFFFF5500)
+                else -> Color(0xFFEC008C)
+            },
             start = arcCenter,
             end = needleEnd,
             strokeWidth = 2.dp.toPx(),
@@ -1024,7 +1246,7 @@ fun SingleVUDial(
 
         // Pivot center cap
         drawCircle(
-            color = Color(0xFF2B2636),
+            color = if (isDuneSkin) DunePoisonBlue else Color(0xFF2B2636),
             radius = 4.dp.toPx(),
             center = arcCenter
         )
@@ -1036,6 +1258,7 @@ fun ZuneWaveformOscilloscope(
     bands: List<Float>,
     modifier: Modifier = Modifier
 ) {
+    val isDuneSkin = com.example.ui.theme.ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     Canvas(modifier = modifier.height(44.dp)) {
         val midY = size.height / 2f
         val path = Path()
@@ -1053,7 +1276,11 @@ fun ZuneWaveformOscilloscope(
         drawPath(
             path = path,
             brush = Brush.horizontalGradient(
-                listOf(ZunePink, ZuneOrange, PlexGold)
+                if (isDuneSkin) {
+                    listOf(DuneSpiceOrange, DuneErgSandstone, DunePoisonBlue)
+                } else {
+                    listOf(ZunePink, ZuneOrange, PlexGold)
+                }
             ),
             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
         )
@@ -1096,25 +1323,44 @@ fun ZuneMiniPlayer(
         modifier = modifier
     ) {
         val displayTrack = track ?: return@AnimatedVisibility
+        val isDuneSkin = com.example.ui.theme.ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
         val miniPalette = com.example.ui.theme.ZuneThemeColorController.activeAlbumBackdropPalette
         val animatedMiniDominant by animateColorAsState(
-            targetValue = miniPalette.dominantColor,
+            targetValue = if (isDuneSkin) DuneSpiceOrange else miniPalette.dominantColor,
             animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
             label = "mini_player_dominant_tint"
         )
         val animatedMiniAmbient by animateColorAsState(
-            targetValue = miniPalette.deepAmbientColor,
+            targetValue = if (isDuneSkin) Color(0xFF1F1007) else miniPalette.deepAmbientColor,
             animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
             label = "mini_player_ambient_tint"
         )
+        val miniShape = if (isDuneSkin) {
+            CutCornerShape(topStart = 16.dp, bottomEnd = 16.dp, topEnd = 4.dp, bottomStart = 4.dp)
+        } else {
+            RoundedCornerShape(18.dp)
+        }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(miniShape)
+                .then(
+                    if (isDuneSkin) {
+                        Modifier.border(
+                            width = 1.2.dp,
+                            brush = Brush.horizontalGradient(
+                                listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone)
+                            ),
+                            shape = miniShape
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .clickable { onExpandNowPlaying() }
                 .testTag("mini_player"),
-            color = ZuneSurfaceVariant,
+            color = if (isDuneSkin) Color(0xFF1A0E07) else ZuneSurfaceVariant,
             tonalElevation = 8.dp,
             shadowElevation = 12.dp
         ) {
@@ -1123,203 +1369,279 @@ fun ZuneMiniPlayer(
                     .fillMaxWidth()
                     .background(
                         Brush.horizontalGradient(
-                            listOf(
-                                animatedMiniDominant.copy(alpha = 0.16f),
-                                animatedMiniAmbient.copy(alpha = 0.24f),
-                                Color.Transparent
-                            )
+                            if (isDuneSkin) {
+                                listOf(
+                                    DuneSpiceOrange.copy(alpha = 0.24f),
+                                    Color(0xFF1A0E07),
+                                    DunePoisonBlue.copy(alpha = 0.14f)
+                                )
+                            } else {
+                                listOf(
+                                    animatedMiniDominant.copy(alpha = 0.16f),
+                                    animatedMiniAmbient.copy(alpha = 0.24f),
+                                    Color.Transparent
+                                )
+                            }
                         )
                     )
             ) {
-            Column {
-                val rawProgress = if (playbackState.durationMs > 0) {
-                    (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                val progressState = animateFloatAsState(
-                    targetValue = rawProgress,
-                    animationSpec = tween(
-                        durationMillis = 140,
-                        easing = androidx.compose.animation.core.LinearEasing
-                    ),
-                    label = "mini_player_progress"
-                )
+                Column {
+                    val rawProgress = if (playbackState.durationMs > 0) {
+                        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    val progressState = animateFloatAsState(
+                        targetValue = rawProgress,
+                        animationSpec = tween(
+                            durationMillis = 140,
+                            easing = androidx.compose.animation.core.LinearEasing
+                        ),
+                        label = "mini_player_progress"
+                    )
 
-                // Hardware-accelerated mini-player progress strip (skips Layout pass on every tick)
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .graphicsLayer {
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithCache {
-                            val activeBrush = Brush.horizontalGradient(
-                                listOf(ZunePink, ZuneOrange, ZuneAmber)
-                            )
-                            onDrawBehind {
-                                drawRect(color = ZuneSurfaceHighlight)
-                                val progWidth = (size.width * progressState.value).coerceIn(0f, size.width)
-                                if (progWidth > 0.5f) {
-                                    drawRect(
-                                        brush = activeBrush,
-                                        size = Size(progWidth, size.height)
-                                    )
+                    // Hardware-accelerated mini-player progress strip
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (isDuneSkin) 3.dp else 2.dp)
+                            .graphicsLayer {
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                            .drawWithCache {
+                                val activeBrush = Brush.horizontalGradient(
+                                    if (isDuneSkin) {
+                                        listOf(DuneSpiceOrange, DuneErgSandstone, DunePoisonBlue)
+                                    } else {
+                                        listOf(ZunePink, ZuneOrange, ZuneAmber)
+                                    }
+                                )
+                                onDrawBehind {
+                                    drawRect(color = ZuneSurfaceHighlight)
+                                    val progWidth = (size.width * progressState.value).coerceIn(0f, size.width)
+                                    if (progWidth > 0.5f) {
+                                        drawRect(
+                                            brush = activeBrush,
+                                            size = Size(progWidth, size.height)
+                                        )
+                                        if (isDuneSkin) {
+                                            drawCircle(
+                                                color = DunePoisonBlue,
+                                                radius = size.height * 0.95f,
+                                                center = Offset(progWidth.coerceIn(2f, size.width - 2f), size.height / 2f)
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
-                )
+                    )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AnimatedContent(
-                        targetState = displayTrack,
-                        contentKey = { it.id },
-                        transitionSpec = { zuneTrackChangeSlideTransition(isForward = true) },
-                        modifier = Modifier.weight(1f),
-                        label = "mini_player_track_slide"
-                    ) { activeTrack ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ZuneSurface)
-                            ) {
-                                ZuneArtworkImage(
-                                    primaryUrl = activeTrack.thumbUrl,
-                                    contentDescription = activeTrack.album,
-                                    modifier = Modifier.matchParentSize(),
-                                    contentScale = ContentScale.Crop,
-                                    artworkType = ZuneArtworkType.TRACK,
-                                    ratingKey = activeTrack.ratingKey.ifBlank { activeTrack.id },
-                                    title = activeTrack.title,
-                                    artistName = activeTrack.artist,
-                                    albumTitle = activeTrack.album
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .matchParentSize()
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(ZunePinkGlow, ZuneOrange)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AnimatedContent(
+                            targetState = displayTrack,
+                            contentKey = { it.id },
+                            transitionSpec = { zuneTrackChangeSlideTransition(isForward = true) },
+                            modifier = Modifier.weight(1f),
+                            label = "mini_player_track_slide"
+                        ) { activeTrack ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val thumbShape = if (isDuneSkin) CutCornerShape(8.dp) else RoundedCornerShape(8.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(thumbShape)
+                                        .then(
+                                            if (isDuneSkin) {
+                                                Modifier.border(
+                                                    width = 1.dp,
+                                                    color = DunePoisonBlue.copy(alpha = 0.7f),
+                                                    shape = thumbShape
                                                 )
-                                            ),
-                                        contentAlignment = Alignment.Center
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .background(ZuneSurface)
+                                ) {
+                                    ZuneArtworkImage(
+                                        primaryUrl = activeTrack.thumbUrl,
+                                        contentDescription = activeTrack.album,
+                                        modifier = Modifier.matchParentSize(),
+                                        contentScale = ContentScale.Crop,
+                                        artworkType = ZuneArtworkType.TRACK,
+                                        ratingKey = activeTrack.ratingKey.ifBlank { activeTrack.id },
+                                        title = activeTrack.title,
+                                        artistName = activeTrack.artist,
+                                        albumTitle = activeTrack.album
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        if (isDuneSkin) {
+                                                            listOf(DuneSpiceOrange, DunePoisonBlue)
+                                                        } else {
+                                                            listOf(ZunePinkGlow, ZuneOrange)
+                                                        }
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = activeTrack.title.take(1).uppercase(),
+                                                color = ZuneWhite,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 18.sp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (isDuneSkin) {
                                         Text(
-                                            text = activeTrack.title.take(1).uppercase(),
-                                            color = ZuneWhite,
+                                            text = "STILLSUIT COMMS // SPICE LINK",
+                                            fontFamily = DuneTelemetryFontFamily,
+                                            color = DunePoisonBlue,
+                                            fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 18.sp
+                                            letterSpacing = 1.2.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Text(
+                                        text = activeTrack.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontFamily = if (isDuneSkin) DuneFontFamily else null,
+                                        color = ZuneWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = activeTrack.artist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isDuneSkin) DuneErgSandstone else ZuneTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "•  ${activeTrack.bitrate.split("•").firstOrNull()?.trim() ?: "FLAC"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                                            color = if (isDuneSkin) DunePoisonBlue else PlexGold,
+                                            fontSize = 9.sp
                                         )
                                     }
                                 }
                             }
-
-                            Spacer(modifier = Modifier.width(12.dp))
-
-                            Column(
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = activeTrack.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = ZuneWhite,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = activeTrack.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ZuneTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "•  ${activeTrack.bitrate.split("•").firstOrNull()?.trim() ?: "FLAC"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = PlexGold,
-                                        fontSize = 9.sp
-                                    )
-                                }
-                            }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
 
-                    if (onToggleShuffle != null) {
-                        IconButton(
-                            onClick = onToggleShuffle,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (playbackState.shuffle) ZunePink.copy(alpha = 0.20f) else Color.Transparent
+                        if (onToggleShuffle != null) {
+                            val controlShape = if (isDuneSkin) CutCornerShape(7.dp) else CircleShape
+                            IconButton(
+                                onClick = onToggleShuffle,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(controlShape)
+                                    .background(
+                                        if (playbackState.shuffle) {
+                                            if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.22f) else ZunePink.copy(alpha = 0.20f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .testTag("mini_player_shuffle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
+                                    tint = if (playbackState.shuffle) {
+                                        if (isDuneSkin) DunePoisonBlue else ZunePink
+                                    } else {
+                                        ZuneTextTertiary
+                                    },
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                .testTag("mini_player_shuffle")
+                            }
+                            Spacer(modifier = Modifier.width(2.dp))
+                        }
+
+                        val playBtnShape = if (isDuneSkin) CutCornerShape(10.dp) else CircleShape
+                        IconButton(
+                            onClick = onTogglePlayPause,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(playBtnShape)
+                                .background(
+                                    if (isDuneSkin) {
+                                        Brush.linearGradient(listOf(DuneSpiceOrange, Color(0xFF9E3A0E)))
+                                    } else {
+                                        Brush.linearGradient(listOf(ZuneSurfaceHighlight, ZuneSurfaceHighlight))
+                                    }
+                                )
+                                .then(
+                                    if (isDuneSkin) {
+                                        Modifier.border(1.dp, DunePoisonBlue.copy(alpha = 0.75f), playBtnShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .testTag("mini_player_play_pause")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Shuffle,
-                                contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
-                                tint = if (playbackState.shuffle) ZunePink else ZuneTextTertiary,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                tint = ZuneWhite,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
+
                         Spacer(modifier = Modifier.width(2.dp))
-                    }
 
-                    IconButton(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(ZuneSurfaceHighlight)
-                            .testTag("mini_player_play_pause")
-                    ) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                            tint = ZuneWhite,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(2.dp))
-
-                    IconButton(
-                        onClick = onNext,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("mini_player_next")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Next Track",
-                            tint = ZuneTextSecondary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    if (onToggleRepeat != null) {
                         IconButton(
-                            onClick = onToggleRepeat,
+                            onClick = onNext,
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (playbackState.repeatMode != RepeatMode.OFF) ZunePink.copy(alpha = 0.20f) else Color.Transparent
-                                )
-                                .testTag("mini_player_repeat")
+                                .size(38.dp)
+                                .testTag("mini_player_next")
                         ) {
                             Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Next Track",
+                                tint = if (isDuneSkin) DuneErgSandstone else ZuneTextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        if (onToggleRepeat != null) {
+                            val repeatShape = if (isDuneSkin) CutCornerShape(7.dp) else CircleShape
+                            IconButton(
+                                onClick = onToggleRepeat,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(repeatShape)
+                                    .background(
+                                        if (playbackState.repeatMode != RepeatMode.OFF) {
+                                            if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.22f) else ZunePink.copy(alpha = 0.20f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .testTag("mini_player_repeat")
+                            ) {
+                                Icon(
                                 imageVector = if (playbackState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                 contentDescription = "Repeat ${playbackState.repeatMode.name}",
                                 tint = if (playbackState.repeatMode != RepeatMode.OFF) ZunePink else ZuneTextTertiary,

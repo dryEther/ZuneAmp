@@ -1790,12 +1790,12 @@ class ExampleUnitTest {
     @Test
     fun mobileDataTranscodeConfig_transcodesOnCellularUnlessTrackIsAvailableOffline() {
         val defaultSettings = com.example.model.PlaybackSettings()
-        assertTrue(
-            "Always Transcode on Mobile Data should be enabled by default to save cellular data",
+        assertFalse(
+            "Always Transcode on Mobile Data should be opt-in (false by default) so fast 5G+/LTE can climb to Original FLAC",
             defaultSettings.alwaysTranscodeOnMobileData
         )
         assertEquals(
-            "Default mobile data bitrate cap should be 128 kbps Ogg",
+            "Default opt-in mobile data bitrate cap should be 128 kbps Ogg",
             128,
             defaultSettings.mobileDataMaxBitrateKbps
         )

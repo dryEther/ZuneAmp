@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AppSkinMode
 import com.example.model.ProgressBarStyle
 import com.example.ui.theme.PlexGold
 import com.example.ui.theme.ZuneCyan
@@ -74,6 +75,7 @@ import com.example.ui.theme.ZuneSurfaceVariant
 import com.example.ui.theme.ZuneTextPrimary
 import com.example.ui.theme.ZuneTextSecondary
 import com.example.ui.theme.ZuneTextTertiary
+import com.example.ui.theme.ZuneThemeColorController
 import com.example.ui.theme.ZuneWhite
 import kotlin.math.PI
 import kotlin.math.abs
@@ -244,10 +246,10 @@ fun ZuneSmoothProgressBar(
     LaunchedEffect(positionMs, durationMs, isPlaying, isBuffering) {
         val clampedIncoming = positionMs.coerceIn(0L, safeDuration)
         val now = SystemClock.elapsedRealtime()
-        val withinSettleWindow = settledFraction >= 0f && (now - settledRealtimeMs) < 1500L
+        val withinSettleWindow = settledFraction >= 0f && (now - settledRealtimeMs) < 3500L
         if (withinSettleWindow) {
             val targetMs = (settledFraction * safeDuration).toLong()
-            if (abs(clampedIncoming - targetMs) <= 1500L) {
+            if (!isBuffering && abs(clampedIncoming - targetMs) <= 1800L) {
                 settledFraction = -1f
                 anchorPositionMs = clampedIncoming
                 anchorRealtimeMs = now
@@ -280,7 +282,7 @@ fun ZuneSmoothProgressBar(
             }
 
             if (!isScrubbing) {
-                val targetPos = if (settledFraction >= 0f && (now - settledRealtimeMs) < 1500L) {
+                val targetPos = if (settledFraction >= 0f && (now - settledRealtimeMs) < 3500L) {
                     val baseMs = (settledFraction * safeDuration).toLong()
                     (baseMs + (now - settledRealtimeMs)).coerceIn(0L, safeDuration)
                 } else {
@@ -300,7 +302,7 @@ fun ZuneSmoothProgressBar(
         {
             when {
                 isScrubbing -> scrubFraction.coerceIn(0f, 1f)
-                settledFraction >= 0f && (SystemClock.elapsedRealtime() - settledRealtimeMs) < 1500L -> {
+                settledFraction >= 0f && (SystemClock.elapsedRealtime() - settledRealtimeMs) < 3500L -> {
                     settledFraction.coerceIn(0f, 1f)
                 }
                 else -> (interpolatedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
@@ -342,13 +344,15 @@ fun ZuneSmoothProgressBar(
         label = "wave_amplitude"
     )
 
+    val activeSkinMode = ZuneThemeColorController.activeSkinMode
+    val isDuneSkin = activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     val primaryColor = ZunePink
-    val glowColor = ZunePinkGlow
+    val glowColor = if (isDuneSkin) ZuneCyan else ZunePinkGlow
     val secondaryColor = ZuneOrange
     val goldColor = PlexGold
     val cyanColor = ZuneCyan
     val trackBgColor = ZuneSurfaceHighlight
-    val whiteColor = ZuneWhite
+    val whiteColor = if (isDuneSkin) ZuneCyan else ZuneWhite
 
     // Precompute deterministic Plexamp frequency/pitch diagram & colors once per track
     val frequencySamples = remember(trackKey, safeDuration) {
@@ -744,11 +748,11 @@ fun ZuneSmoothProgressBar(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = option.shortLabel.uppercase(),
+                                text = option.displayShortLabel(activeSkinMode).uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 8.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) ZuneWhite else ZuneTextTertiary,
+                                color = if (isSelected) (if (isDuneSkin) ZuneCyan else ZuneWhite) else ZuneTextTertiary,
                                 letterSpacing = 0.5.sp
                             )
                         }
@@ -810,16 +814,17 @@ fun ProgressBarStyleSelectorCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val activeSkinMode = ZuneThemeColorController.activeSkinMode
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
-                            text = option.title,
+                            text = option.displayTitle(activeSkinMode),
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (isSelected) ZuneWhite else ZuneTextPrimary,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = option.subtitle,
+                            text = option.displaySubtitle(activeSkinMode),
                             style = MaterialTheme.typography.bodySmall,
                             color = ZuneTextSecondary,
                             fontSize = 11.sp
