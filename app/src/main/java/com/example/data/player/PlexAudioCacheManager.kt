@@ -27,6 +27,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -191,6 +194,39 @@ class PlexAudioCacheManager(
         }
 
         /**
+         * Extracts the total byte length from a `Content-Range` header including 416 responses
+         * (star slash total length) as well as `bytes 0-999/1234567`.
+         */
+        fun parseContentRangeTotalLength(contentRange: String?): Long {
+            if (contentRange.isNullOrBlank()) return -1L
+            val totalPart = contentRange.substringAfter("/", missingDelimiterValue = "").trim()
+            if (totalPart.isBlank() || totalPart == "*") return -1L
+            return totalPart.toLongOrNull() ?: -1L
+        }
+
+        /**
+         * Builds the Plex Universal Transcoder stop URL (`/music/:/transcode/universal/stop?session=...`)
+         * for a `/music/:/transcode/` stream URL so Plex immediately frees the transcoder slot when
+         * playback ends, switches tracks, or cancels a prefetch.
+         */
+        fun buildPlexTranscodeStopUrl(transcodeUrl: String?): Pair<String, String>? {
+            val raw = transcodeUrl?.trim().orEmpty()
+            if (raw.isBlank() || !raw.contains("/music/:/transcode/", ignoreCase = true)) return null
+            val origin = extractServerOrigin(raw)
+            if (origin.isBlank()) return null
+            val session = Regex("[?&]session=([^&]+)").find(raw)?.groupValues?.getOrNull(1)
+                ?: Regex("[?&]X-Plex-Session-Identifier=([^&]+)").find(raw)?.groupValues?.getOrNull(1)
+                ?: return null
+            val cleanSession = session.trim()
+            if (cleanSession.isBlank()) return null
+            val token = Regex("[?&]X-Plex-Token=([^&]+)").find(raw)?.groupValues?.getOrNull(1).orEmpty()
+            val clientId = Regex("[?&]X-Plex-Client-Identifier=([^&]+)").find(raw)?.groupValues?.getOrNull(1).orEmpty()
+            val tokenParam = if (token.isNotBlank()) "&X-Plex-Token=$token" else ""
+            val clientParam = if (clientId.isNotBlank()) "&X-Plex-Client-Identifier=$clientId" else ""
+            return cleanSession to "$origin/music/:/transcode/universal/stop?session=$cleanSession$clientParam$tokenParam"
+        }
+
+        /**
          * Infers the [AudioQualityTier] from a Plex stream URL (`start.ogg` transcode bitrate vs. Direct Play Original).
          */
         fun inferTierFromStreamUrl(url: String): AudioQualityTier {
@@ -208,15 +244,64 @@ class PlexAudioCacheManager(
     val cacheDir: File
         get() = storageManager.getSmartCacheDir()
 
+    private data class ProxyStreamSpec(
+        val ratingKey: String,
+        val primaryUrl: String,
+        val candidateUrls: List<String>,
+        val bypassLocalCache: Boolean,
+        val noCache: Boolean,
+        val expectedDurationMs: Long
+    )
+
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val activePrefetchJobs = ConcurrentHashMap<String, Job>()
-    private val activeDownloadingKeys = ConcurrentHashMap.newKeySet<String>()
+    private val activePrefetchCalls = ConcurrentHashMap<String, Call>()
+    private val activePrefetchTranscodeUrls = ConcurrentHashMap<String, String>()
+    private val activeLiveProxyCalls = ConcurrentHashMap<Long, Pair<String, Call>>()
+    private val activeLiveProxyTranscodeUrls = ConcurrentHashMap<Long, Pair<String, String>>()
+    private val liveProxyConnectionSeq = AtomicLong(0L)
+    private val proxySpecSeq = AtomicLong(0L)
+    private val proxySpecsById = ConcurrentHashMap<String, ProxyStreamSpec>()
+    private val proxySpecOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val stoppedSessionIds = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val stoppedSessionOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val activeLiveCachingKeys = ConcurrentHashMap.newKeySet<String>()
+    private val activePrefetchKeys = ConcurrentHashMap.newKeySet<String>()
+    private val prefetchSessionCounter = AtomicLong(0L)
+    private val candidateSessionCounter = AtomicLong(0L)
 
     private val httpClient: OkHttpClient = customHttpClient ?: OkHttpClient.Builder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 32
+        })
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .build()
+
+    // Dedicated bounded client with its OWN Dispatcher for background queue prefetches so
+    // background prefetches can NEVER exhaust OkHttp's per-host request limit for live playback.
+    private val prefetchHttpClient: OkHttpClient = httpClient.newBuilder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 8
+            maxRequestsPerHost = 4
+        })
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
+        .build()
+
+    // Ultra-lightweight client for fire-and-forget Plex transcoder stop notifications
+    private val sessionControlHttpClient: OkHttpClient = httpClient.newBuilder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 8
+        })
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private var serverSocket: ServerSocket? = null
@@ -403,14 +488,22 @@ class PlexAudioCacheManager(
     fun isValidCachedAudioFile(file: File?, expectedDurationMs: Long = 0L): Boolean {
         if (file == null || !file.exists() || file.length() < MIN_VALID_AUDIO_BYTES) return false
         val isSmartCacheFile = file.name.startsWith("trk_")
-        if (isSmartCacheFile && expectedDurationMs >= 25_000L) {
-            val minExpectedBytes = ((expectedDurationMs / 1000L) * 3_500L)
-                .coerceAtLeast(MIN_SMART_CACHE_LONG_TRACK_BYTES)
-                .coerceAtMost(512L * 1024L)
+        val isSurvivalCacheFile = file.name.startsWith("surv_")
+        if ((isSmartCacheFile || isSurvivalCacheFile) && expectedDurationMs >= 25_000L) {
+            val durSec = (expectedDurationMs / 1000L).coerceAtLeast(1L)
+            val minExpectedBytes = if (isSurvivalCacheFile) {
+                (durSec * 3_000L)
+                    .coerceAtLeast(64L * 1024L)
+                    .coerceAtMost(384L * 1024L)
+            } else {
+                (durSec * 3_500L)
+                    .coerceAtLeast(MIN_SMART_CACHE_LONG_TRACK_BYTES)
+                    .coerceAtMost(512L * 1024L)
+            }
             if (file.length() < minExpectedBytes) {
                 Log.w(
                     TAG,
-                    "Evicting truncated smart cache file ${file.name} (${file.length()} bytes for ${expectedDurationMs}ms track)"
+                    "Evicting truncated cache file ${file.name} (${file.length()} bytes for ${expectedDurationMs}ms track)"
                 )
                 try {
                     file.delete()
@@ -423,7 +516,7 @@ class PlexAudioCacheManager(
                 val header = ByteArray(32)
                 val read = fis.read(header)
                 val valid = isValidAudioBytes(header, read)
-                if (!valid && isSmartCacheFile) {
+                if (!valid && (isSmartCacheFile || isSurvivalCacheFile)) {
                     Log.w(TAG, "Evicting invalid/non-audio smart cache file: ${file.name}")
                     file.delete()
                 }
@@ -468,21 +561,94 @@ class PlexAudioCacheManager(
     }
 
     /**
-     * Cancels any active background prefetch for [ratingKey].
+     * Notifies Plex Media Server (`/music/:/transcode/universal/stop?session=...`) asynchronously
+     * so completed, skipped, failed, or cancelled transcode sessions release their server transcoder
+     * slot immediately instead of accumulating until Plex hits its concurrent session limit.
+     */
+    fun stopPlexTranscodeSessionAsync(transcodeUrl: String?) {
+        val parsed = buildPlexTranscodeStopUrl(transcodeUrl) ?: return
+        val (sessionId, stopUrl) = parsed
+        if (!stoppedSessionIds.add(sessionId)) return
+        stoppedSessionOrder.add(sessionId)
+        while (stoppedSessionOrder.size > 256) {
+            val oldest = stoppedSessionOrder.poll() ?: break
+            stoppedSessionIds.remove(oldest)
+        }
+        scope.launch {
+            try {
+                val clientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
+                val req = Request.Builder()
+                    .url(stopUrl)
+                    .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
+                    .header("X-Plex-Client-Identifier", clientId)
+                    .header("X-Plex-Session-Identifier", sessionId)
+                    .build()
+                sessionControlHttpClient.newCall(req).execute().use { /* best-effort release */ }
+            } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Immediately cancels any lingering live proxy upstream calls for tracks other than [keepRatingKey]
+     * (and stops their Plex transcode sessions) so outgoing track transitions never hold OkHttp or
+     * Plex transcoder slots open into the next track.
+     */
+    fun cancelLiveStreamsForOtherTracks(keepRatingKey: String = "") {
+        val cleanKeep = keepRatingKey.trim()
+        for ((connId, entry) in activeLiveProxyCalls.entries.toList()) {
+            val (trkKey, call) = entry
+            if (cleanKeep.isNotEmpty() && trkKey == cleanKeep) continue
+            activeLiveProxyCalls.remove(connId, entry)
+            try { call.cancel() } catch (_: Exception) {}
+        }
+        for ((connId, entry) in activeLiveProxyTranscodeUrls.entries.toList()) {
+            val (trkKey, url) = entry
+            if (cleanKeep.isNotEmpty() && trkKey == cleanKeep) continue
+            activeLiveProxyTranscodeUrls.remove(connId, entry)
+            stopPlexTranscodeSessionAsync(url)
+        }
+    }
+
+    /**
+     * Immediately cancels any active live proxy upstream calls for [ratingKey] (used when the
+     * buffering stall watchdog recovers a hung stream).
+     */
+    fun cancelLiveStreamsForTrack(ratingKey: String) {
+        val cleanKey = ratingKey.trim()
+        if (cleanKey.isBlank()) return
+        for ((connId, entry) in activeLiveProxyCalls.entries.toList()) {
+            if (entry.first == cleanKey) {
+                activeLiveProxyCalls.remove(connId, entry)
+                try { entry.second.cancel() } catch (_: Exception) {}
+            }
+        }
+        for ((connId, entry) in activeLiveProxyTranscodeUrls.entries.toList()) {
+            if (entry.first == cleanKey) {
+                activeLiveProxyTranscodeUrls.remove(connId, entry)
+                stopPlexTranscodeSessionAsync(entry.second)
+            }
+        }
+    }
+
+    /**
+     * Cancels any active background prefetch for [ratingKey] without disturbing live stream cache locks.
      */
     fun cancelPrefetch(ratingKey: String) {
         if (ratingKey.isBlank()) return
         activePrefetchJobs.remove(ratingKey)?.cancel()
-        activeDownloadingKeys.remove(ratingKey)
+        activePrefetchCalls.remove(ratingKey)?.cancel()
+        activePrefetchTranscodeUrls.remove(ratingKey)?.let { stopPlexTranscodeSessionAsync(it) }
         val tagTarget = "prefetch_$ratingKey"
-        try {
-            for (call in httpClient.dispatcher.queuedCalls()) {
-                if (call.request().tag() == tagTarget) call.cancel()
-            }
-            for (call in httpClient.dispatcher.runningCalls()) {
-                if (call.request().tag() == tagTarget) call.cancel()
-            }
-        } catch (_: Exception) {}
+        for (client in listOf(prefetchHttpClient, httpClient)) {
+            try {
+                for (call in client.dispatcher.queuedCalls()) {
+                    if (call.request().tag() == tagTarget) call.cancel()
+                }
+                for (call in client.dispatcher.runningCalls()) {
+                    if (call.request().tag() == tagTarget) call.cancel()
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     /**
@@ -495,19 +661,22 @@ class PlexAudioCacheManager(
         for (key in keys) {
             if (cleanPreserve.isNotEmpty() && key == cleanPreserve) continue
             activePrefetchJobs.remove(key)?.cancel()
-            activeDownloadingKeys.remove(key)
+            activePrefetchCalls.remove(key)?.cancel()
+            activePrefetchTranscodeUrls.remove(key)?.let { stopPlexTranscodeSessionAsync(it) }
         }
         val preserveTag = if (cleanPreserve.isNotEmpty()) "prefetch_$cleanPreserve" else ""
-        try {
-            for (call in httpClient.dispatcher.queuedCalls()) {
-                val tag = call.request().tag() as? String
-                if (tag != null && tag.startsWith("prefetch_") && tag != preserveTag) call.cancel()
-            }
-            for (call in httpClient.dispatcher.runningCalls()) {
-                val tag = call.request().tag() as? String
-                if (tag != null && tag.startsWith("prefetch_") && tag != preserveTag) call.cancel()
-            }
-        } catch (_: Exception) {}
+        for (client in listOf(prefetchHttpClient, httpClient)) {
+            try {
+                for (call in client.dispatcher.queuedCalls()) {
+                    val tag = call.request().tag() as? String
+                    if (tag != null && tag.startsWith("prefetch_") && tag != preserveTag) call.cancel()
+                }
+                for (call in client.dispatcher.runningCalls()) {
+                    val tag = call.request().tag() as? String
+                    if (tag != null && tag.startsWith("prefetch_") && tag != preserveTag) call.cancel()
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     /**
@@ -671,7 +840,10 @@ class PlexAudioCacheManager(
     }
 
     /**
-     * Constructs a localhost streaming proxy URL for ExoPlayer.
+     * Constructs a compact localhost streaming proxy URL for ExoPlayer backed by an in-memory
+     * request specification registry so multi-candidate failover lists never bloat the HTTP GET
+     * request line beyond standard URI limits.
+     *
      * Set [bypassLocalCache] = true during seamless ABR mid-song quality upgrades so the proxy
      * fetches the upgraded remote tier instead of returning an existing lower-tier local cache file.
      */
@@ -680,26 +852,33 @@ class PlexAudioCacheManager(
         directUrl: String,
         candidateUrls: List<String> = emptyList(),
         bypassLocalCache: Boolean = false,
-        noCache: Boolean = false
+        noCache: Boolean = false,
+        expectedDurationMs: Long = 0L
     ): String {
         val port = proxyPort
         if (port <= 0 || !isProxyRunning.get()) {
             return directUrl
         }
-        val safeKey = Uri.encode(ratingKey)
-        val encodedUrl = Uri.encode(directUrl)
-        val encodedCandidates = if (candidateUrls.isNotEmpty()) {
-            "&candidates=" + Uri.encode(candidateUrls.joinToString("\n"))
-        } else {
-            ""
+        val rid = proxySpecSeq.incrementAndGet().toString()
+        proxySpecsById[rid] = ProxyStreamSpec(
+            ratingKey = ratingKey,
+            primaryUrl = directUrl,
+            candidateUrls = candidateUrls.toList(),
+            bypassLocalCache = bypassLocalCache,
+            noCache = noCache,
+            expectedDurationMs = expectedDurationMs
+        )
+        proxySpecOrder.add(rid)
+        while (proxySpecOrder.size > 96) {
+            val oldest = proxySpecOrder.poll() ?: break
+            proxySpecsById.remove(oldest)
         }
-        val bypassParam = if (bypassLocalCache) "&bypassCache=1" else ""
-        val noCacheParam = if (noCache) "&noCache=1" else ""
-        return "http://127.0.0.1:$port/stream?key=$safeKey&url=$encodedUrl$encodedCandidates$bypassParam$noCacheParam"
+        val safeKey = Uri.encode(ratingKey)
+        return "http://127.0.0.1:$port/stream?rid=$rid&key=$safeKey"
     }
 
     /**
-     * Handles an incoming HTTP request from Android's MediaPlayer (NuPlayer).
+     * Handles an incoming HTTP request from ExoPlayer.
      */
     private suspend fun handleClientConnection(clientSocket: Socket) {
         try {
@@ -722,22 +901,27 @@ class PlexAudioCacheManager(
             }
 
             val requestUri = Uri.parse("http://127.0.0.1" + parts[1])
-            val ratingKey = requestUri.getQueryParameter("key").orEmpty()
-            val targetUrl = requestUri.getQueryParameter("url").orEmpty()
-            val bypassLocalCache = requestUri.getQueryParameter("bypassCache") == "1"
-            val noCache = requestUri.getQueryParameter("noCache") == "1"
-            val candidatesParam = requestUri.getQueryParameter("candidates").orEmpty()
-            val candidateUrls = if (candidatesParam.isNotBlank()) {
-                candidatesParam.split(Regex("[\r\n]+|,(?=https?://)"))
-                    .map { it.trim() }
-                    .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
-            } else {
-                emptyList()
+            val rid = requestUri.getQueryParameter("rid").orEmpty()
+            val registeredSpec = if (rid.isNotBlank()) proxySpecsById[rid] else null
+            val ratingKey = registeredSpec?.ratingKey ?: requestUri.getQueryParameter("key").orEmpty()
+            val targetUrl = registeredSpec?.primaryUrl ?: requestUri.getQueryParameter("url").orEmpty()
+            val bypassLocalCache = registeredSpec?.bypassLocalCache ?: (requestUri.getQueryParameter("bypassCache") == "1")
+            val noCache = registeredSpec?.noCache ?: (requestUri.getQueryParameter("noCache") == "1")
+            val expectedDurationMs = registeredSpec?.expectedDurationMs ?: 0L
+            val candidateUrls = registeredSpec?.candidateUrls ?: run {
+                val candidatesParam = requestUri.getQueryParameter("candidates").orEmpty()
+                if (candidatesParam.isNotBlank()) {
+                    candidatesParam.split(Regex("[\r\n]+|,(?=https?://)"))
+                        .map { it.trim() }
+                        .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                } else {
+                    emptyList()
+                }
             }
 
             // 1. If file is cached on disk (and caller is not requesting a higher-tier upgrade or offset stream), serve immediately
             if (!bypassLocalCache && !noCache) {
-                val cachedFile = getCachedFile(ratingKey)
+                val cachedFile = getCachedFile(ratingKey, expectedDurationMs)
                 if (cachedFile != null) {
                     serveLocalFile(clientSocket, cachedFile, rangeHeader)
                     return
@@ -751,7 +935,8 @@ class PlexAudioCacheManager(
                 primaryUrl = targetUrl,
                 candidateUrls = candidateUrls,
                 rangeHeader = rangeHeader,
-                noCache = noCache
+                noCache = noCache,
+                expectedDurationMs = expectedDurationMs
             )
         } catch (e: SocketException) {
             // Normal: client player closed socket or sought to a new offset
@@ -860,6 +1045,25 @@ class PlexAudioCacheManager(
         }
     }
 
+    private fun ensureIsolatedCandidateTranscodeUrl(rawUrl: String, ratingKey: String): String {
+        if (!rawUrl.contains("/music/:/transcode/", ignoreCase = true)) return rawUrl
+        val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
+        val safeKey = ratingKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(20).ifBlank { "trk" }
+        val isolatedSession = "${persistentSessionId}_cand_${safeKey}_${candidateSessionCounter.incrementAndGet()}"
+        var updated = if (rawUrl.contains("session=")) {
+            rawUrl.replace(Regex("session=[^&]+"), "session=$isolatedSession")
+        } else {
+            val sep = if (rawUrl.contains("?")) "&" else "?"
+            "$rawUrl${sep}session=$isolatedSession"
+        }
+        updated = if (updated.contains("X-Plex-Session-Identifier=")) {
+            updated.replace(Regex("X-Plex-Session-Identifier=[^&]+"), "X-Plex-Session-Identifier=$isolatedSession")
+        } else {
+            "$updated&X-Plex-Session-Identifier=$isolatedSession"
+        }
+        return updated
+    }
+
     /**
      * Streams from Plex remote server using OkHttp with multi-candidate failover,
      * simultaneously piping bytes to the client socket, recording to disk cache,
@@ -871,8 +1075,10 @@ class PlexAudioCacheManager(
         primaryUrl: String,
         candidateUrls: List<String>,
         rangeHeader: String?,
-        noCache: Boolean = false
+        noCache: Boolean = false,
+        expectedDurationMs: Long = 0L
     ) {
+        val connId = liveProxyConnectionSeq.incrementAndGet()
         if (ratingKey.isNotBlank() && !noCache) {
             cancelPrefetch(ratingKey)
         }
@@ -890,17 +1096,28 @@ class PlexAudioCacheManager(
                 continue
             }
             targetCandidates.add(expanded)
+            if (targetCandidates.size >= 8) break
         }
         if (targetCandidates.isEmpty() && ratingKey.isNotBlank()) {
             val fresh = onResolveFreshStreamUrl?.invoke(ratingKey)
             if (!fresh.isNullOrBlank()) targetCandidates.add(fresh)
         }
-        if (targetCandidates.isEmpty()) return
+        if (targetCandidates.isEmpty()) {
+            try {
+                val errResponse = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                clientSocket.getOutputStream().write(errResponse.toByteArray(Charsets.UTF_8))
+                clientSocket.getOutputStream().flush()
+            } catch (_: Exception) {}
+            return
+        }
 
         var activeResponse: Response? = null
         var activeBufferedStream: BufferedInputStream? = null
         var successfulUrl: String? = null
+        var handledWithDirectResponse = false
+        var prefixWasAlreadyCompleteEof = false
         val primaryOrigin = extractServerOrigin(primaryUrl)
+        val probeBudgetStartMs = System.currentTimeMillis()
 
         val rawPartialPrefix = if (isByteZero && !noCache && ratingKey.isNotBlank() && !isPrimaryTranscode) {
             getValidPartialPrefixFile(ratingKey)
@@ -920,11 +1137,19 @@ class PlexAudioCacheManager(
         val prefixBytesToServe = partialPrefixForZero?.length() ?: 0L
 
         fun tryCandidate(
-            candidateUrl: String,
+            rawCandidateUrl: String,
             requestRange: String?,
-            requireExactRangeStart: Long? = null
+            requireExactRangeStart: Long? = null,
+            isolateTranscodeSession: Boolean = false
         ): Boolean {
+            if (clientSocket.isClosed || clientSocket.isOutputShutdown) return false
+            val candidateUrl = if (isolateTranscodeSession) {
+                ensureIsolatedCandidateTranscodeUrl(rawCandidateUrl, ratingKey)
+            } else {
+                rawCandidateUrl
+            }
             val reqStartMs = System.currentTimeMillis()
+            var call: Call? = null
             try {
                 val parsedUri = try { Uri.parse(candidateUrl) } catch (_: Exception) { null }
                 val persistentClientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
@@ -957,16 +1182,34 @@ class PlexAudioCacheManager(
                     reqBuilder.header("Range", requestRange)
                 }
 
-                val call = httpClient.newCall(reqBuilder.build())
+                call = httpClient.newCall(reqBuilder.build())
+                activeLiveProxyCalls[connId] = ratingKey to call
+                if (candidateUrl.contains("/music/:/transcode/", ignoreCase = true)) {
+                    activeLiveProxyTranscodeUrls[connId] = ratingKey to candidateUrl
+                }
                 val resp = call.execute()
                 val ttfbMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
                 if (ttfbMs >= 1500L) {
                     onSlowStreamDetected?.invoke(ttfbMs)
                 }
                 if (resp.code == 416) {
-                    // Forward HTTP 416 Range Not Satisfiable back to ExoPlayer so near-EOF seeks resolve gracefully
                     val rangeHeader416 = resp.header("Content-Range")
                     resp.close()
+                    if (requireExactRangeStart != null) {
+                        // Prefix-continuation probe hit EOF! If prefix already holds 100% of the remote
+                        // file (common for tracks <= 4-6 MB), serve the local prefix file as 200 OK!
+                        val remoteTotal = parseContentRangeTotalLength(rangeHeader416)
+                        if (remoteTotal > 0L && requireExactRangeStart >= remoteTotal) {
+                            prefixWasAlreadyCompleteEof = true
+                        }
+                        return false
+                    }
+                    if (isByteZero) {
+                        // Never emit HTTP 416 back to ExoPlayer for a byte-0 start request
+                        return false
+                    }
+                    // Forward HTTP 416 Range Not Satisfiable back to ExoPlayer so near-EOF seeks resolve gracefully
+                    handledWithDirectResponse = true
                     try {
                         val resp416 = StringBuilder()
                             .append("HTTP/1.1 416 Range Not Satisfiable\r\n")
@@ -983,6 +1226,7 @@ class PlexAudioCacheManager(
                 }
                 if (!resp.isSuccessful) {
                     resp.close()
+                    stopPlexTranscodeSessionAsync(candidateUrl)
                     return false
                 }
                 if (requireExactRangeStart != null) {
@@ -993,6 +1237,7 @@ class PlexAudioCacheManager(
                             "Rejecting non-206 or misaligned continuation (code=${resp.code}, range=${resp.header("Content-Range")}) for prefix stitch at $requireExactRangeStart"
                         )
                         resp.close()
+                        stopPlexTranscodeSessionAsync(candidateUrl)
                         return false
                     }
                 }
@@ -1005,11 +1250,13 @@ class PlexAudioCacheManager(
                 ) {
                     Log.w(TAG, "Rejecting non-audio response ($contentTypeHeader) from candidate: $candidateUrl")
                     resp.close()
+                    stopPlexTranscodeSessionAsync(candidateUrl)
                     return false
                 }
                 val rawStream = resp.body?.byteStream()
                 if (rawStream == null) {
                     resp.close()
+                    stopPlexTranscodeSessionAsync(candidateUrl)
                     return false
                 }
                 val bis = BufferedInputStream(rawStream, BUFFER_SIZE)
@@ -1020,6 +1267,7 @@ class PlexAudioCacheManager(
                     if (!isValidAudioBytes(peekBuf, peekRead)) {
                         Log.w(TAG, "Rejecting invalid/non-audio payload from candidate: $candidateUrl")
                         resp.close()
+                        stopPlexTranscodeSessionAsync(candidateUrl)
                         return false
                     }
                     bis.reset()
@@ -1035,221 +1283,303 @@ class PlexAudioCacheManager(
                 return true
             } catch (e: SocketTimeoutException) {
                 onSlowStreamDetected?.invoke(3500L)
+                stopPlexTranscodeSessionAsync(candidateUrl)
                 Log.w(TAG, "Candidate stream timed out on slow network: $candidateUrl")
                 return false
             } catch (e: Exception) {
+                stopPlexTranscodeSessionAsync(candidateUrl)
                 Log.w(TAG, "Candidate stream attempt failed for: $candidateUrl (${e.message})")
                 return false
-            }
-        }
-
-        val out = BufferedOutputStream(clientSocket.getOutputStream())
-        var servedPrefixFromDisk = false
-
-        // Safe prefix-stitching: verify upstream HTTP 206 continuation at exact byte offset BEFORE
-        // sending any HTTP headers or prefix bytes to ExoPlayer. This eliminates premature mid-song
-        // EOFs and codec-boundary corruption when a server rejects Range or falls back to transcode.
-        if (partialPrefixForZero != null && prefixBytesToServe >= MIN_VALID_AUDIO_BYTES) {
-            val continuationRange = "bytes=$prefixBytesToServe-"
-            for (candidateUrl in targetCandidates) {
-                if (!doesPrefixMatchSourceUrl(ratingKey, candidateUrl)) continue
-                if (tryCandidate(candidateUrl, continuationRange, requireExactRangeStart = prefixBytesToServe)) {
-                    servedPrefixFromDisk = true
-                    break
+            } finally {
+                if (activeResponse == null && call != null) {
+                    activeLiveProxyCalls.remove(connId, ratingKey to call)
+                    activeLiveProxyTranscodeUrls.remove(connId)
                 }
             }
-            if (!servedPrefixFromDisk) {
-                Log.i(TAG, "Prefix 206 continuation unavailable for ratingKey=$ratingKey; streaming cleanly from byte 0")
-            }
         }
 
-        // Standard byte-0 / requested-range path whenever prefix stitch was not verified
-        if (activeResponse == null) {
-            for (candidateUrl in targetCandidates) {
-                if (tryCandidate(candidateUrl, rangeHeader)) break
-            }
-        }
+        try {
+            val out = BufferedOutputStream(clientSocket.getOutputStream())
+            var servedPrefixFromDisk = false
 
-        // If all static candidates failed (e.g. stale cached Part.key in Room), dynamically query fresh Part.key from Plex metadata
-        if (activeResponse == null && ratingKey.isNotBlank()) {
-            val freshDirectUrl = try {
-                onResolveFreshStreamUrl?.invoke(ratingKey)
-            } catch (_: Exception) {
-                null
-            }
-            if (!freshDirectUrl.isNullOrBlank() && !targetCandidates.contains(freshDirectUrl)) {
-                Log.i(TAG, "Attempting dynamically resolved fresh metadata stream URL for ratingKey=$ratingKey")
-                tryCandidate(freshDirectUrl, rangeHeader)
-            }
-        }
-
-        val response = activeResponse ?: return
-        val bodyBis = activeBufferedStream ?: return
-        val resolvedUrl = successfulUrl ?: primaryUrl
-
-        val statusCode = response.code
-        val statusMessage = response.message.ifBlank { if (statusCode == 200) "OK" else "Partial Content" }
-        val contentType = inferMimeTypeFromUrl(resolvedUrl, response.header("Content-Type"))
-        val contentLength = response.header("Content-Length")
-        val contentRange = response.header("Content-Range")
-        val expectedBytes = contentLength?.toLongOrNull() ?: -1L
-        val isTranscodeStream = resolvedUrl.contains("/music/:/transcode/", ignoreCase = true)
-
-        if (servedPrefixFromDisk && partialPrefixForZero != null) {
-            val parsedRangeTotal = parseContentRangeStartAndTotal(contentRange)?.second ?: -1L
-            val fullTotalBytes = when {
-                parsedRangeTotal > prefixBytesToServe -> parsedRangeTotal
-                expectedBytes > 0L -> prefixBytesToServe + expectedBytes
-                else -> -1L
-            }
-            val prefixMime = detectLocalFileMimeType(partialPrefixForZero).ifBlank { contentType }
-            val stitchedHeaders = StringBuilder()
-                .append("HTTP/1.1 200 OK\r\n")
-                .append("Content-Type: $prefixMime\r\n")
-            if (fullTotalBytes > 0L) {
-                stitchedHeaders.append("Content-Length: $fullTotalBytes\r\n")
-            }
-            stitchedHeaders
-                .append("Accept-Ranges: bytes\r\n")
-                .append("Connection: close\r\n\r\n")
-            out.write(stitchedHeaders.toString().toByteArray(Charsets.UTF_8))
-            FileInputStream(partialPrefixForZero).use { fis ->
-                val buf = ByteArray(BUFFER_SIZE)
-                var r: Int
-                while (fis.read(buf).also { r = it } > 0) {
-                    out.write(buf, 0, r)
+            // Safe prefix-stitching: verify upstream HTTP 206 continuation at exact byte offset BEFORE
+            // sending any HTTP headers or prefix bytes to ExoPlayer. If the continuation probe returns
+            // HTTP 416 with total == prefixBytesToServe, the prefix already holds 100% of the song ->
+            // serve directly as 200 OK and promote to smart cache!
+            if (partialPrefixForZero != null && prefixBytesToServe >= MIN_VALID_AUDIO_BYTES) {
+                val continuationRange = "bytes=$prefixBytesToServe-"
+                for ((idx, candidateUrl) in targetCandidates.withIndex()) {
+                    if (clientSocket.isClosed || (System.currentTimeMillis() - probeBudgetStartMs) > 18_000L) break
+                    if (!doesPrefixMatchSourceUrl(ratingKey, candidateUrl)) continue
+                    if (tryCandidate(candidateUrl, continuationRange, requireExactRangeStart = prefixBytesToServe, isolateTranscodeSession = idx > 0)) {
+                        servedPrefixFromDisk = true
+                        break
+                    }
+                    if (prefixWasAlreadyCompleteEof) break
+                }
+                if (prefixWasAlreadyCompleteEof) {
+                    Log.i(TAG, "Prefix file already contains 100% of track ratingKey=$ratingKey (${prefixBytesToServe / 1024} KB); serving directly & promoting")
+                    val promotedFile = try {
+                        val copyTemp = File(cacheDir, "promote_${ratingKey}_${System.currentTimeMillis()}.part")
+                        partialPrefixForZero.copyTo(copyTemp, overwrite = true)
+                        if (commitCachedTierFile(ratingKey, copyTemp, AudioQualityTier.ORIGINAL, expectedDurationMs)) {
+                            getCacheFile(ratingKey).takeIf { it.exists() }
+                        } else {
+                            copyTemp.delete()
+                            null
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    serveLocalFile(clientSocket, promotedFile ?: partialPrefixForZero, null)
+                    return
+                }
+                if (!servedPrefixFromDisk) {
+                    Log.i(TAG, "Prefix 206 continuation unavailable for ratingKey=$ratingKey; streaming cleanly from byte 0")
                 }
             }
-            out.flush()
-            Log.i(
-                TAG,
-                "Verified HTTP 206 continuation & flushed ${prefixBytesToServe / 1024} KB prefix for ratingKey=$ratingKey (total=${if (fullTotalBytes > 0) "${fullTotalBytes / 1024} KB" else "chunked"})"
-            )
-        } else {
-            val responseHeaders = StringBuilder()
-                .append("HTTP/1.1 $statusCode $statusMessage\r\n")
-                .append("Content-Type: $contentType\r\n")
-            if (contentLength != null) {
-                responseHeaders.append("Content-Length: $contentLength\r\n")
-            }
-            if (contentRange != null) {
-                responseHeaders.append("Content-Range: $contentRange\r\n")
-            }
-            if (!isTranscodeStream && (contentLength != null || contentRange != null)) {
-                responseHeaders.append("Accept-Ranges: bytes\r\n")
-            }
-            responseHeaders.append("Connection: close\r\n\r\n")
 
-            out.write(responseHeaders.toString().toByteArray(Charsets.UTF_8))
-            out.flush()
-        }
+            // Standard byte-0 / requested-range path whenever prefix stitch was not verified
+            if (activeResponse == null && !handledWithDirectResponse) {
+                for ((idx, candidateUrl) in targetCandidates.withIndex()) {
+                    if (clientSocket.isClosed || (System.currentTimeMillis() - probeBudgetStartMs) > 22_000L) break
+                    if (tryCandidate(candidateUrl, rangeHeader, isolateTranscodeSession = idx > 0)) break
+                }
+            }
 
-        val canCache = !noCache && isByteZero && ratingKey.isNotBlank() && activeDownloadingKeys.add(ratingKey)
-        val tempFile = if (canCache) File(cacheDir, "tmp_${ratingKey}_${System.currentTimeMillis()}.part") else null
-        val fileOut = tempFile?.let { BufferedOutputStream(FileOutputStream(it)) }
+            // If all static candidates failed (e.g. stale cached Part.key in Room), dynamically query fresh Part.key from Plex metadata
+            if (activeResponse == null && !handledWithDirectResponse && !clientSocket.isClosed && ratingKey.isNotBlank()) {
+                val freshDirectUrl = try {
+                    onResolveFreshStreamUrl?.invoke(ratingKey)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!freshDirectUrl.isNullOrBlank() && !targetCandidates.contains(freshDirectUrl)) {
+                    Log.i(TAG, "Attempting dynamically resolved fresh metadata stream URL for ratingKey=$ratingKey")
+                    tryCandidate(freshDirectUrl, rangeHeader, isolateTranscodeSession = true)
+                }
+            }
 
-        var totalCopied = 0L
-        if (servedPrefixFromDisk && partialPrefixForZero != null && fileOut != null) {
-            try {
+            val response = activeResponse
+            val bodyBis = activeBufferedStream
+            if (response == null || bodyBis == null) {
+                if (!handledWithDirectResponse && !clientSocket.isClosed) {
+                    try {
+                        out.write(
+                            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.flush()
+                    } catch (_: Exception) {}
+                }
+                return
+            }
+            val resolvedUrl = successfulUrl ?: primaryUrl
+
+            val statusCode = response.code
+            val statusMessage = response.message.ifBlank { if (statusCode == 200) "OK" else "Partial Content" }
+            val contentType = inferMimeTypeFromUrl(resolvedUrl, response.header("Content-Type"))
+            val contentLength = response.header("Content-Length")
+            val contentRange = response.header("Content-Range")
+            val expectedBytes = contentLength?.toLongOrNull() ?: -1L
+            val isTranscodeStream = resolvedUrl.contains("/music/:/transcode/", ignoreCase = true)
+
+            if (servedPrefixFromDisk && partialPrefixForZero != null) {
+                val parsedRangeTotal = parseContentRangeStartAndTotal(contentRange)?.second ?: -1L
+                val fullTotalBytes = when {
+                    parsedRangeTotal > prefixBytesToServe -> parsedRangeTotal
+                    expectedBytes > 0L -> prefixBytesToServe + expectedBytes
+                    else -> -1L
+                }
+                val prefixMime = detectLocalFileMimeType(partialPrefixForZero).ifBlank { contentType }
+                val stitchedHeaders = StringBuilder()
+                    .append("HTTP/1.1 200 OK\r\n")
+                    .append("Content-Type: $prefixMime\r\n")
+                if (fullTotalBytes > 0L) {
+                    stitchedHeaders.append("Content-Length: $fullTotalBytes\r\n")
+                }
+                stitchedHeaders
+                    .append("Accept-Ranges: bytes\r\n")
+                    .append("Connection: close\r\n\r\n")
+                out.write(stitchedHeaders.toString().toByteArray(Charsets.UTF_8))
                 FileInputStream(partialPrefixForZero).use { fis ->
                     val buf = ByteArray(BUFFER_SIZE)
                     var r: Int
                     while (fis.read(buf).also { r = it } > 0) {
-                        fileOut.write(buf, 0, r)
-                        totalCopied += r
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-        var completedFully = false
-        var readWindowBytes = 0L
-        var readWindowDurationNs = 0L
-        var consecutiveFreeWrites = 0
-        var backpressureDetected = false
-
-        try {
-            bodyBis.use { bis ->
-                val buffer = ByteArray(BUFFER_SIZE)
-                while (true) {
-                    val readStartNs = System.nanoTime()
-                    val read = bis.read(buffer)
-                    val readDurNs = (System.nanoTime() - readStartNs).coerceAtLeast(1_000L)
-                    if (read == -1) break
-
-                    val writeStartMs = System.currentTimeMillis()
-                    out.write(buffer, 0, read)
-                    val writeElapsedMs = System.currentTimeMillis() - writeStartMs
-                    if (writeElapsedMs >= 20L) {
-                        // Client player socket is applying backpressure (ExoPlayer buffer is full)
-                        backpressureDetected = true
-                        consecutiveFreeWrites = 0
-                        readWindowBytes = 0L
-                        readWindowDurationNs = 0L
-                    } else if (backpressureDetected) {
-                        consecutiveFreeWrites += 1
-                        if (consecutiveFreeWrites >= 4) {
-                            backpressureDetected = false
-                        }
-                    }
-
-                    fileOut?.write(buffer, 0, read)
-                    totalCopied += read
-
-                    // Continuous backpressure-filtered throughput sampling across the ENTIRE stream
-                    // using nanosecond accumulation so sub-millisecond 5G+/Wi-Fi reads never truncate to 0ms.
-                    if (!backpressureDetected) {
-                        readWindowBytes += read
-                        readWindowDurationNs += readDurNs
-                        if ((readWindowBytes >= 128 * 1024L && readWindowDurationNs >= 15_000_000L) ||
-                            readWindowBytes >= 512 * 1024L
-                        ) {
-                            val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
-                            onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
-                            readWindowBytes = 0L
-                            readWindowDurationNs = 0L
-                        }
+                        out.write(buf, 0, r)
                     }
                 }
                 out.flush()
-                fileOut?.flush()
-                completedFully = true
-                if (!backpressureDetected && readWindowBytes >= 64 * 1024L && readWindowDurationNs >= 5_000_000L) {
-                    val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
-                    onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                Log.i(
+                    TAG,
+                    "Verified HTTP 206 continuation & flushed ${prefixBytesToServe / 1024} KB prefix for ratingKey=$ratingKey (total=${if (fullTotalBytes > 0) "${fullTotalBytes / 1024} KB" else "chunked"})"
+                )
+            } else {
+                val responseHeaders = StringBuilder()
+                    .append("HTTP/1.1 $statusCode $statusMessage\r\n")
+                    .append("Content-Type: $contentType\r\n")
+                if (contentLength != null) {
+                    responseHeaders.append("Content-Length: $contentLength\r\n")
+                }
+                if (contentRange != null) {
+                    responseHeaders.append("Content-Range: $contentRange\r\n")
+                }
+                if (!isTranscodeStream && (contentLength != null || contentRange != null)) {
+                    responseHeaders.append("Accept-Ranges: bytes\r\n")
+                }
+                responseHeaders.append("Connection: close\r\n\r\n")
+
+                out.write(responseHeaders.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+
+            val canCache = !noCache && isByteZero && ratingKey.isNotBlank() && activeLiveCachingKeys.add(ratingKey)
+            var tempFile: File? = null
+            var fileOut: BufferedOutputStream? = null
+            var totalCopied = 0L
+            var completedFully = false
+            var readWindowBytes = 0L
+            var readWindowDurationNs = 0L
+            var consecutiveFreeWrites = 0
+            var backpressureDetected = false
+
+            try {
+                if (canCache) {
+                    tempFile = File(cacheDir, "tmp_${ratingKey}_${System.currentTimeMillis()}.part")
+                    fileOut = try {
+                        BufferedOutputStream(FileOutputStream(tempFile))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (servedPrefixFromDisk && partialPrefixForZero != null && fileOut != null) {
+                    try {
+                        FileInputStream(partialPrefixForZero).use { fis ->
+                            val buf = ByteArray(BUFFER_SIZE)
+                            var r: Int
+                            while (fis.read(buf).also { r = it } > 0) {
+                                fileOut.write(buf, 0, r)
+                                totalCopied += r
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                bodyBis.use { bis ->
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        val readStartNs = System.nanoTime()
+                        val read = bis.read(buffer)
+                        val readDurNs = (System.nanoTime() - readStartNs).coerceAtLeast(1_000L)
+                        if (read == -1) break
+
+                        val writeStartMs = System.currentTimeMillis()
+                        out.write(buffer, 0, read)
+                        val writeElapsedMs = System.currentTimeMillis() - writeStartMs
+                        if (writeElapsedMs >= 20L) {
+                            // Client player socket is applying backpressure (ExoPlayer buffer is full)
+                            backpressureDetected = true
+                            consecutiveFreeWrites = 0
+                            readWindowBytes = 0L
+                            readWindowDurationNs = 0L
+                        } else if (backpressureDetected) {
+                            consecutiveFreeWrites += 1
+                            if (consecutiveFreeWrites >= 4) {
+                                backpressureDetected = false
+                            }
+                        }
+
+                        fileOut?.write(buffer, 0, read)
+                        totalCopied += read
+
+                        // Continuous backpressure-filtered throughput sampling across the ENTIRE stream
+                        // using nanosecond accumulation so sub-millisecond 5G+/Wi-Fi reads never truncate to 0ms.
+                        if (!backpressureDetected) {
+                            readWindowBytes += read
+                            readWindowDurationNs += readDurNs
+                            if ((readWindowBytes >= 128 * 1024L && readWindowDurationNs >= 15_000_000L) ||
+                                readWindowBytes >= 512 * 1024L
+                            ) {
+                                val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
+                                onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                                readWindowBytes = 0L
+                                readWindowDurationNs = 0L
+                            }
+                        }
+                    }
+                    out.flush()
+                    fileOut?.flush()
+                    completedFully = true
+                    if (!backpressureDetected && readWindowBytes >= 64 * 1024L && readWindowDurationNs >= 5_000_000L) {
+                        val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
+                        onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                    }
+                }
+            } catch (e: SocketException) {
+                // Player stopped or sought elsewhere
+            } catch (e: SocketTimeoutException) {
+                onSlowStreamDetected?.invoke(3500L)
+                Log.w(TAG, "Stream read timeout on slow network for ratingKey=$ratingKey", e)
+            } catch (e: Exception) {
+                Log.w(TAG, "Stream piping interrupted for ratingKey=$ratingKey", e)
+            } finally {
+                try { fileOut?.close() } catch (_: Exception) {}
+                try { response.close() } catch (_: Exception) {}
+                if (isTranscodeStream) {
+                    stopPlexTranscodeSessionAsync(resolvedUrl)
+                }
+                if (canCache) {
+                    activeLiveCachingKeys.remove(ratingKey)
+                    val totalExpectedWithPrefix = if (expectedBytes > 0L && servedPrefixFromDisk) {
+                        expectedBytes + prefixBytesToServe
+                    } else {
+                        expectedBytes
+                    }
+                    val reachedExpectedLength = totalExpectedWithPrefix <= 0L || totalCopied >= totalExpectedWithPrefix
+                    val meetsTranscodeFloor = !isTranscodeStream || totalExpectedWithPrefix > 0L || totalCopied >= MIN_COMPLETE_TRANSCODE_CACHE_BYTES
+                    if (completedFully && reachedExpectedLength && meetsTranscodeFloor && tempFile != null && isValidCachedAudioFile(tempFile, expectedDurationMs)) {
+                        val resolvedTier = inferTierFromStreamUrl(resolvedUrl)
+                        if (commitCachedTierFile(ratingKey, tempFile, resolvedTier, expectedDurationMs)) {
+                            Log.i(TAG, "Cached complete audio stream ($resolvedTier): ratingKey=$ratingKey (${totalCopied / 1024} KB)")
+                        }
+                    } else {
+                        tempFile?.delete()
+                    }
                 }
             }
-        } catch (e: SocketException) {
-            // Player stopped or sought elsewhere
-        } catch (e: SocketTimeoutException) {
-            onSlowStreamDetected?.invoke(3500L)
-            Log.w(TAG, "Stream read timeout on slow network for ratingKey=$ratingKey", e)
-        } catch (e: Exception) {
-            Log.w(TAG, "Stream piping interrupted for ratingKey=$ratingKey", e)
         } finally {
-            try { fileOut?.close() } catch (_: Exception) {}
-            try { response.close() } catch (_: Exception) {}
-            if (canCache) {
-                activeDownloadingKeys.remove(ratingKey)
-                val totalExpectedWithPrefix = if (expectedBytes > 0L && servedPrefixFromDisk) {
-                    expectedBytes + prefixBytesToServe
-                } else {
-                    expectedBytes
-                }
-                val reachedExpectedLength = totalExpectedWithPrefix <= 0L || totalCopied >= totalExpectedWithPrefix
-                val meetsTranscodeFloor = !isTranscodeStream || totalExpectedWithPrefix > 0L || totalCopied >= MIN_COMPLETE_TRANSCODE_CACHE_BYTES
-                if (completedFully && reachedExpectedLength && meetsTranscodeFloor && tempFile != null && isValidCachedAudioFile(tempFile)) {
-                    val resolvedTier = inferTierFromStreamUrl(resolvedUrl)
-                    if (commitCachedTierFile(ratingKey, tempFile, resolvedTier)) {
-                        Log.i(TAG, "Cached complete audio stream ($resolvedTier): ratingKey=$ratingKey (${totalCopied / 1024} KB)")
-                    }
-                } else {
-                    tempFile?.delete()
-                }
+            activeLiveProxyCalls.remove(connId)
+            activeLiveProxyTranscodeUrls.remove(connId)?.let { (_, tUrl) ->
+                stopPlexTranscodeSessionAsync(tUrl)
             }
         }
     }
 
     private val prefetchSemaphore = kotlinx.coroutines.sync.Semaphore(1)
+
+    /**
+     * Ensures background Plex Universal Transcode prefetch requests always carry an isolated
+     * per-prefetch session identifier (prefixed by the persistent session ID) so background
+     * prefetches NEVER collide with or terminate the active foreground playback session on Plex.
+     */
+    internal fun ensureIsolatedPrefetchTranscodeUrl(rawUrl: String, ratingKey: String): String {
+        if (!rawUrl.contains("/music/:/transcode/", ignoreCase = true)) return rawUrl
+        val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
+        val safeKey = ratingKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
+        val isolatedSession = "${persistentSessionId}_pf_${safeKey}_${prefetchSessionCounter.incrementAndGet()}"
+        var updated = rawUrl
+        updated = if (updated.contains("session=")) {
+            updated.replace(Regex("session=[^&]+"), "session=$isolatedSession")
+        } else {
+            val sep = if (updated.contains("?")) "&" else "?"
+            "$updated${sep}session=$isolatedSession"
+        }
+        updated = if (updated.contains("X-Plex-Session-Identifier=")) {
+            updated.replace(Regex("X-Plex-Session-Identifier=[^&]+"), "X-Plex-Session-Identifier=$isolatedSession")
+        } else {
+            "$updated&X-Plex-Session-Identifier=$isolatedSession"
+        }
+        return updated
+    }
 
     /**
      * Prefetches an upcoming track at the requested [targetTier] (either partially up to
@@ -1258,20 +1588,22 @@ class PlexAudioCacheManager(
      *
      * Supports atomic quality promotion: if a track only has a lower survival cache file on disk,
      * prefetching a higher [targetTier] downloads safely alongside it and promotes atomically upon validation.
-     * Serialized via [prefetchSemaphore] and yields gracefully whenever the active playing stream needs bandwidth.
+     * Serialized via [prefetchSemaphore.withPermit] so permits can never leak on cancellation, and yields
+     * gracefully whenever the active playing stream needs bandwidth.
      */
     fun prefetchTrack(
         ratingKey: String,
         directUrl: String,
         candidateUrls: List<String> = emptyList(),
         maxPrefetchBytes: Long = NEXT_TRACK_PARTIAL_BUFFER_BYTES,
-        targetTier: AudioQualityTier = inferTierFromStreamUrl(directUrl)
+        targetTier: AudioQualityTier = inferTierFromStreamUrl(directUrl),
+        expectedDurationMs: Long = 0L
     ) {
         if (ratingKey.isBlank() || directUrl.isBlank()) return
         val isPartialPrefetch = maxPrefetchBytes > 0L && targetTier.isOriginal
-        val existingTier = getCachedTierForTrack(ratingKey)
+        val existingTier = getCachedTierForTrack(ratingKey, expectedDurationMs)
         if (existingTier != null && existingTier.rank >= targetTier.rank) return
-        if (activeDownloadingKeys.contains(ratingKey)) return
+        if (activePrefetchKeys.contains(ratingKey) || activeLiveCachingKeys.contains(ratingKey)) return
         if (isPartialPrefetch && existingTier == null &&
             hasPartialOrFullBuffer(ratingKey, minBytes = maxPrefetchBytes.coerceAtMost(256L * 1024L))
         ) {
@@ -1281,194 +1613,231 @@ class PlexAudioCacheManager(
         val existingJob = activePrefetchJobs[ratingKey]
         if (existingJob?.isActive == true) return
 
-        val job = scope.launch {
-            prefetchSemaphore.acquire()
-            val curExisting = getCachedTierForTrack(ratingKey)
-            if (!isActive || (curExisting != null && curExisting.rank >= targetTier.rank) || !activeDownloadingKeys.add(ratingKey)) {
-                prefetchSemaphore.release()
-                return@launch
-            }
-            if (isPartialPrefetch && curExisting == null &&
-                hasPartialOrFullBuffer(ratingKey, minBytes = maxPrefetchBytes.coerceAtMost(256L * 1024L))
-            ) {
-                activeDownloadingKeys.remove(ratingKey)
-                prefetchSemaphore.release()
-                return@launch
-            }
-            inFlightPrefetchKeys.add(ratingKey)
-            notifyCacheStateChanged()
-            val tempFile = File(cacheDir, "prefetch_${ratingKey}_${System.currentTimeMillis()}.part")
+        lateinit var launchedJob: Job
+        launchedJob = scope.launch {
             try {
-                // Yield briefly if the active foreground stream is low on buffer headroom so prefetch never causes stalls
-                var yieldChecks = 0
-                while (isActive && shouldYieldBackgroundPrefetch?.invoke() == true && yieldChecks < 12) {
-                    delay(650L)
-                    yieldChecks += 1
-                }
-                if (!isActive) return@launch
-
-                val targets = mutableListOf<String>()
-                targets.add(directUrl)
-                for (cand in candidateUrls) {
-                    val expanded = expandCandidateUrl(cand, directUrl)
-                    if (expanded.isNotBlank() && !targets.contains(expanded)) {
-                        targets.add(expanded)
+                prefetchSemaphore.withPermit {
+                    val curExisting = getCachedTierForTrack(ratingKey, expectedDurationMs)
+                    if (!isActive ||
+                        (curExisting != null && curExisting.rank >= targetTier.rank) ||
+                        activeLiveCachingKeys.contains(ratingKey) ||
+                        !activePrefetchKeys.add(ratingKey)
+                    ) {
+                        return@withPermit
                     }
-                }
-
-                var success = false
-                var savedAsCompleteTrack = false
-                var successfulPrefetchUrl = ""
-                var successfulPrefetchWasTranscode = false
-                for (url in targets) {
-                    if (!isActive) break
-                    val startMs = System.currentTimeMillis()
+                    val tempFile = File(cacheDir, "prefetch_${ratingKey}_${System.currentTimeMillis()}.part")
                     try {
-                        val parsedUri = try { Uri.parse(url) } catch (_: Exception) { null }
-                        val persistentClientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
-                        val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
-                        val clientIdentifier = parsedUri?.getQueryParameter("X-Plex-Client-Identifier")
-                            ?.takeIf { it.isNotBlank() }
-                            ?: persistentClientId
-                        val sessionIdentifier = parsedUri?.getQueryParameter("X-Plex-Session-Identifier")
-                            ?.takeIf { it.isNotBlank() }
-                            ?: parsedUri?.getQueryParameter("session")?.takeIf { it.isNotBlank() }
-                            ?: persistentSessionId
-                        val isTranscodeUrl = url.contains("/music/:/transcode/", ignoreCase = true)
-
-                        val reqBuilder = Request.Builder()
-                            .url(url)
-                            .tag("prefetch_$ratingKey")
-                            .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
-                            .header("X-Plex-Client-Identifier", clientIdentifier)
-                            .header("X-Plex-Session-Identifier", sessionIdentifier)
-                            .header("X-Plex-Playback-Session-Id", sessionIdentifier)
-                            .header("X-Plex-Platform", "Android")
-                            .header("X-Plex-Product", "Zune Plexamp")
-                            .header("X-Plex-Device", android.os.Build.MODEL ?: "Android")
-                            .header("Accept", "*/*")
-                        val token = parsedUri?.getQueryParameter("X-Plex-Token")
-                        if (!token.isNullOrBlank()) {
-                            reqBuilder.header("X-Plex-Token", token)
+                        if (isPartialPrefetch && curExisting == null &&
+                            hasPartialOrFullBuffer(ratingKey, minBytes = maxPrefetchBytes.coerceAtMost(256L * 1024L))
+                        ) {
+                            return@withPermit
                         }
-                        if (isPartialPrefetch && !isTranscodeUrl) {
-                            reqBuilder.header("Range", "bytes=0-${maxPrefetchBytes - 1L}")
-                        }
+                        inFlightPrefetchKeys.add(ratingKey)
+                        notifyCacheStateChanged()
 
-                        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                            val ttfb = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                            if (ttfb >= 1800L) {
-                                onSlowStreamDetected?.invoke(ttfb)
+                        // Yield briefly if the active foreground stream is low on buffer headroom so prefetch never causes stalls
+                        var yieldChecks = 0
+                        while (isActive && shouldYieldBackgroundPrefetch?.invoke() == true && yieldChecks < 8) {
+                            delay(500L)
+                            yieldChecks += 1
+                        }
+                        if (!isActive) return@withPermit
+
+                        val targets = mutableListOf<String>()
+                        targets.add(directUrl)
+                        for (cand in candidateUrls) {
+                            val expanded = expandCandidateUrl(cand, directUrl)
+                            if (expanded.isNotBlank() && !targets.contains(expanded)) {
+                                targets.add(expanded)
                             }
-                            val cType = resp.header("Content-Type")?.lowercase().orEmpty()
-                            val isNonAudioText = cType.contains("text/html") ||
-                                cType.contains("text/xml") ||
-                                cType.contains("application/xml") ||
-                                cType.contains("application/json") ||
-                                cType.contains("mpegurl")
-                            if (resp.isSuccessful && !isNonAudioText) {
-                                val expectedBytes = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                                val contentRangeHeader = resp.header("Content-Range").orEmpty()
-                                val totalRemoteFileBytes = contentRangeHeader.substringAfter("/", "").toLongOrNull() ?: -1L
-                                var copied = 0L
-                                var hitPartialCap = false
-                                val dlStart = System.currentTimeMillis()
-                                val enforcePartialCap = isPartialPrefetch && !isTranscodeUrl
-                                resp.body?.byteStream()?.use { input ->
-                                    FileOutputStream(tempFile).use { fos ->
-                                        val buffer = ByteArray(BUFFER_SIZE)
-                                        var read = 0
-                                        while (isActive && input.read(buffer).also { read = it } != -1) {
-                                            fos.write(buffer, 0, read)
-                                            copied += read
-                                            if (enforcePartialCap && copied >= maxPrefetchBytes) {
-                                                hitPartialCap = true
-                                                break
+                            if (targets.size >= 3) break
+                        }
+
+                        var success = false
+                        var savedAsCompleteTrack = false
+                        var successfulPrefetchUrl = ""
+                        var successfulPrefetchWasTranscode = false
+                        for (rawUrl in targets) {
+                            if (!isActive) break
+                            val url = ensureIsolatedPrefetchTranscodeUrl(rawUrl, ratingKey)
+                            val startMs = System.currentTimeMillis()
+                            val isTranscodeUrl = url.contains("/music/:/transcode/", ignoreCase = true)
+                            try {
+                                val parsedUri = try { Uri.parse(url) } catch (_: Exception) { null }
+                                val persistentClientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
+                                val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
+                                val clientIdentifier = parsedUri?.getQueryParameter("X-Plex-Client-Identifier")
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: persistentClientId
+                                val sessionIdentifier = parsedUri?.getQueryParameter("X-Plex-Session-Identifier")
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: parsedUri?.getQueryParameter("session")?.takeIf { it.isNotBlank() }
+                                    ?: persistentSessionId
+
+                                val reqBuilder = Request.Builder()
+                                    .url(url)
+                                    .tag("prefetch_$ratingKey")
+                                    .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
+                                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                                    .header("X-Plex-Session-Identifier", sessionIdentifier)
+                                    .header("X-Plex-Playback-Session-Id", sessionIdentifier)
+                                    .header("X-Plex-Platform", "Android")
+                                    .header("X-Plex-Product", "Zune Plexamp")
+                                    .header("X-Plex-Device", android.os.Build.MODEL ?: "Android")
+                                    .header("Accept", "*/*")
+                                    .header("Accept-Encoding", "identity")
+                                val token = parsedUri?.getQueryParameter("X-Plex-Token")
+                                if (!token.isNullOrBlank()) {
+                                    reqBuilder.header("X-Plex-Token", token)
+                                }
+                                if (isPartialPrefetch && !isTranscodeUrl) {
+                                    reqBuilder.header("Range", "bytes=0-${maxPrefetchBytes - 1L}")
+                                }
+
+                                val call = prefetchHttpClient.newCall(reqBuilder.build())
+                                activePrefetchCalls[ratingKey] = call
+                                if (isTranscodeUrl) {
+                                    activePrefetchTranscodeUrls[ratingKey] = url
+                                }
+                                try {
+                                    call.execute().use { resp ->
+                                        val ttfb = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                                        if (ttfb >= 1800L) {
+                                            onSlowStreamDetected?.invoke(ttfb)
+                                        }
+                                        val cType = resp.header("Content-Type")?.lowercase().orEmpty()
+                                        val isNonAudioText = cType.contains("text/html") ||
+                                            cType.contains("text/xml") ||
+                                            cType.contains("application/xml") ||
+                                            cType.contains("application/json") ||
+                                            cType.contains("mpegurl")
+                                        if (resp.isSuccessful && !isNonAudioText) {
+                                            val expectedBytes = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                                            val totalRemoteFileBytes = parseContentRangeTotalLength(resp.header("Content-Range"))
+                                            var copied = 0L
+                                            var hitPartialCap = false
+                                            var streamReachedEof = false
+                                            val dlStart = System.currentTimeMillis()
+                                            val enforcePartialCap = isPartialPrefetch && !isTranscodeUrl
+                                            resp.body?.byteStream()?.use { input ->
+                                                FileOutputStream(tempFile).use { fos ->
+                                                    val buffer = ByteArray(BUFFER_SIZE)
+                                                    var read = 0
+                                                    while (isActive && input.read(buffer).also { read = it } != -1) {
+                                                        fos.write(buffer, 0, read)
+                                                        copied += read
+                                                        if (enforcePartialCap && copied >= maxPrefetchBytes) {
+                                                            hitPartialCap = true
+                                                            break
+                                                        }
+                                                        if (isTranscodeUrl && copied >= 16L * 1024L * 1024L) {
+                                                            hitPartialCap = true
+                                                            break
+                                                        }
+                                                    }
+                                                    if (read == -1) {
+                                                        streamReachedEof = true
+                                                    }
+                                                    fos.flush()
+                                                }
                                             }
-                                            if (isTranscodeUrl && copied >= 16L * 1024L * 1024L) {
-                                                hitPartialCap = true
-                                                break
+                                            val dlElapsed = (System.currentTimeMillis() - dlStart).coerceAtLeast(1L)
+                                            if (copied >= 16 * 1024L) {
+                                                onTransferBandwidthSample?.invoke(copied, dlElapsed)
+                                            }
+                                            if (enforcePartialCap) {
+                                                if (isActive && copied >= MIN_VALID_AUDIO_BYTES && isValidAudioPrefixFile(tempFile)) {
+                                                    success = true
+                                                    successfulPrefetchUrl = url
+                                                    successfulPrefetchWasTranscode = false
+                                                    val completeVia200 = resp.code == 200 &&
+                                                        streamReachedEof &&
+                                                        (expectedBytes <= 0L || copied >= expectedBytes) &&
+                                                        (totalRemoteFileBytes <= 0L || copied >= totalRemoteFileBytes)
+                                                    // Critical fix: for tracks smaller than maxPrefetchBytes (<= 4-6 MB),
+                                                    // Plex replies HTTP 206 with Content-Range: bytes 0-(N-1)/N containing
+                                                    // 100% of the track. Commit as a complete track instead of a prefix file
+                                                    // so playback never hits HTTP 416 probing bytes=N-!
+                                                    val completeVia206FullFile = resp.code == 206 &&
+                                                        streamReachedEof &&
+                                                        totalRemoteFileBytes > 0L &&
+                                                        copied >= totalRemoteFileBytes
+                                                    savedAsCompleteTrack = !hitPartialCap && (completeVia200 || completeVia206FullFile)
+                                                } else {
+                                                    tempFile.delete()
+                                                }
+                                            } else {
+                                                val reachedExpectedLength = !hitPartialCap && streamReachedEof && (expectedBytes <= 0L || copied >= expectedBytes)
+                                                val meetsTranscodeFloor = !isTranscodeUrl || expectedBytes > 0L || copied >= MIN_COMPLETE_TRANSCODE_CACHE_BYTES
+                                                if (isActive && reachedExpectedLength && meetsTranscodeFloor && isValidCachedAudioFile(tempFile, expectedDurationMs)) {
+                                                    success = true
+                                                    savedAsCompleteTrack = true
+                                                    successfulPrefetchUrl = url
+                                                    successfulPrefetchWasTranscode = isTranscodeUrl
+                                                } else {
+                                                    tempFile.delete()
+                                                }
                                             }
                                         }
-                                        fos.flush()
+                                    }
+                                } finally {
+                                    activePrefetchCalls.remove(ratingKey, call)
+                                    activePrefetchTranscodeUrls.remove(ratingKey, url)
+                                    if (isTranscodeUrl) {
+                                        stopPlexTranscodeSessionAsync(url)
                                     }
                                 }
-                                val dlElapsed = (System.currentTimeMillis() - dlStart).coerceAtLeast(1L)
-                                if (copied >= 16 * 1024L) {
-                                    onTransferBandwidthSample?.invoke(copied, dlElapsed)
-                                }
-                                if (enforcePartialCap) {
-                                    if (isActive && copied >= MIN_VALID_AUDIO_BYTES && isValidAudioPrefixFile(tempFile)) {
-                                        success = true
-                                        successfulPrefetchUrl = url
-                                        successfulPrefetchWasTranscode = false
-                                        savedAsCompleteTrack = !hitPartialCap &&
-                                            resp.code == 200 &&
-                                            (expectedBytes <= 0L || copied >= expectedBytes) &&
-                                            (totalRemoteFileBytes <= 0L || copied >= totalRemoteFileBytes)
-                                    } else {
-                                        tempFile.delete()
-                                    }
-                                } else {
-                                    val reachedExpectedLength = !hitPartialCap && (expectedBytes <= 0L || copied >= expectedBytes)
-                                    val meetsTranscodeFloor = !isTranscodeUrl || expectedBytes > 0L || copied >= MIN_COMPLETE_TRANSCODE_CACHE_BYTES
-                                    if (isActive && reachedExpectedLength && meetsTranscodeFloor && isValidCachedAudioFile(tempFile)) {
-                                        success = true
-                                        savedAsCompleteTrack = true
-                                        successfulPrefetchUrl = url
-                                        successfulPrefetchWasTranscode = isTranscodeUrl
-                                    } else {
-                                        tempFile.delete()
-                                    }
-                                }
+                                if (success) break
+                            } catch (_: SocketTimeoutException) {
+                                onSlowStreamDetected?.invoke(3500L)
+                                if (isTranscodeUrl) stopPlexTranscodeSessionAsync(url)
+                            } catch (_: Exception) {
+                                if (isTranscodeUrl) stopPlexTranscodeSessionAsync(url)
                             }
                         }
-                        if (success) break
-                    } catch (_: SocketTimeoutException) {
-                        onSlowStreamDetected?.invoke(3500L)
-                    } catch (_: Exception) {}
-                }
 
-                if (isActive && success) {
-                    if (savedAsCompleteTrack && isValidCachedAudioFile(tempFile)) {
-                        val resolvedTier = if (successfulPrefetchWasTranscode) {
-                            inferTierFromStreamUrl(successfulPrefetchUrl)
-                        } else {
-                            AudioQualityTier.ORIGINAL
-                        }
-                        if (commitCachedTierFile(ratingKey, tempFile, resolvedTier)) {
-                            Log.i(TAG, "Successfully prefetched complete track ($resolvedTier): ratingKey=$ratingKey")
-                        }
-                    } else if (!successfulPrefetchWasTranscode && isValidAudioPrefixFile(tempFile)) {
-                        val prefixTarget = getPartialPrefixFile(ratingKey)
-                        if (!prefixTarget.exists() || tempFile.length() >= prefixTarget.length()) {
-                            try { prefixTarget.delete() } catch (_: Exception) {}
-                            if (tempFile.renameTo(prefixTarget)) {
-                                writePrefixSourceFingerprint(ratingKey, successfulPrefetchUrl)
+                        if (isActive && success) {
+                            if (savedAsCompleteTrack && isValidCachedAudioFile(tempFile, expectedDurationMs)) {
+                                val resolvedTier = if (successfulPrefetchWasTranscode) {
+                                    inferTierFromStreamUrl(successfulPrefetchUrl)
+                                } else {
+                                    AudioQualityTier.ORIGINAL
+                                }
+                                if (commitCachedTierFile(ratingKey, tempFile, resolvedTier, expectedDurationMs)) {
+                                    Log.i(TAG, "Successfully prefetched complete track ($resolvedTier): ratingKey=$ratingKey")
+                                }
+                            } else if (!successfulPrefetchWasTranscode && isValidAudioPrefixFile(tempFile)) {
+                                val prefixTarget = getPartialPrefixFile(ratingKey)
+                                if (!prefixTarget.exists() || tempFile.length() >= prefixTarget.length()) {
+                                    try { prefixTarget.delete() } catch (_: Exception) {}
+                                    if (tempFile.renameTo(prefixTarget)) {
+                                        writePrefixSourceFingerprint(ratingKey, successfulPrefetchUrl)
+                                    }
+                                } else {
+                                    tempFile.delete()
+                                }
+                                trimCacheIfNeeded()
+                                notifyCacheStateChanged()
+                                Log.i(TAG, "Partially buffered upcoming Original head (${prefixTarget.length() / 1024} KB): ratingKey=$ratingKey")
+                            } else {
+                                tempFile.delete()
                             }
                         } else {
                             tempFile.delete()
                         }
-                        trimCacheIfNeeded()
-                        notifyCacheStateChanged()
-                        Log.i(TAG, "Partially buffered upcoming Original head (${prefixTarget.length() / 1024} KB): ratingKey=$ratingKey")
-                    } else {
+                    } catch (_: Exception) {
                         tempFile.delete()
+                    } finally {
+                        inFlightPrefetchKeys.remove(ratingKey)
+                        activePrefetchKeys.remove(ratingKey)
+                        notifyCacheStateChanged()
                     }
-                } else {
-                    tempFile.delete()
                 }
-            } catch (e: Exception) {
-                tempFile.delete()
             } finally {
-                inFlightPrefetchKeys.remove(ratingKey)
-                activeDownloadingKeys.remove(ratingKey)
-                activePrefetchJobs.remove(ratingKey)
-                notifyCacheStateChanged()
-                prefetchSemaphore.release()
+                activePrefetchJobs.remove(ratingKey, launchedJob)
             }
         }
-        activePrefetchJobs[ratingKey] = job
+        activePrefetchJobs[ratingKey] = launchedJob
     }
 
     /**
@@ -1484,6 +1853,9 @@ class PlexAudioCacheManager(
     fun release() {
         isProxyRunning.set(false)
         cancelAllPrefetches()
+        cancelLiveStreamsForOtherTracks("")
+        proxySpecsById.clear()
+        proxySpecOrder.clear()
         try {
             serverSocket?.close()
         } catch (_: Exception) {}

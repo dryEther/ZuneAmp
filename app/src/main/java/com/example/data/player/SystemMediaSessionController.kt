@@ -398,7 +398,7 @@ class SystemMediaSessionController(
             attachedService?.attachSessionTokenSafely(mediaSession.sessionToken)
         }
 
-        if (playbackState.isPlaying && !_sessionSnapshot.value.hasAudioFocus) {
+        if ((playbackState.isPlaying || playbackState.isBuffering) && !_sessionSnapshot.value.hasAudioFocus) {
             requestAudioFocus()
         }
 
@@ -661,7 +661,10 @@ class SystemMediaSessionController(
                     settings = settings,
                     artworkBitmap = getOrResolveArtwork()
                 )
-                postSystemMediaNotification(notification, playbackState.isPlaying)
+                postSystemMediaNotification(
+                    notification = notification,
+                    keepForegroundAlive = playbackState.isPlaying || playbackState.isBuffering
+                )
             }
             true
         } else {
@@ -811,7 +814,7 @@ class SystemMediaSessionController(
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(createBroadcastPendingIntent(MediaNotificationActionReceiver.ACTION_STOP, 106))
             .setVisibility(visibility)
-            .setOngoing(playbackState.isPlaying)
+            .setOngoing(playbackState.isPlaying || playbackState.isBuffering)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setColor(0xFFEC008C.toInt())
@@ -824,9 +827,9 @@ class SystemMediaSessionController(
             .build()
     }
 
-    private fun postSystemMediaNotification(notification: Notification, isPlaying: Boolean) {
-        attachedService?.promoteOrUpdateForeground(NOTIFICATION_ID, notification, isPlaying)
-        if (!isPlaying) {
+    private fun postSystemMediaNotification(notification: Notification, keepForegroundAlive: Boolean) {
+        attachedService?.promoteOrUpdateForeground(NOTIFICATION_ID, notification, keepForegroundAlive)
+        if (!keepForegroundAlive) {
             attachedService?.stopForegroundSafely(removeNotification = false)
         }
         try {

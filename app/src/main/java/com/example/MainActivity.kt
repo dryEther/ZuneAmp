@@ -500,7 +500,7 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                                         activeDjMode = playbackSettings.djMode,
                                         onSelectDjMode = { mode ->
                                             viewModel.setDjMode(mode)
-                                            if (rootPlayback.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
+                                            if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
                                                 viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
                                             }
                                         },
@@ -583,7 +583,7 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                                         activeDjMode = playbackSettings.djMode,
                                         onSelectDjMode = { mode ->
                                             viewModel.setDjMode(mode)
-                                            if (rootPlayback.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
+                                            if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
                                                 viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
                                             }
                                         },

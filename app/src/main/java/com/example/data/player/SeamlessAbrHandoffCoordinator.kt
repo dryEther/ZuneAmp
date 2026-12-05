@@ -173,6 +173,7 @@ class SeamlessAbrHandoffCoordinator(
                     .setMediaSourceFactory(mediaSourceFactory)
                     .setLoadControl(standbyLoadControl)
                     .setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                    .setWakeMode(C.WAKE_MODE_NETWORK)
                     .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
                     .build()
                 localStandby = created
