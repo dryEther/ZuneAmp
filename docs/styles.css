@@ -1,9 +1,8 @@
 /* ==========================================================================
-   ZuneAmp Immersive Showcase — Authentic Zune HD / Metro + DuneAmp Theme CSS
+   ZuneAmp Immersive Showcase — Authentic Zune HD / Metro Stylesheet
    ========================================================================== */
 
-:root,
-html[data-skin="zune"] {
+:root {
   --bg: #07090e;
   --bg-deep: #0b0e15;
   --surface: rgba(17, 21, 31, 0.78);
@@ -22,27 +21,6 @@ html[data-skin="zune"] {
   --tile-clip: none;
   --glow-1: rgba(255, 0, 132, 0.24);
   --glow-2: rgba(255, 107, 0, 0.18);
-}
-
-html[data-skin="dune"] {
-  --bg: #070504;
-  --bg-deep: #0b0806;
-  --surface: rgba(24, 18, 13, 0.84);
-  --surface-strong: rgba(30, 22, 16, 0.95);
-  --border: rgba(223, 168, 88, 0.16);
-  --border-bright: rgba(0, 216, 255, 0.42);
-  --text: #f7efe2;
-  --text-muted: #b8a48c;
-  --text-dim: #7b6955;
-  --accent-1: #e05a1b;
-  --accent-2: #dfa858;
-  --accent-3: #00d8ff;
-  --plex-gold: #dfa858;
-  --telemetry: #00d8ff;
-  --radius: 4px;
-  --tile-clip: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 16px 100%, 0 calc(100% - 16px));
-  --glow-1: rgba(224, 90, 27, 0.26);
-  --glow-2: rgba(0, 216, 255, 0.15);
 }
 
 .grad-stop-1 { stop-color: var(--accent-1); transition: stop-color 0.55s ease; }
@@ -213,10 +191,6 @@ body {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border);
-}
-
-html[data-skin="dune"] .topbar {
-  background: linear-gradient(180deg, rgba(11, 8, 6, 0.94) 0%, rgba(11, 8, 6, 0.76) 78%, transparent 100%);
 }
 
 .topbar-inner {
@@ -777,10 +751,6 @@ html[data-skin="dune"] .topbar {
   color: var(--text);
   border-color: var(--accent-1);
   background: rgba(255, 0, 132, 0.12);
-}
-
-html[data-skin="dune"] .deck-chip.active {
-  background: rgba(224, 90, 27, 0.18);
 }
 
 /* ==========================================================================

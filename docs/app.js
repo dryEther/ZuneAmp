@@ -2,7 +2,7 @@
    ZuneAmp Immersive Web Experience
    - Exact Plex-to-Z 3D Flip + Upper Bar Materialization + Netflix Zoom Intro
    - Live 60fps Audio Spectrum Visualizer & Optional Web Audio Ambient Synth
-   - Interactive ZuneAmp Classic <-> DuneAmp Arrakis Skin Switcher
+   - Built-In Custom Pack Market Showcase
    - Cursor-Reactive Metro 3D Tiles & Interactive Signal Chain
    ========================================================================== */
 
@@ -50,11 +50,6 @@
       [255, 0, 132],
       [255, 61, 71],
       [255, 107, 0]
-    ],
-    dune: [
-      [224, 90, 27],
-      [223, 168, 88],
-      [0, 216, 255]
     ]
   };
 
@@ -180,9 +175,8 @@
       const cx = w / 2;
       const cy = h / 2;
 
-      const skin = htmlEl.getAttribute('data-skin') === 'dune' ? 'dune' : 'zune';
-      const targetPalette = PALETTES[skin];
-      const bgHex = skin === 'dune' ? '11, 8, 6' : '11, 14, 21';
+      const targetPalette = PALETTES.zune;
+      const bgHex = '11, 14, 21';
 
       const slide = easeOutCubic(clamp(elapsed / SLIDE_END, 0, 1));
       const transformT = clamp((elapsed - HOLD_END) / (TRANSFORM_END - HOLD_END), 0, 1);
@@ -390,54 +384,15 @@
     });
   }
 
-  /* ------------------------------------------------------------------------
-     2. Interactive Live Skin Switcher (ZuneAmp Classic <-> DuneAmp Arrakis)
-     ------------------------------------------------------------------------ */
-  const eyebrowEl = document.getElementById('skin-eyebrow');
   const atmoBtn = document.getElementById('deck-atmo-btn');
 
-  function applySkin(skin) {
-    const mode = skin === 'dune' ? 'dune' : 'zune';
-    htmlEl.setAttribute('data-skin', mode);
-
-    document.querySelectorAll('.skin-pill-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.setSkin === mode);
-    });
-
-    document.querySelectorAll('[data-skin-card]').forEach((card) => {
-      const isActive = card.dataset.skinCard === mode;
-      card.classList.toggle('active', isActive);
-      const applyBtn = card.querySelector('.skin-apply-btn');
-      if (applyBtn) {
-        applyBtn.textContent = isActive ? 'Applied' : 'Apply Preview';
-      }
-    });
-
-    if (eyebrowEl) {
-      eyebrowEl.textContent =
-        mode === 'dune'
-          ? 'DUNEAMP: ARRAKIS FIELD DECK • ORNITHOPTER AVIONICS HUD'
-          : 'ZUNE METRO ARCHITECTURE • FOR PLEX & PLEXAMP';
-    }
-
-    if (atmoBtn) {
-      const isOn = atmoBtn.classList.contains('active');
-      const label = mode === 'dune' ? '3D: Coriolis Storm' : '3D: Rain on Glass';
-      atmoBtn.textContent = isOn ? `${label} • On` : label;
-    }
-  }
-
-  document.querySelectorAll('[data-set-skin]').forEach((btn) => {
-    btn.addEventListener('click', () => applySkin(btn.dataset.setSkin));
-  });
-
   /* ------------------------------------------------------------------------
-     3. Interactive ZuneAmp Player Deck + 60fps Canvas Spectrum + Optional Synth
+     2. Interactive ZuneAmp Player Deck + 60fps Canvas Spectrum + Optional Synth
      ------------------------------------------------------------------------ */
   const TRACKS = [
     {
       title: 'midnight telemetry',
-      artist: 'sietch acoustic ensemble — obsidian sessions',
+      artist: 'metro acoustic ensemble — obsidian sessions',
       codec: 'FLAC • 24-BIT / 96 KHZ • DIRECT',
       bitrate: '2,840 kbps • 0.0 dB',
       duration: 248,
@@ -454,8 +409,8 @@
       notes: [146.83, 220.0, 261.63, 329.63] // Dm9
     },
     {
-      title: 'sandwalk cadence',
-      artist: 'arrakis field foundry — deep desert 3d',
+      title: 'neon horizon',
+      artist: 'seattle sound foundry — late night sessions',
       codec: 'ALAC • 16-BIT / 44.1 KHZ • SEALED',
       bitrate: '1,108 kbps • 0.0 dB',
       duration: 276,
@@ -588,8 +543,8 @@
   });
 
   atmoBtn?.addEventListener('click', () => {
-    atmoBtn.classList.toggle('active');
-    applySkin(htmlEl.getAttribute('data-skin'));
+    const isOn = atmoBtn.classList.toggle('active');
+    atmoBtn.textContent = isOn ? '3D: Rain on Glass • On' : '3D: Rain on Glass';
   });
 
   deckAudioBtn?.addEventListener('click', () => {
@@ -623,8 +578,7 @@
       const h = specCanvas.height;
       specCtx.clearRect(0, 0, w, h);
 
-      const skin = htmlEl.getAttribute('data-skin') === 'dune' ? 'dune' : 'zune';
-      const pal = PALETTES[skin];
+      const pal = PALETTES.zune;
       const padX = 24;
       const usableW = w - padX * 2;
       const gap = 5;

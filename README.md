@@ -59,10 +59,10 @@ Remember when music players felt **alive**—when massive Swiss-inspired typogra
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Atmospheres, Skins &amp; Everywhere Control</h3>
+      <h3>Atmospheres, Custom Pack Market &amp; Everywhere Control</h3>
       <ul>
         <li><strong>3D Binaural Atmosphere Engine</strong> — Blend procedural ambient soundscapes gently underneath your music (automatically bypassed in Bit-Perfect mode).</li>
-        <li><strong>On-Demand Customization Packs</strong> — Ships with <strong>ZuneAmp Classic</strong> built in, with downloadable packs like <strong>DuneAmp: Arrakis Field Deck</strong> and linked 3D Arrakis atmospheres.</li>
+        <li><strong>Built-In Custom Pack Market</strong> — Ships with <strong>ZuneAmp Classic</strong> out of the box and includes a built-in Customization Packs market in Settings for discovering and installing downloadable visual &amp; audio packs on demand.</li>
         <li><strong>Lock Screen &amp; Wear OS Control</strong> — Full MediaSession integration with Notification Player, lock screen metadata, and watch Heart / Shuffle / Repeat remote actions.</li>
       </ul>
     </td>
@@ -71,14 +71,9 @@ Remember when music players felt **alive**—when massive Swiss-inspired typogra
 
 ---
 
-## Customization Packs
+## Built-In Custom Pack Market
 
-ZuneAmp includes a compact **Customization Packs** system right inside Settings:
-
-| Pack | Aesthetic | Linked Atmospheres | Distribution |
-| :--- | :--- | :--- | :--- |
-| **ZuneAmp Classic** | Deep OLED Obsidian (`#0B0E15`) • Zune Magenta (`#FF0084`) • Coral (`#FF3D47`) • Warm Orange (`#FF6B00`) | Nature & Cozy Soundscapes | Built-in default |
-| **DuneAmp: Arrakis Field Deck** | Sietch Basalt (`#0B0806`) • Spice Mélange (`#E05A1B`) • Sandstone (`#DFA858`) • Water of Life Poison Blue (`#00D8FF`) | Coriolis Storm, Sietch Cavern, Thumper & Shai-Hulud, Ornithopter Cockpit | On-demand download |
+ZuneAmp ships with **ZuneAmp Classic**—featuring deep OLED obsidian (`#0B0E15`), luminous Zune magenta (`#FF0084`), coral (`#FF3D47`), warm orange (`#FF6B00`), and cozy nature soundscapes—and includes an integrated **Customization Packs** market directly inside Settings. Refresh the market inside the app to discover, download, update, or switch between additional theme and 3D atmosphere packs on demand.
 
 ---
 
@@ -135,7 +130,7 @@ cd <your-repo>
 
 ## 🌐 Host the Animated Webpage Free on GitHub Pages
 
-This repository already includes a **full Zune-inspired interactive animated showcase website** inside the [`docs/`](docs/index.html) folder — featuring the live Plex-to-Z Netflix launch intro, panoramic Zune pivot navigation, an interactive skin switcher (**ZuneAmp Classic** ↔ **DuneAmp: Arrakis Field Deck**), a live audio spectrum visualizer, and an interactive Bit-Perfect USB DAC signal chain diagram.
+This repository already includes a **full Zune-inspired interactive animated showcase website** inside the [`docs/`](docs/index.html) folder — featuring the live Plex-to-Z Netflix launch intro, panoramic Zune pivot navigation, a live audio spectrum visualizer, an interactive Bit-Perfect USB DAC signal chain diagram, and a preview of the built-in Custom Pack Market.
 
 You can host it **100% free with zero build tools or servers** directly from GitHub in **3 steps**:
 

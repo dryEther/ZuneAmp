@@ -46,10 +46,9 @@
       </a>
 
       <div class="topbar-controls">
-        <div class="skin-pill" role="group" aria-label="Switch live showcase theme">
-          <button type="button" class="skin-pill-btn active" data-set-skin="zune">ZuneAmp</button>
-          <button type="button" class="skin-pill-btn" data-set-skin="dune">DuneAmp</button>
-        </div>
+        <a href="#skins" class="ghost-btn" title="Explore built-in Custom Pack Market">
+          custom pack market
+        </a>
 
         <button type="button" id="replay-intro-btn" class="ghost-btn" title="Replay Plex-to-Z launch animation">
           <span class="pulse-dot"></span>
@@ -64,7 +63,7 @@
         <a href="#now-playing" class="pivot-item active" data-section="now-playing">now playing</a>
         <a href="#features" class="pivot-item" data-section="features">features</a>
         <a href="#signal-chain" class="pivot-item" data-section="signal-chain">signal chain</a>
-        <a href="#skins" class="pivot-item" data-section="skins">skins</a>
+        <a href="#skins" class="pivot-item" data-section="skins">pack market</a>
         <a href="#get-started" class="pivot-item" data-section="get-started">get started</a>
       </div>
     </nav>
@@ -88,19 +87,19 @@
           <p class="hero-lead">
             The timeless panoramic typography and living artist backdrops of Zune HD—rebuilt in
             <strong>Kotlin &amp; Jetpack Compose</strong> around a resilient Plex lossless streaming engine,
-            Android 14+ USB DAC bit-perfect routing, and 3D binaural soundscapes.
+            Android 14+ USB DAC bit-perfect routing, 3D binaural soundscapes, and a built-in custom pack market.
           </p>
 
           <div class="telemetry-strip">
             <span class="tele-chip">FLAC 24-bit / 96 kHz</span>
             <span class="tele-chip">0.0 dB Unity Bypass</span>
             <span class="tele-chip">Plex Delta Sync</span>
-            <span class="tele-chip">Android 7.0 – 16</span>
+            <span class="tele-chip">Custom Pack Market</span>
           </div>
 
           <div class="hero-actions">
             <a href="#signal-chain" class="primary-cta">inspect signal chain</a>
-            <a href="#skins" class="secondary-cta">preview customization packs</a>
+            <a href="#skins" class="secondary-cta">custom pack market</a>
           </div>
         </div>
 
@@ -133,7 +132,7 @@
             <div class="track-meta">
               <div class="track-titles">
                 <h2 class="track-name" id="deck-title">midnight telemetry</h2>
-                <p class="track-artist" id="deck-artist">sietch acoustic ensemble — obsidian sessions</p>
+                <p class="track-artist" id="deck-artist">metro acoustic ensemble — obsidian sessions</p>
               </div>
               <button type="button" id="deck-heart-btn" class="icon-btn" aria-label="Favorite track" aria-pressed="true">♥</button>
             </div>
@@ -224,7 +223,7 @@
           <span class="tile-kicker">SPATIAL LAYER</span>
           <h3>3D Binaural Atmosphere Engine</h3>
           <p>
-            Blend procedural ambient layers—from Rain on Glass to Arrakis Coriolis Storms—beneath
+            Blend procedural ambient layers—from Rain on Glass to Midnight Vinyl crackle—beneath
             your music, automatically bypassed when Bit-Perfect mode engages.
           </p>
         </article>
@@ -304,18 +303,18 @@
       </div>
     </section>
 
-    <!-- SECTION 4: LIVE CUSTOMIZATION PACKS -->
+    <!-- SECTION 4: BUILT-IN CUSTOM PACK MARKET -->
     <section id="skins" class="panel skins-section">
       <div class="section-header">
         <span class="section-index">03</span>
         <div>
-          <h2 class="section-title">customization packs</h2>
-          <p class="section-subtitle">Click either pack below to transform this entire page in real time.</p>
+          <h2 class="section-title">custom pack market</h2>
+          <p class="section-subtitle">Built right into Settings—discoverable only when you go looking for it.</p>
         </div>
       </div>
 
       <div class="skins-grid">
-        <article class="skin-card active" data-skin-card="zune">
+        <article class="skin-card active">
           <div class="skin-swatches">
             <span style="background:#0B0E15"></span>
             <span style="background:#FF0084"></span>
@@ -328,27 +327,26 @@
           </div>
           <p>
             Deep OLED obsidian canvas, luminous magenta-to-orange gradients, ultra-light Swiss Metro
-            typography, and relaxing nature soundscapes.
+            typography, and relaxing nature soundscapes included out of the box.
           </p>
-          <button type="button" class="skin-apply-btn" data-set-skin="zune">Applied</button>
         </article>
 
-        <article class="skin-card" data-skin-card="dune">
+        <article class="skin-card">
           <div class="skin-swatches">
-            <span style="background:#0B0806"></span>
-            <span style="background:#E05A1B"></span>
-            <span style="background:#DFA858"></span>
-            <span style="background:#00D8FF"></span>
+            <span style="background:#141824"></span>
+            <span style="background:#2A3142"></span>
+            <span style="background:#465066"></span>
+            <span style="background:#6E7B96"></span>
           </div>
           <div class="skin-card-header">
-            <h3>DuneAmp: Arrakis Field Deck</h3>
-            <span class="skin-badge">Downloadable Pack</span>
+            <h3>On-Demand Customization Packs</h3>
+            <span class="skin-badge">In-App Market</span>
           </div>
           <p>
-            Sietch basalt &amp; spice mélange palette, high-contrast Water of Life poison-blue
-            telemetry, chamfered ornithopter HUD framing, and 4 linked 3D Arrakis atmospheres.
+            A compact Customization Packs market is built directly into the app. Tap the reload button
+            under Customization Packs in Settings to discover, download, update, and apply new visual
+            themes and linked 3D binaural soundscapes.
           </p>
-          <button type="button" class="skin-apply-btn" data-set-skin="dune">Apply Preview</button>
         </article>
       </div>
     </section>
