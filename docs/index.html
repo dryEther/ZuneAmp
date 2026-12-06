@@ -46,6 +46,9 @@
       </a>
 
       <div class="topbar-controls">
+        <a href="https://github.com/dryEther/ZuneAmp" target="_blank" rel="noopener noreferrer" class="ghost-btn" title="View dryEther/ZuneAmp on GitHub">
+          github repo ↗
+        </a>
         <button type="button" id="replay-intro-btn" class="ghost-btn" title="Replay Plex-to-Z launch animation">
           <span class="pulse-dot"></span>
           replay intro
@@ -94,9 +97,28 @@
           </div>
 
           <div class="hero-actions">
-            <a href="#signal-chain" class="primary-cta">inspect signal chain</a>
-            <a href="#skins" class="secondary-cta">custom pack market</a>
+            <a
+              href="https://github.com/dryEther/ZuneAmp/releases/download/v62.0/ZuneAmp-v62.0.apk"
+              id="hero-apk-download-btn"
+              class="primary-cta apk-download-btn"
+              download="ZuneAmp-v62.0.apk"
+            >
+              <span class="apk-btn-icon" aria-hidden="true">⬇</span>
+              <span id="hero-apk-label">download android apk (v62.0)</span>
+            </a>
+            <a
+              href="https://github.com/dryEther/ZuneAmp"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="secondary-cta"
+            >
+              view on github ↗
+            </a>
           </div>
+          <p class="android-detected-pill" id="android-detected-pill" hidden>
+            <span class="badge-live-dot"></span>
+            Android device detected — tap above to directly download &amp; install <strong>ZuneAmp-v62.0.apk</strong>
+          </p>
         </div>
 
         <!-- Interactive ZuneAmp Live Player Deck -->
@@ -361,13 +383,30 @@
         <div class="code-card">
           <div class="code-card-head">
             <span>OPTION 1 • DIRECT APK INSTALL</span>
-            <span class="code-lang">NO BUILD REQUIRED</span>
+            <span class="code-lang">ANDROID 7.0+</span>
           </div>
           <ol class="host-steps">
-            <li>Download the latest pre-built <strong>ZuneAmp APK</strong> directly from the repository or its <strong>Releases</strong> section.</li>
-            <li>Open the downloaded <code>.apk</code> file on your Android device (Android 7.0+) and install.</li>
+            <li>Tap the button below on your Android device to directly download <strong>ZuneAmp-v62.0.apk</strong>.</li>
+            <li>Open the downloaded <code>.apk</code> file and confirm installation.</li>
             <li>Launch <strong>ZuneAmp</strong>, link your Plex account, and start streaming.</li>
           </ol>
+          <div class="card-cta-row">
+            <a
+              href="https://github.com/dryEther/ZuneAmp/releases/download/v62.0/ZuneAmp-v62.0.apk"
+              class="primary-cta apk-download-btn"
+              download="ZuneAmp-v62.0.apk"
+            >
+              ⬇ download ZuneAmp-v62.0.apk
+            </a>
+            <a
+              href="https://github.com/dryEther/ZuneAmp/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="secondary-cta"
+            >
+              all releases ↗
+            </a>
+          </div>
         </div>
 
         <div class="code-card">
@@ -375,9 +414,19 @@
             <span>OPTION 2 • BUILD FROM SOURCE</span>
             <span class="code-lang">GRADLE / KOTLIN</span>
           </div>
-          <pre><code>git clone https://github.com/&lt;username&gt;/&lt;repo&gt;.git
-cd &lt;repo&gt;
+          <pre><code>git clone https://github.com/dryEther/ZuneAmp.git
+cd ZuneAmp
 ./gradlew :app:assembleDebug</code></pre>
+          <div class="card-cta-row">
+            <a
+              href="https://github.com/dryEther/ZuneAmp"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="secondary-cta"
+            >
+              open github repository ↗
+            </a>
+          </div>
         </div>
       </div>
     </section>
@@ -386,7 +435,10 @@ cd &lt;repo&gt;
   <footer class="site-footer">
     <div class="footer-inner">
       <span class="footer-wordmark">zune<strong>amp</strong></span>
-      <span class="footer-note">Zune-inspired music player for Plex &amp; Plexamp • Kotlin • Jetpack Compose • Media3</span>
+      <span class="footer-note">
+        Zune-inspired music player for Plex &amp; Plexamp •
+        <a href="https://github.com/dryEther/ZuneAmp" target="_blank" rel="noopener noreferrer" class="footer-link">github.com/dryEther/ZuneAmp ↗</a>
+      </span>
     </div>
   </footer>
 

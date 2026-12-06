@@ -14,7 +14,9 @@
 **A Zune HD–inspired audiophile music player for Plex and Plexamp.**  
 *Iconic panoramic typography, dynamic artist backdrops, bit-perfect USB DAC audio, 3D binaural atmospheres, and a built-in custom pack market.*
 
-[**Direct APK Install**](#-direct-apk-installation) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
+[![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v62.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v62.0/ZuneAmp-v62.0.apk)
+
+[**Direct APK Download (v62.0)**](https://github.com/dryEther/ZuneAmp/releases/download/v62.0/ZuneAmp-v62.0.apk) &nbsp;•&nbsp; [**All Releases**](https://github.com/dryEther/ZuneAmp/releases) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
 
 </div>
 
@@ -107,11 +109,13 @@ app/src/main/java/com/example/
 
 ## Direct APK Installation
 
-Don't want to compile the project yourself? A ready-to-install Android APK is included right in this repository:
+Don't want to compile the project yourself? Download the pre-built Android APK directly:
 
-1. Download the pre-built **ZuneAmp `.apk`** file directly from the repository (or the **Releases** page) onto your Android phone, tablet, or DAP (Android 7.0+).
-2. Tap the downloaded APK to install it (allow installation from your browser/file manager if prompted).
-3. Open **ZuneAmp**, sign in with your Plex account, and enjoy your music library.
+- [**Download `ZuneAmp-v62.0.apk`**](https://github.com/dryEther/ZuneAmp/releases/download/v62.0/ZuneAmp-v62.0.apk) *(Android 7.0+)*
+
+1. Tap the link above on your Android phone, tablet, or DAP to download **`ZuneAmp-v62.0.apk`**.
+2. Open the downloaded APK to install it (allow installation from your browser/file manager if prompted).
+3. Launch **ZuneAmp**, sign in with your Plex account, and enjoy your music library.
 
 ---
 
@@ -124,8 +128,8 @@ Don't want to compile the project yourself? A ready-to-install Android APK is in
 ### Build & Run
 ```bash
 # Clone the repository
-git clone https://github.com/<your-username>/<your-repo>.git
-cd <your-repo>
+git clone https://github.com/dryEther/ZuneAmp.git
+cd ZuneAmp
 
 # Build a debug APK
 ./gradlew :app:assembleDebug

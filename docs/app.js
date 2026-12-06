@@ -727,6 +727,25 @@
     sections.forEach((sec) => observer.observe(sec));
   }
 
+  /* ------------------------------------------------------------------------
+     7. Android Device Detection for Direct APK Download
+     ------------------------------------------------------------------------ */
+  const ua = navigator.userAgent || '';
+  const platform = (navigator.userAgentData && navigator.userAgentData.platform) || '';
+  const isAndroid = /Android/i.test(ua) || /Android/i.test(platform);
+
+  if (isAndroid) {
+    htmlEl.classList.add('is-android');
+    const heroApkLabel = document.getElementById('hero-apk-label');
+    if (heroApkLabel) {
+      heroApkLabel.textContent = 'download ZuneAmp-v62.0.apk for this device';
+    }
+    const androidPill = document.getElementById('android-detected-pill');
+    if (androidPill) {
+      androidPill.hidden = false;
+    }
+  }
+
   // Launch the signature Plex-to-Z Netflix zoom intro on initial load
   playLaunchIntro();
 })();
