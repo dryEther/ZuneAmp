@@ -384,64 +384,138 @@
     });
   }
 
-  const atmoBtn = document.getElementById('deck-atmo-btn');
-
   /* ------------------------------------------------------------------------
-     2. Interactive ZuneAmp Player Deck + 60fps Canvas Spectrum + Optional Synth
+     2. Authentic 1:1 Interactive NowPlayingScreen Controller
+        (Backdrop / Album Art / Lyrics & Bio + SIMPLE / WAVY / PITCH Canvas)
      ------------------------------------------------------------------------ */
   const TRACKS = [
     {
-      title: 'midnight telemetry',
-      artist: 'metro acoustic ensemble — obsidian sessions',
-      codec: 'FLAC • 24-BIT / 96 KHZ • DIRECT',
-      bitrate: '2,840 kbps • 0.0 dB',
+      title: 'Midnight Telemetry',
+      artist: 'metro acoustic ensemble',
+      album: 'Obsidian Sessions',
+      year: 2025,
+      monogram: 'M',
+      badge: '24-BIT FLAC',
+      bandwidth: '2840 KBPS (2.84 MBPS)',
+      bitDepth: '24-BIT PCM • 96 KHZ',
       duration: 248,
-      bg: 'radial-gradient(circle at 26% 30%, var(--accent-1), transparent 56%), radial-gradient(circle at 80% 72%, var(--accent-3), transparent 54%), linear-gradient(135deg, #101524 0%, #090b12 100%)',
-      notes: [130.81, 196.0, 246.94, 293.66] // Cmaj9
+      orbs: ['rgba(236, 0, 140, 0.62)', 'rgba(255, 85, 0, 0.50)', 'rgba(255, 46, 170, 0.36)'],
+      coverGrad: 'linear-gradient(135deg, #ec008c 0%, #ff5500 100%)',
+      lyrics: [
+        { t: 0, text: 'Warm analog static wakes the room' },
+        { t: 36, text: 'Lowercase light across the midnight glass' },
+        { t: 74, text: 'Signals drift through obsidian skies tonight' },
+        { t: 112, text: 'Every pulse in 24-bit light' },
+        { t: 154, text: 'Hold the horizon while the needle climbs' },
+        { t: 196, text: 'Zero distortion where the silence shines' }
+      ]
     },
     {
-      title: 'velvet panorama',
-      artist: 'metro skyline — analog transit vol. ii',
-      codec: 'FLAC • 24-BIT / 192 KHZ • DIRECT',
-      bitrate: '4,612 kbps • 0.0 dB',
+      title: 'Velvet Panorama',
+      artist: 'metro skyline',
+      album: 'Analog Transit Vol. II',
+      year: 2024,
+      monogram: 'V',
+      badge: '24-BIT FLAC',
+      bandwidth: '4612 KBPS (4.61 MBPS)',
+      bitDepth: '24-BIT PCM • 192 KHZ',
       duration: 214,
-      bg: 'radial-gradient(circle at 72% 24%, var(--accent-2), transparent 54%), radial-gradient(circle at 22% 78%, var(--accent-1), transparent 52%), linear-gradient(135deg, #171022 0%, #090b12 100%)',
-      notes: [146.83, 220.0, 261.63, 329.63] // Dm9
+      orbs: ['rgba(0, 199, 255, 0.55)', 'rgba(236, 0, 140, 0.52)', 'rgba(229, 160, 13, 0.34)'],
+      coverGrad: 'linear-gradient(135deg, #00c7ff 0%, #ec008c 100%)',
+      lyrics: [
+        { t: 0, text: 'Neon rain reflects along the rail' },
+        { t: 34, text: 'Panoramic chords sweep edge to edge' },
+        { t: 70, text: 'Wide open skyline in velvet gold' },
+        { t: 108, text: 'No compression in the night we hold' },
+        { t: 148, text: 'Drifting steady over crimson wire' },
+        { t: 182, text: 'Echoes rising higher and higher' }
+      ]
     },
     {
-      title: 'neon horizon',
-      artist: 'seattle sound foundry — late night sessions',
-      codec: 'ALAC • 16-BIT / 44.1 KHZ • SEALED',
-      bitrate: '1,108 kbps • 0.0 dB',
+      title: 'Neon Horizon',
+      artist: 'seattle sound foundry',
+      album: 'Late Night Sessions',
+      year: 2025,
+      monogram: 'N',
+      badge: '16-BIT FLAC',
+      bandwidth: '1411 KBPS (1.41 MBPS)',
+      bitDepth: '16-BIT PCM • 44.1 KHZ',
       duration: 276,
-      bg: 'radial-gradient(circle at 30% 75%, var(--accent-3), transparent 56%), radial-gradient(circle at 78% 28%, var(--accent-1), transparent 52%), linear-gradient(135deg, #1a120c 0%, #090b12 100%)',
-      notes: [110.0, 164.81, 220.0, 261.63] // Am7
+      orbs: ['rgba(255, 107, 0, 0.58)', 'rgba(229, 160, 13, 0.48)', 'rgba(236, 0, 140, 0.36)'],
+      coverGrad: 'linear-gradient(135deg, #ff6b00 0%, #e5a00d 100%)',
+      lyrics: [
+        { t: 0, text: 'Raindrops tapping on the studio pane' },
+        { t: 44, text: 'Amber VU meters gently breathing slow' },
+        { t: 88, text: 'Every harmony suspended in the glow' },
+        { t: 134, text: 'From Seattle twilight to the open road' },
+        { t: 180, text: 'Lossless rhythm carries us home' },
+        { t: 228, text: 'Fade into the velvet afterglow' }
+      ]
     }
   ];
 
-  const DJ_MODES = ['Sonic Sage', 'Track Radio', 'Artist Mix', 'Deep Cuts'];
+  const DJ_MODES = ['SONIC SAGE', 'TRACK RADIO', 'ARTIST MIX', 'OFF'];
+  const REPEAT_MODES = ['OFF', 'ALL', 'ONE'];
+
   let trackIdx = 0;
   let djIdx = 0;
+  let repeatIdx = 0;
+  let shuffleOn = true;
+  let isBitPerfect = true;
+  let isOfflineCached = false;
   let isPlaying = true;
   let currentSec = 84;
-  let synthEnabled = false;
-  let audioCtx = null;
-  let synthNodes = [];
-  let masterGain = null;
+  let npMode = 'backdrop'; // 'backdrop' | 'cover' | 'lyrics'
+  let progressStyle = 'pitch'; // 'simple' | 'wavy' | 'pitch'
+  let isScrubbing = false;
 
-  const deckTitle = document.getElementById('deck-title');
+  const npPhone = document.getElementById('zune-device');
+  const npSubtitleBadge = document.getElementById('np-subtitle-badge');
+  const npTuneBtn = document.getElementById('np-tune-btn');
+  const npQueueBtn = document.getElementById('np-queue-btn');
+  const npDjBtn = document.getElementById('np-dj-btn');
+  const npDjDot = document.getElementById('np-dj-dot');
+  const npBpHud = document.getElementById('np-bp-hud');
+  const npBpBandwidth = document.getElementById('np-bp-bandwidth');
+  const npBpDepth = document.getElementById('np-bp-depth');
+  const npAlbumThumb = document.getElementById('np-album-thumb');
+  const npThumbMonogram = document.getElementById('np-thumb-monogram');
+  const npAlbumChipTitle = document.getElementById('np-album-chip-title');
+  const npCoverArtInner = document.getElementById('np-cover-art-inner');
+  const npCoverMonogram = document.getElementById('np-cover-monogram');
+  const npCoverCaption = document.getElementById('np-cover-caption');
+  const npTeleCurrent = document.getElementById('np-tele-current');
+  const npTeleNext = document.getElementById('np-tele-next');
+  const npLyricBarFill = document.getElementById('np-lyric-bar-fill');
+  const npLyricsList = document.getElementById('np-lyrics-list');
+  const npLyricsSignal = document.getElementById('np-lyrics-signal');
+
   const deckArtist = document.getElementById('deck-artist');
-  const deckCodec = document.getElementById('deck-codec');
-  const deckBitrate = document.getElementById('deck-bitrate-hint');
+  const deckTitle = document.getElementById('deck-title');
+  const npAlbumName = document.getElementById('np-album-name');
+  const npAlbumYear = document.getElementById('np-album-year');
+  const npFormatPill = document.getElementById('np-format-pill');
+  const npFormatLabel = document.getElementById('np-format-label');
+
   const deckElapsed = document.getElementById('deck-elapsed');
   const deckDuration = document.getElementById('deck-duration');
-  const deckScrubber = document.getElementById('deck-scrubber');
-  const artworkBg = document.getElementById('artwork-bg');
-  const playIcon = document.getElementById('play-icon');
-  const deckDjBtn = document.getElementById('deck-dj-btn');
-  const deckDjLabel = document.getElementById('deck-dj-label');
-  const deckAudioBtn = document.getElementById('deck-audio-btn');
+  const playSvgPause = document.getElementById('play-svg-pause');
+  const playSvgPlay = document.getElementById('play-svg-play');
+  const npShuffleBtn = document.getElementById('np-shuffle-btn');
+  const npShuffleLabel = document.getElementById('np-shuffle-label');
+  const npRepeatBtn = document.getElementById('np-repeat-btn');
+  const npRepeatLabel = document.getElementById('np-repeat-label');
   const deckHeartBtn = document.getElementById('deck-heart-btn');
+  const npOfflineBtn = document.getElementById('np-offline-btn');
+  const npTrackCounter = document.getElementById('np-track-counter');
+  const npAudioBadgeText = document.getElementById('np-audio-badge-text');
+  const npQueueDrawer = document.getElementById('np-queue-drawer');
+  const npQueueItems = document.getElementById('np-queue-items');
+  const npQueueSub = document.getElementById('np-queue-sub');
+
+  const npOrb1 = document.getElementById('np-orb-1');
+  const npOrb2 = document.getElementById('np-orb-2');
+  const npOrb3 = document.getElementById('np-orb-3');
 
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(sec));
@@ -450,65 +524,213 @@
     return `${m}:${rem < 10 ? '0' : ''}${rem}`;
   }
 
-  function stopAmbientSynth() {
-    if (masterGain && audioCtx) {
-      masterGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.15);
+  function updateSubtitleAndBadges() {
+    const dj = DJ_MODES[djIdx];
+    const rep = REPEAT_MODES[repeatIdx];
+    const parts = [];
+    if (isOfflineCached) parts.push('OFFLINE');
+    parts.push(isBitPerfect ? 'BIT-PERFECT' : 'DIRECT PLAY');
+    if (isBitPerfect) parts.push('USB DAC');
+    if (shuffleOn) parts.push('SHUFFLE');
+    if (rep === 'ALL') parts.push('REPEAT ALL');
+    if (rep === 'ONE') parts.push('REPEAT 1');
+    if (dj !== 'OFF') parts.push(dj);
+    if (!isBitPerfect) parts.push('RAINING');
+
+    if (npSubtitleBadge) {
+      npSubtitleBadge.textContent = parts.join(' • ');
+      npSubtitleBadge.classList.toggle('is-cyan', isBitPerfect);
     }
-    setTimeout(() => {
-      synthNodes.forEach((osc) => {
-        try { osc.stop(); } catch (_) { /* ignore */ }
-      });
-      synthNodes = [];
-    }, 220);
+
+    if (npBpHud) {
+      npBpHud.hidden = !isBitPerfect;
+    }
+
+    if (npTuneBtn) {
+      npTuneBtn.classList.toggle('is-pink', !isBitPerfect);
+    }
+
+    if (npDjBtn && npDjDot) {
+      const djActive = dj !== 'OFF';
+      npDjBtn.classList.toggle('is-dj-active', djActive);
+      npDjDot.hidden = !djActive;
+    }
+
+    if (npFormatPill && npFormatLabel) {
+      npFormatPill.classList.toggle('is-offline', isOfflineCached);
+      npFormatLabel.textContent = isOfflineCached
+        ? 'OFFLINE • ORIG'
+        : isBitPerfect
+          ? 'BIT-PERFECT FLAC'
+          : 'ORIGINAL • FLAC';
+    }
+
+    if (npQueueSub) {
+      const djTag = dj !== 'OFF' ? ` • ${dj}` : '';
+      npQueueSub.textContent = `${TRACKS.length} tracks${djTag} • 2 buffered ahead`;
+    }
   }
 
-  function startAmbientSynth() {
-    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextCtor) return;
-    if (!audioCtx) audioCtx = new AudioContextCtor();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+  function setNpMode(mode) {
+    npMode = mode;
+    if (npPhone) npPhone.setAttribute('data-np-mode', mode);
+    document.querySelectorAll('[data-np-tab]').forEach((tab) => {
+      const active = tab.dataset.npTab === mode;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', String(active));
+    });
+    document.getElementById('np-panel-backdrop')?.classList.toggle('active', mode === 'backdrop');
+    document.getElementById('np-panel-cover')?.classList.toggle('active', mode === 'cover');
+    document.getElementById('np-panel-lyrics')?.classList.toggle('active', mode === 'lyrics');
+  }
 
-    stopAmbientSynth();
+  document.querySelectorAll('[data-np-tab]').forEach((tab) => {
+    tab.addEventListener('click', () => setNpMode(tab.dataset.npTab));
+  });
 
-    const track = TRACKS[trackIdx];
-    const filter = audioCtx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 540;
+  document.getElementById('np-album-chip')?.addEventListener('click', () => setNpMode('cover'));
+  document.getElementById('np-lyric-teleprompter')?.addEventListener('click', () => setNpMode('lyrics'));
 
-    masterGain = audioCtx.createGain();
-    masterGain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
-    masterGain.gain.exponentialRampToValueAtTime(0.055, audioCtx.currentTime + 0.6);
-
-    filter.connect(masterGain);
-    masterGain.connect(audioCtx.destination);
-
-    synthNodes = track.notes.map((freq, idx) => {
-      const osc = audioCtx.createOscillator();
-      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
-      osc.frequency.value = freq;
-      osc.detune.value = (idx - 1.5) * 4;
-      osc.connect(filter);
-      osc.start();
-      return osc;
+  function renderQueueList() {
+    if (!npQueueItems) return;
+    npQueueItems.innerHTML = '';
+    TRACKS.forEach((tr, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `np-queue-item${idx === trackIdx ? ' current' : ''}`;
+      btn.innerHTML = `
+        <span>
+          <span class="np-queue-item-title">${tr.title}</span>
+          <span class="np-queue-item-artist">${tr.artist} • ${tr.album}</span>
+        </span>
+        <span class="np-queue-item-badge">${idx === trackIdx ? 'NOW' : tr.badge}</span>
+      `;
+      btn.addEventListener('click', () => {
+        loadTrack(idx, true);
+        toggleQueue(false);
+      });
+      npQueueItems.appendChild(btn);
     });
   }
+
+  function toggleQueue(forceState) {
+    if (!npQueueDrawer) return;
+    const willOpen = typeof forceState === 'boolean' ? forceState : !npQueueDrawer.classList.contains('open');
+    npQueueDrawer.classList.toggle('open', willOpen);
+    npQueueDrawer.setAttribute('aria-hidden', String(!willOpen));
+    npQueueBtn?.classList.toggle('is-pink', willOpen);
+  }
+
+  npQueueBtn?.addEventListener('click', () => toggleQueue());
+  document.getElementById('np-queue-close-btn')?.addEventListener('click', () => toggleQueue(false));
+
+  npDjBtn?.addEventListener('click', () => {
+    djIdx = (djIdx + 1) % DJ_MODES.length;
+    updateSubtitleAndBadges();
+  });
+
+  npTuneBtn?.addEventListener('click', () => {
+    isBitPerfect = !isBitPerfect;
+    updateSubtitleAndBadges();
+    syncSignalSection(isBitPerfect ? 'bitperfect' : 'adaptive');
+  });
+
+  function updateSyncedLyrics() {
+    const t = TRACKS[trackIdx];
+    const lines = t.lyrics;
+    let activeIdx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (currentSec >= lines[i].t) activeIdx = i;
+    }
+
+    const cur = lines[activeIdx];
+    const nxt = lines[activeIdx + 1];
+    const lineStart = cur.t;
+    const lineEnd = nxt ? nxt.t : t.duration;
+    const lineProg = clamp((currentSec - lineStart) / Math.max(1, lineEnd - lineStart), 0.05, 1);
+
+    if (npTeleCurrent) npTeleCurrent.textContent = cur.text;
+    if (npTeleNext) npTeleNext.textContent = nxt ? nxt.text : '• • •';
+    if (npLyricBarFill) npLyricBarFill.style.width = `${(lineProg * 100).toFixed(1)}%`;
+
+    if (npLyricsList) {
+      npLyricsList.querySelectorAll('.np-lyric-row').forEach((row, idx) => {
+        row.classList.toggle('active', idx === activeIdx);
+      });
+    }
+  }
+
+  function buildLyricsViewer() {
+    if (!npLyricsList) return;
+    const t = TRACKS[trackIdx];
+    npLyricsList.innerHTML = '';
+    t.lyrics.forEach((line) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'np-lyric-row';
+      btn.textContent = line.text;
+      btn.addEventListener('click', () => {
+        currentSec = line.t;
+        if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
+        updateSyncedLyrics();
+      });
+      npLyricsList.appendChild(btn);
+    });
+    updateSyncedLyrics();
+  }
+
+  // Deterministic frequency diagram matching ZuneProgressBar.kt
+  function buildTrackPitchSamples(idx, count = 58) {
+    const arr = [];
+    for (let i = 0; i < count; i++) {
+      const n = i / (count - 1);
+      const seed = (idx + 1) * 1.7 + i * 0.43;
+      const amp = clamp(
+        0.22 +
+          0.46 * Math.abs(Math.sin(seed * 1.15)) +
+          0.26 * Math.abs(Math.cos(seed * 2.1 + idx)),
+        0.16,
+        0.98
+      );
+      const pitch = clamp(0.15 + 0.8 * Math.abs(Math.sin(seed * 0.72 + n * 3.1)), 0, 1);
+      arr.push({ amp, pitch });
+    }
+    return arr;
+  }
+
+  let pitchSamples = buildTrackPitchSamples(0);
 
   function loadTrack(idx, resetTime = true) {
     trackIdx = (idx + TRACKS.length) % TRACKS.length;
     const t = TRACKS[trackIdx];
     if (resetTime) currentSec = 0;
-    if (deckTitle) deckTitle.textContent = t.title;
+
     if (deckArtist) deckArtist.textContent = t.artist;
-    if (deckCodec) deckCodec.textContent = t.codec;
-    if (deckBitrate) deckBitrate.textContent = t.bitrate;
+    if (deckTitle) deckTitle.textContent = t.title;
+    if (npAlbumName) npAlbumName.textContent = t.album;
+    if (npAlbumYear) npAlbumYear.textContent = `  •  ${t.year}`;
+    if (npAlbumChipTitle) npAlbumChipTitle.textContent = t.album;
+    if (npThumbMonogram) npThumbMonogram.textContent = t.monogram;
+    if (npCoverMonogram) npCoverMonogram.textContent = t.monogram;
+    if (npCoverCaption) npCoverCaption.textContent = t.album.toUpperCase();
+    if (npAlbumThumb) npAlbumThumb.style.background = t.coverGrad;
+    if (npCoverArtInner) npCoverArtInner.style.background = t.coverGrad;
+    if (npBpBandwidth) npBpBandwidth.textContent = t.bandwidth;
+    if (npBpDepth) npBpDepth.textContent = t.bitDepth;
+    if (npLyricsSignal) npLyricsSignal.textContent = t.bitDepth;
+    if (npAudioBadgeText) npAudioBadgeText.textContent = t.badge;
+    if (npTrackCounter) npTrackCounter.textContent = `Track ${trackIdx + 1} of ${TRACKS.length}`;
     if (deckDuration) deckDuration.textContent = fmtTime(t.duration);
-    if (deckScrubber) {
-      deckScrubber.max = String(t.duration);
-      deckScrubber.value = String(Math.floor(currentSec));
-    }
     if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
-    if (artworkBg) artworkBg.style.background = t.bg;
-    if (synthEnabled && isPlaying) startAmbientSynth();
+
+    if (npOrb1) npOrb1.style.background = `radial-gradient(circle, ${t.orbs[0]}, transparent 72%)`;
+    if (npOrb2) npOrb2.style.background = `radial-gradient(circle, ${t.orbs[1]}, transparent 72%)`;
+    if (npOrb3) npOrb3.style.background = `radial-gradient(circle, ${t.orbs[2]}, transparent 72%)`;
+
+    pitchSamples = buildTrackPitchSamples(trackIdx);
+    buildLyricsViewer();
+    renderQueueList();
+    updateSubtitleAndBadges();
   }
 
   document.getElementById('deck-prev-btn')?.addEventListener('click', () => loadTrack(trackIdx - 1));
@@ -516,111 +738,252 @@
 
   document.getElementById('deck-play-btn')?.addEventListener('click', () => {
     isPlaying = !isPlaying;
-    if (playIcon) playIcon.textContent = isPlaying ? '❚❚' : '▶';
-    if (synthEnabled) {
-      if (isPlaying) startAmbientSynth();
-      else stopAmbientSynth();
-    }
+    if (playSvgPause) playSvgPause.hidden = !isPlaying;
+    if (playSvgPlay) playSvgPlay.hidden = isPlaying;
   });
 
-  if (playIcon) playIcon.textContent = '❚❚';
+  npShuffleBtn?.addEventListener('click', () => {
+    shuffleOn = !shuffleOn;
+    npShuffleBtn.classList.toggle('active', shuffleOn);
+    npShuffleBtn.setAttribute('aria-pressed', String(shuffleOn));
+    if (npShuffleLabel) {
+      npShuffleLabel.textContent = shuffleOn ? 'SHUFFLE' : 'OFF';
+      npShuffleLabel.classList.toggle('active', shuffleOn);
+    }
+    updateSubtitleAndBadges();
+  });
 
-  deckScrubber?.addEventListener('input', (e) => {
-    currentSec = Number(e.target.value);
-    if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
+  npRepeatBtn?.addEventListener('click', () => {
+    repeatIdx = (repeatIdx + 1) % REPEAT_MODES.length;
+    const mode = REPEAT_MODES[repeatIdx];
+    const active = mode !== 'OFF';
+    npRepeatBtn.classList.toggle('active', active);
+    if (npRepeatLabel) {
+      npRepeatLabel.textContent = mode;
+      npRepeatLabel.classList.toggle('active', active);
+    }
+    updateSubtitleAndBadges();
   });
 
   deckHeartBtn?.addEventListener('click', () => {
-    const pressed = deckHeartBtn.getAttribute('aria-pressed') === 'true';
-    deckHeartBtn.setAttribute('aria-pressed', String(!pressed));
+    const liked = deckHeartBtn.getAttribute('aria-pressed') === 'true';
+    deckHeartBtn.setAttribute('aria-pressed', String(!liked));
+    deckHeartBtn.classList.toggle('active-pink', !liked);
   });
 
-  deckDjBtn?.addEventListener('click', () => {
-    djIdx = (djIdx + 1) % DJ_MODES.length;
-    const mode = DJ_MODES[djIdx];
-    deckDjBtn.textContent = `DJ: ${mode}`;
-    if (deckDjLabel) deckDjLabel.textContent = `${mode.toUpperCase()} DJ`;
+  npOfflineBtn?.addEventListener('click', () => {
+    isOfflineCached = !isOfflineCached;
+    npOfflineBtn.setAttribute('aria-pressed', String(isOfflineCached));
+    npOfflineBtn.classList.toggle('active-green', isOfflineCached);
+    updateSubtitleAndBadges();
   });
 
-  atmoBtn?.addEventListener('click', () => {
-    const isOn = atmoBtn.classList.toggle('active');
-    atmoBtn.textContent = isOn ? '3D: Rain on Glass • On' : '3D: Rain on Glass';
+  const npAddPlaylistBtn = document.getElementById('np-add-playlist-btn');
+  npAddPlaylistBtn?.addEventListener('click', () => {
+    const added = npAddPlaylistBtn.getAttribute('aria-pressed') === 'true';
+    npAddPlaylistBtn.setAttribute('aria-pressed', String(!added));
+    npAddPlaylistBtn.classList.toggle('active-green', !added);
+    npAddPlaylistBtn.classList.toggle('active-cyan', added);
+    npAddPlaylistBtn.title = !added ? 'Added to Playlist' : 'Add to Playlist';
   });
 
-  deckAudioBtn?.addEventListener('click', () => {
-    synthEnabled = !synthEnabled;
-    deckAudioBtn.classList.toggle('active', synthEnabled);
-    deckAudioBtn.textContent = synthEnabled ? 'Synth: On' : 'Synth: Off';
-    if (synthEnabled && isPlaying) startAmbientSynth();
-    else stopAmbientSynth();
+  document.getElementById('np-collapse-btn')?.addEventListener('click', () => {
+    if (npQueueDrawer?.classList.contains('open')) {
+      toggleQueue(false);
+    } else if (npMode !== 'backdrop') {
+      setNpMode('backdrop');
+    } else {
+      document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' });
+    }
   });
 
+  document.querySelectorAll('[data-progress-style]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      progressStyle = chip.dataset.progressStyle;
+      document.querySelectorAll('[data-progress-style]').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+      });
+    });
+  });
+
+  // Playback 1Hz timer
   setInterval(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || isScrubbing) return;
     currentSec += 1;
     if (currentSec >= TRACKS[trackIdx].duration) {
-      loadTrack(trackIdx + 1);
-    } else {
-      if (deckScrubber) deckScrubber.value = String(Math.floor(currentSec));
-      if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
-    }
-  }, 1000);
-
-  // 60fps Canvas Spectrum Visualizer inside the Zune Player Deck
-  const specCanvas = document.getElementById('spectrum-canvas');
-  const specCtx = specCanvas ? specCanvas.getContext('2d') : null;
-  const BAR_COUNT = 34;
-  const barHeights = new Float32Array(BAR_COUNT).fill(0.15);
-
-  function renderSpectrum(time) {
-    if (specCanvas && specCtx) {
-      const w = specCanvas.width;
-      const h = specCanvas.height;
-      specCtx.clearRect(0, 0, w, h);
-
-      const pal = PALETTES.zune;
-      const padX = 24;
-      const usableW = w - padX * 2;
-      const gap = 5;
-      const barW = (usableW - gap * (BAR_COUNT - 1)) / BAR_COUNT;
-      const tSec = time * 0.0024;
-
-      for (let i = 0; i < BAR_COUNT; i++) {
-        const norm = i / (BAR_COUNT - 1);
-        const envelope = Math.sin(norm * Math.PI);
-        const target = isPlaying
-          ? (0.14 +
-              0.42 * Math.abs(Math.sin(tSec * (1.2 + (i % 5) * 0.25) + i * 0.55)) +
-              0.30 * Math.abs(Math.cos(tSec * 1.9 - i * 0.35))) *
-            (0.45 + 0.55 * envelope)
-          : 0.08 + 0.04 * envelope;
-
-        barHeights[i] += (target - barHeights[i]) * 0.16;
-
-        const bh = Math.max(8, barHeights[i] * (h * 0.62));
-        const x = padX + i * (barW + gap);
-        const y = h - bh - 18;
-
-        const c = norm < 0.5
-          ? lerpRgb(pal[0], pal[1], norm * 2, 0.92)
-          : lerpRgb(pal[1], pal[2], (norm - 0.5) * 2, 0.92);
-
-        specCtx.fillStyle = c;
-        specCtx.beginPath();
-        specCtx.roundRect(x, y, barW, bh, 3);
-        specCtx.fill();
-
-        // Subtle glass reflection below baseline
-        specCtx.fillStyle = c.replace('0.92)', '0.20)');
-        specCtx.fillRect(x, h - 15, barW, Math.min(12, bh * 0.22));
+      if (REPEAT_MODES[repeatIdx] === 'ONE') {
+        currentSec = 0;
+      } else {
+        loadTrack(trackIdx + 1, true);
       }
     }
-    requestAnimationFrame(renderSpectrum);
+    if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
+    updateSyncedLyrics();
+  }, 1000);
+
+  // Interactive ZuneSmoothProgressBar Canvas (SIMPLE / WAVY / PITCH)
+  const progCanvas = document.getElementById('np-progress-canvas');
+  const progCtx = progCanvas ? progCanvas.getContext('2d') : null;
+
+  function seekFromPointer(e) {
+    if (!progCanvas) return;
+    const rect = progCanvas.getBoundingClientRect();
+    const pad = 10;
+    const frac = clamp((e.clientX - rect.left - pad) / Math.max(1, rect.width - pad * 2), 0, 1);
+    currentSec = frac * TRACKS[trackIdx].duration;
+    if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
+    updateSyncedLyrics();
   }
-  requestAnimationFrame(renderSpectrum);
+
+  if (progCanvas) {
+    progCanvas.addEventListener('pointerdown', (e) => {
+      isScrubbing = true;
+      progCanvas.setPointerCapture(e.pointerId);
+      seekFromPointer(e);
+    });
+    progCanvas.addEventListener('pointermove', (e) => {
+      if (isScrubbing) seekFromPointer(e);
+    });
+    const endScrub = () => { isScrubbing = false; };
+    progCanvas.addEventListener('pointerup', endScrub);
+    progCanvas.addEventListener('pointercancel', endScrub);
+  }
+
+  function pitchToColor(ratio, alpha = 1) {
+    if (ratio < 0.35) return lerpRgb([236, 0, 140], [255, 85, 0], ratio / 0.35, alpha);
+    if (ratio < 0.72) return lerpRgb([255, 85, 0], [229, 160, 13], (ratio - 0.35) / 0.37, alpha);
+    return lerpRgb([229, 160, 13], [0, 199, 255], (ratio - 0.72) / 0.28, alpha);
+  }
+
+  function fillRoundedRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function renderProgressCanvas(now) {
+    if (progCanvas && progCtx) {
+      const w = progCanvas.width;
+      const h = progCanvas.height;
+      const padX = 10;
+      const trackW = w - padX * 2;
+      const midY = h / 2;
+      const frac = clamp(currentSec / Math.max(1, TRACKS[trackIdx].duration), 0, 1);
+      const playX = padX + trackW * frac;
+
+      progCtx.clearRect(0, 0, w, h);
+
+      const activeGrad = progCtx.createLinearGradient(padX, 0, w - padX, 0);
+      activeGrad.addColorStop(0, '#ec008c');
+      activeGrad.addColorStop(0.55, '#ff5500');
+      activeGrad.addColorStop(1, '#e5a00d');
+
+      if (progressStyle === 'simple') {
+        progCtx.lineCap = 'round';
+        progCtx.strokeStyle = '#2b2636';
+        progCtx.lineWidth = 4;
+        progCtx.beginPath();
+        progCtx.moveTo(padX, midY);
+        progCtx.lineTo(w - padX, midY);
+        progCtx.stroke();
+
+        if (playX > padX + 1) {
+          progCtx.strokeStyle = activeGrad;
+          progCtx.lineWidth = 9;
+          progCtx.globalAlpha = 0.25;
+          progCtx.beginPath();
+          progCtx.moveTo(padX, midY);
+          progCtx.lineTo(playX, midY);
+          progCtx.stroke();
+
+          progCtx.globalAlpha = 1;
+          progCtx.lineWidth = 4;
+          progCtx.beginPath();
+          progCtx.moveTo(padX, midY);
+          progCtx.lineTo(playX, midY);
+          progCtx.stroke();
+        }
+
+        progCtx.fillStyle = '#ffffff';
+        progCtx.beginPath();
+        progCtx.arc(playX, midY, isScrubbing ? 8 : 6.5, 0, Math.PI * 2);
+        progCtx.fill();
+      } else if (progressStyle === 'wavy') {
+        const phase = isPlaying ? now * 0.004 : 0;
+        const amp = isPlaying ? 5.2 : 0.8;
+        const waveLen = 26;
+
+        // Unplayed straight track
+        progCtx.lineCap = 'round';
+        progCtx.strokeStyle = '#2b2636';
+        progCtx.lineWidth = 3;
+        progCtx.beginPath();
+        progCtx.moveTo(Math.min(w - padX, playX + 7), midY);
+        progCtx.lineTo(w - padX, midY);
+        progCtx.stroke();
+
+        // Played animated Pixel wave
+        const waveEnd = Math.max(padX, playX - 6);
+        if (waveEnd > padX + 2) {
+          progCtx.strokeStyle = activeGrad;
+          progCtx.lineWidth = 3.5;
+          progCtx.beginPath();
+          for (let x = padX; x <= waveEnd; x += 2.5) {
+            const taper = Math.min(1, (x - padX) / 10, (waveEnd - x) / 10);
+            const y = midY + Math.sin(((x - padX) / waveLen) * Math.PI * 2 - phase) * amp * Math.max(0, taper);
+            if (x === padX) progCtx.moveTo(x, y);
+            else progCtx.lineTo(x, y);
+          }
+          progCtx.stroke();
+        }
+
+        // Vertical white pill playhead
+        progCtx.fillStyle = '#ffffff';
+        fillRoundedRect(progCtx, playX - 2.2, midY - 9, 4.4, 18, 2.2);
+      } else {
+        // Plexamp Pitch / Frequency Diagram (mirrored upper & lower bars)
+        const count = pitchSamples.length;
+        const slot = trackW / count;
+        const barW = Math.max(2, slot * 0.62);
+        const maxUp = h * 0.48;
+        const maxDown = h * 0.27;
+        const pulse = isPlaying ? now * 0.0045 : 0;
+
+        for (let i = 0; i < count; i++) {
+          const sample = pitchSamples[i];
+          const bx = padX + i * slot + (slot - barW) / 2;
+          const played = bx <= playX;
+          const liveMod = played && isPlaying ? 0.90 + 0.14 * Math.sin(pulse + i * 0.5) : 1;
+          const upH = Math.max(3, sample.amp * maxUp * liveMod);
+          const dnH = Math.max(2, sample.amp * maxDown * liveMod);
+
+          progCtx.fillStyle = played ? pitchToColor(sample.pitch, 0.95) : 'rgba(43, 38, 54, 0.78)';
+          fillRoundedRect(progCtx, bx, midY - 1 - upH, barW, upH, barW / 2);
+
+          progCtx.fillStyle = played ? pitchToColor(sample.pitch, 0.42) : 'rgba(43, 38, 54, 0.36)';
+          fillRoundedRect(progCtx, bx, midY + 1.5, barW, dnH, barW / 2);
+        }
+
+        // Playhead cursor line
+        progCtx.fillStyle = '#ffffff';
+        fillRoundedRect(progCtx, playX - 1.5, 4, 3, h - 8, 1.5);
+      }
+    }
+    requestAnimationFrame(renderProgressCanvas);
+  }
+  requestAnimationFrame(renderProgressCanvas);
+
+  // Initialize default track cleanly
+  loadTrack(0, false);
 
   /* ------------------------------------------------------------------------
-     4. Interactive Signal Chain Toggle
+     4. Interactive Signal Chain Toggle (synced with NowPlayingScreen HUD)
      ------------------------------------------------------------------------ */
   const SIGNAL_MODES = {
     bitperfect: {
@@ -635,8 +998,7 @@
       gain: '0.0 dB LOCKED',
       resampler: 'BYPASSED',
       guard: 'AUTO-PAUSE ARMED',
-      binaural: 'MUTED (PURE)',
-      dacPill: 'USB DAC LOCKED'
+      binaural: 'MUTED (PURE)'
     },
     adaptive: {
       srcTitle: 'Plex Media Server',
@@ -650,35 +1012,36 @@
       gain: 'DYNAMIC NORMALIZED',
       resampler: 'ADAPTIVE 48 KHZ',
       guard: 'SEAMLESS HANDOFF',
-      binaural: 'ACTIVE (3D LAYER)',
-      dacPill: 'ADAPTIVE 5G+'
+      binaural: 'ACTIVE (3D LAYER)'
     }
   };
+
+  function syncSignalSection(key) {
+    const cfg = SIGNAL_MODES[key];
+    if (!cfg) return;
+    document.querySelectorAll('[data-signal-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.signalMode === key);
+    });
+    document.getElementById('pipe-src-title').textContent = cfg.srcTitle;
+    document.getElementById('pipe-src-sub').textContent = cfg.srcSub;
+    document.getElementById('pipe-net-title').textContent = cfg.netTitle;
+    document.getElementById('pipe-net-sub').textContent = cfg.netSub;
+    document.getElementById('pipe-dsp-title').textContent = cfg.dspTitle;
+    document.getElementById('pipe-dsp-sub').textContent = cfg.dspSub;
+    document.getElementById('pipe-out-title').textContent = cfg.outTitle;
+    document.getElementById('pipe-out-sub').textContent = cfg.outSub;
+    document.getElementById('readout-gain').textContent = cfg.gain;
+    document.getElementById('readout-resampler').textContent = cfg.resampler;
+    document.getElementById('readout-guard').textContent = cfg.guard;
+    document.getElementById('readout-binaural').textContent = cfg.binaural;
+  }
 
   document.querySelectorAll('[data-signal-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.signalMode;
-      const cfg = SIGNAL_MODES[key];
-      if (!cfg) return;
-
-      document.querySelectorAll('[data-signal-mode]').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-
-      document.getElementById('pipe-src-title').textContent = cfg.srcTitle;
-      document.getElementById('pipe-src-sub').textContent = cfg.srcSub;
-      document.getElementById('pipe-net-title').textContent = cfg.netTitle;
-      document.getElementById('pipe-net-sub').textContent = cfg.netSub;
-      document.getElementById('pipe-dsp-title').textContent = cfg.dspTitle;
-      document.getElementById('pipe-dsp-sub').textContent = cfg.dspSub;
-      document.getElementById('pipe-out-title').textContent = cfg.outTitle;
-      document.getElementById('pipe-out-sub').textContent = cfg.outSub;
-      document.getElementById('readout-gain').textContent = cfg.gain;
-      document.getElementById('readout-resampler').textContent = cfg.resampler;
-      document.getElementById('readout-guard').textContent = cfg.guard;
-      document.getElementById('readout-binaural').textContent = cfg.binaural;
-      const dacPill = document.getElementById('deck-dac-pill');
-      if (dacPill) dacPill.textContent = cfg.dacPill;
+      syncSignalSection(key);
+      isBitPerfect = key === 'bitperfect';
+      updateSubtitleAndBadges();
     });
   });
 
