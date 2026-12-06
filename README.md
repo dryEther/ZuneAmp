@@ -12,9 +12,9 @@
 <br/>
 
 **A Zune HD–inspired audiophile music player for Plex and Plexamp.**  
-*Iconic panoramic typography, dynamic artist backdrops, bit-perfect USB DAC audio, 3D binaural atmospheres, and on-demand visual skins.*
+*Iconic panoramic typography, dynamic artist backdrops, bit-perfect USB DAC audio, 3D binaural atmospheres, and a built-in custom pack market.*
 
-[**Explore the Interactive Zune Showcase Webpage →**](docs/index.html) &nbsp;•&nbsp; [**Host Free on GitHub Pages**](#-host-the-animated-webpage-free-on-github-pages) &nbsp;•&nbsp; [**Build Locally**](#-building-from-source)
+[**Direct APK Install**](#-direct-apk-installation) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
 
 </div>
 
@@ -105,6 +105,16 @@ app/src/main/java/com/example/
 
 ---
 
+## Direct APK Installation
+
+Don't want to compile the project yourself? A ready-to-install Android APK is included right in this repository:
+
+1. Download the pre-built **ZuneAmp `.apk`** file directly from the repository (or the **Releases** page) onto your Android phone, tablet, or DAP (Android 7.0+).
+2. Tap the downloaded APK to install it (allow installation from your browser/file manager if prompted).
+3. Open **ZuneAmp**, sign in with your Plex account, and enjoy your music library.
+
+---
+
 ## Building from Source
 
 ### Prerequisites
@@ -113,7 +123,7 @@ app/src/main/java/com/example/
 
 ### Build & Run
 ```bash
-# Clone your repository
+# Clone the repository
 git clone https://github.com/<your-username>/<your-repo>.git
 cd <your-repo>
 
@@ -125,25 +135,6 @@ cd <your-repo>
 ```
 
 > **Note on Environment Configuration:** Copy `.env.example` to `.env` if you configure optional local environment variables. Never commit `.env` or release keystores—both are excluded in `.gitignore`.
-
----
-
-## 🌐 Host the Animated Webpage Free on GitHub Pages
-
-This repository already includes a **full Zune-inspired interactive animated showcase website** inside the [`docs/`](docs/index.html) folder — featuring the live Plex-to-Z Netflix launch intro, panoramic Zune pivot navigation, a live audio spectrum visualizer, an interactive Bit-Perfect USB DAC signal chain diagram, and a preview of the built-in Custom Pack Market.
-
-You can host it **100% free with zero build tools or servers** directly from GitHub in **3 steps**:
-
-1. **Push this repository to GitHub** and set its visibility to **Public** (Settings → General → Danger Zone → Change repository visibility).
-2. Open your repository on GitHub and go to **Settings → Pages**.
-3. Under **Build and deployment → Source**, choose **Deploy from a branch**, select branch **`main`** and folder **`/docs`**, and click **Save**.
-
-Within ~60 seconds, GitHub will publish your live animated website at:
-```text
-https://<your-username>.github.io/<your-repo>/
-```
-
-*(Tip: Once live, you can paste that URL into your repository's **About** sidebar on GitHub and update the Showcase link at the top of this README!)*
 
 ---
 

@@ -46,10 +46,6 @@
       </a>
 
       <div class="topbar-controls">
-        <a href="#skins" class="ghost-btn" title="Explore built-in Custom Pack Market">
-          custom pack market
-        </a>
-
         <button type="button" id="replay-intro-btn" class="ghost-btn" title="Replay Plex-to-Z launch animation">
           <span class="pulse-dot"></span>
           replay intro
@@ -351,37 +347,37 @@
       </div>
     </section>
 
-    <!-- SECTION 5: BUILD & FREE GITHUB PAGES HOSTING -->
+    <!-- SECTION 5: DIRECT APK INSTALL & BUILD FROM SOURCE -->
     <section id="get-started" class="panel start-section">
       <div class="section-header">
         <span class="section-index">04</span>
         <div>
-          <h2 class="section-title">build &amp; host free</h2>
-          <p class="section-subtitle">Open source Android project with zero-cost GitHub Pages deployment built right in.</p>
+          <h2 class="section-title">install or build</h2>
+          <p class="section-subtitle">Install the ready-to-use Android APK directly from the repository, or compile from source.</p>
         </div>
       </div>
 
       <div class="start-grid">
         <div class="code-card">
           <div class="code-card-head">
-            <span>BUILD ANDROID APK</span>
+            <span>OPTION 1 • DIRECT APK INSTALL</span>
+            <span class="code-lang">NO BUILD REQUIRED</span>
+          </div>
+          <ol class="host-steps">
+            <li>Download the latest pre-built <strong>ZuneAmp APK</strong> directly from the repository or its <strong>Releases</strong> section.</li>
+            <li>Open the downloaded <code>.apk</code> file on your Android device (Android 7.0+) and install.</li>
+            <li>Launch <strong>ZuneAmp</strong>, link your Plex account, and start streaming.</li>
+          </ol>
+        </div>
+
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>OPTION 2 • BUILD FROM SOURCE</span>
             <span class="code-lang">GRADLE / KOTLIN</span>
           </div>
           <pre><code>git clone https://github.com/&lt;username&gt;/&lt;repo&gt;.git
 cd &lt;repo&gt;
 ./gradlew :app:assembleDebug</code></pre>
-        </div>
-
-        <div class="code-card">
-          <div class="code-card-head">
-            <span>HOST THIS WEBPAGE FOR FREE</span>
-            <span class="code-lang">GITHUB PAGES</span>
-          </div>
-          <ol class="host-steps">
-            <li>Push this project to a <strong>Public</strong> GitHub repository.</li>
-            <li>Open <strong>Settings → Pages</strong> in your repository.</li>
-            <li>Set Source to <strong>Deploy from a branch</strong> → <code>main</code> → <code>/docs</code> and click <strong>Save</strong>.</li>
-          </ol>
         </div>
       </div>
     </section>
