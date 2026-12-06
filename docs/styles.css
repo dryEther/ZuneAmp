@@ -1,0 +1,1249 @@
+/* ==========================================================================
+   ZuneAmp Immersive Showcase — Authentic Zune HD / Metro + DuneAmp Theme CSS
+   ========================================================================== */
+
+:root,
+html[data-skin="zune"] {
+  --bg: #07090e;
+  --bg-deep: #0b0e15;
+  --surface: rgba(17, 21, 31, 0.78);
+  --surface-strong: rgba(20, 25, 38, 0.94);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-bright: rgba(255, 255, 255, 0.22);
+  --text: #f5f7fc;
+  --text-muted: #98a2b8;
+  --text-dim: #616b80;
+  --accent-1: #ff0084;
+  --accent-2: #ff3d47;
+  --accent-3: #ff6b00;
+  --plex-gold: #e5a00d;
+  --telemetry: #ff66b5;
+  --radius: 10px;
+  --tile-clip: none;
+  --glow-1: rgba(255, 0, 132, 0.24);
+  --glow-2: rgba(255, 107, 0, 0.18);
+}
+
+html[data-skin="dune"] {
+  --bg: #070504;
+  --bg-deep: #0b0806;
+  --surface: rgba(24, 18, 13, 0.84);
+  --surface-strong: rgba(30, 22, 16, 0.95);
+  --border: rgba(223, 168, 88, 0.16);
+  --border-bright: rgba(0, 216, 255, 0.42);
+  --text: #f7efe2;
+  --text-muted: #b8a48c;
+  --text-dim: #7b6955;
+  --accent-1: #e05a1b;
+  --accent-2: #dfa858;
+  --accent-3: #00d8ff;
+  --plex-gold: #dfa858;
+  --telemetry: #00d8ff;
+  --radius: 4px;
+  --tile-clip: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 16px 100%, 0 calc(100% - 16px));
+  --glow-1: rgba(224, 90, 27, 0.26);
+  --glow-2: rgba(0, 216, 255, 0.15);
+}
+
+.grad-stop-1 { stop-color: var(--accent-1); transition: stop-color 0.55s ease; }
+.grad-stop-2 { stop-color: var(--accent-2); transition: stop-color 0.55s ease; }
+.grad-stop-3 { stop-color: var(--accent-3); transition: stop-color 0.55s ease; }
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--bg-deep);
+  color: var(--text);
+  font-family: 'Outfit', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background: radial-gradient(120% 90% at 15% 0%, rgba(255, 255, 255, 0.025), transparent 55%),
+              var(--bg-deep);
+  min-height: 100vh;
+  overflow-x: hidden;
+  transition: background-color 0.6s cubic-bezier(0.22, 1, 0.36, 1), color 0.5s ease;
+}
+
+/* ==========================================================================
+   Cinematic Plex-to-Z Launch Intro Overlay
+   ========================================================================== */
+.intro-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  pointer-events: auto;
+}
+
+.intro-overlay.hidden {
+  display: none;
+  pointer-events: none;
+}
+
+#intro-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.intro-skip-hint {
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.36);
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+/* Underlying app scales smoothly forward as the Z zooms past the camera */
+.app-shell {
+  transform-origin: center 24vh;
+  transition: transform 0.12s linear;
+  position: relative;
+  z-index: 2;
+}
+
+/* ==========================================================================
+   Ambient Zune Panorama Watermarks & Breathing Orbs
+   ========================================================================== */
+.ambient-stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ambient-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(110px);
+  transition: background 0.8s ease;
+  will-change: transform;
+}
+
+.orb-primary {
+  width: 58vw;
+  height: 58vw;
+  max-width: 780px;
+  max-height: 780px;
+  top: -18vh;
+  left: -14vw;
+  background: radial-gradient(circle, var(--glow-1), transparent 70%);
+  animation: orbDriftA 18s ease-in-out infinite alternate;
+}
+
+.orb-secondary {
+  width: 52vw;
+  height: 52vw;
+  max-width: 700px;
+  max-height: 700px;
+  bottom: -22vh;
+  right: -12vw;
+  background: radial-gradient(circle, var(--glow-2), transparent 70%);
+  animation: orbDriftB 22s ease-in-out infinite alternate;
+}
+
+@keyframes orbDriftA {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(6vw, 8vh, 0) scale(1.12); }
+}
+
+@keyframes orbDriftB {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-7vw, -6vh, 0) scale(1.15); }
+}
+
+.ambient-watermark {
+  position: absolute;
+  white-space: nowrap;
+  font-size: clamp(68px, 12vw, 172px);
+  font-weight: 200;
+  letter-spacing: -0.04em;
+  color: rgba(255, 255, 255, 0.025);
+  user-select: none;
+}
+
+.watermark-top {
+  top: 8vh;
+  left: -4vw;
+  animation: marqueeLeft 42s linear infinite alternate;
+}
+
+.watermark-bottom {
+  bottom: 4vh;
+  right: -4vw;
+  animation: marqueeRight 48s linear infinite alternate;
+}
+
+@keyframes marqueeLeft {
+  from { transform: translateX(0); }
+  to { transform: translateX(-14vw); }
+}
+
+@keyframes marqueeRight {
+  from { transform: translateX(0); }
+  to { transform: translateX(14vw); }
+}
+
+/* ==========================================================================
+   Topbar & Iconic Zune Lowercase Panoramic Pivot Header
+   ========================================================================== */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: linear-gradient(180deg, rgba(11, 14, 21, 0.92) 0%, rgba(11, 14, 21, 0.72) 78%, transparent 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--border);
+}
+
+html[data-skin="dune"] .topbar {
+  background: linear-gradient(180deg, rgba(11, 8, 6, 0.94) 0%, rgba(11, 8, 6, 0.76) 78%, transparent 100%);
+}
+
+.topbar-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 14px 24px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--text);
+}
+
+.brand-text {
+  font-size: 22px;
+  font-weight: 300;
+  letter-spacing: -0.03em;
+}
+
+.brand-text strong {
+  font-weight: 600;
+  background: linear-gradient(120deg, var(--accent-1), var(--accent-2), var(--accent-3));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.skin-pill {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.skin-pill-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.skin-pill-btn.active {
+  color: #fff;
+  background: linear-gradient(120deg, var(--accent-1), var(--accent-2));
+  box-shadow: 0 4px 16px var(--glow-1);
+}
+
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.25s ease, background 0.25s ease, transform 0.2s ease;
+}
+
+.ghost-btn:hover {
+  border-color: var(--border-bright);
+  background: rgba(255, 255, 255, 0.07);
+  transform: translateY(-1px);
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-1);
+  box-shadow: 0 0 10px var(--accent-1);
+}
+
+/* Panoramic Zune Pivot Navigation */
+.pivot-nav {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 2px 24px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pivot-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.pivot-track {
+  display: inline-flex;
+  align-items: baseline;
+  gap: clamp(20px, 3.6vw, 44px);
+}
+
+.pivot-item {
+  position: relative;
+  text-decoration: none;
+  font-size: clamp(20px, 2.8vw, 32px);
+  font-weight: 200;
+  letter-spacing: -0.03em;
+  color: var(--text-dim);
+  white-space: nowrap;
+  padding-bottom: 4px;
+  transition: color 0.3s ease, transform 0.3s ease;
+}
+
+.pivot-item:hover {
+  color: var(--text-muted);
+}
+
+.pivot-item.active {
+  color: var(--text);
+  font-weight: 300;
+}
+
+.pivot-item.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent-1), var(--accent-3));
+  border-radius: 2px;
+}
+
+/* ==========================================================================
+   Shared Panel Layout
+   ========================================================================== */
+.panel {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: clamp(56px, 8vh, 96px) 24px;
+  scroll-margin-top: 128px;
+}
+
+.section-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  margin-bottom: 38px;
+}
+
+.section-index {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--telemetry);
+  padding-top: 12px;
+}
+
+.section-title {
+  font-size: clamp(34px, 5vw, 56px);
+  font-weight: 200;
+  letter-spacing: -0.035em;
+  line-height: 1.04;
+}
+
+.section-subtitle {
+  margin-top: 8px;
+  font-size: 17px;
+  font-weight: 300;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Section 1: Hero & Interactive ZuneAmp Player Deck
+   ========================================================================== */
+.hero-section {
+  padding-top: clamp(34px, 5vh, 64px);
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: clamp(32px, 5vw, 64px);
+  align-items: center;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  color: var(--telemetry);
+  margin-bottom: 20px;
+}
+
+.eyebrow-bar {
+  width: 28px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent-1), var(--accent-3));
+}
+
+.hero-title {
+  font-size: clamp(54px, 8vw, 96px);
+  font-weight: 200;
+  letter-spacing: -0.045em;
+  line-height: 0.95;
+  margin-bottom: 24px;
+}
+
+.gradient-word {
+  font-weight: 600;
+  background: linear-gradient(120deg, var(--accent-1), var(--accent-2), var(--accent-3));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero-lead {
+  font-size: clamp(16px, 1.8vw, 19px);
+  font-weight: 300;
+  line-height: 1.65;
+  color: var(--text-muted);
+  max-width: 540px;
+  margin-bottom: 26px;
+}
+
+.hero-lead strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.telemetry-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 32px;
+}
+
+.tele-chip {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.primary-cta,
+.secondary-cta {
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 500;
+  padding: 13px 24px;
+  border-radius: var(--radius);
+  transition: transform 0.22s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.primary-cta {
+  color: #fff;
+  background: linear-gradient(125deg, var(--accent-1), var(--accent-2), var(--accent-3));
+  box-shadow: 0 10px 30px var(--glow-1);
+}
+
+.primary-cta:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 36px var(--glow-1);
+}
+
+.secondary-cta {
+  color: var(--text);
+  border: 1px solid var(--border-bright);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.secondary-cta:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+/* Interactive ZuneAmp Player Deck */
+.player-stage {
+  display: flex;
+  justify-content: center;
+}
+
+.zune-device {
+  width: 100%;
+  max-width: 420px;
+  padding: 20px;
+  border-radius: calc(var(--radius) + 8px);
+  clip-path: var(--tile-clip);
+  background: linear-gradient(160deg, var(--surface-strong), rgba(9, 11, 18, 0.96));
+  border: 1px solid var(--border-bright);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65), 0 0 60px var(--glow-1);
+  transition: box-shadow 0.6s ease, border-color 0.5s ease, border-radius 0.5s ease;
+}
+
+.device-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.status-codec {
+  color: var(--text-muted);
+}
+
+.status-dac {
+  color: var(--telemetry);
+  padding: 3px 7px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+}
+
+.deck-pivot-mini {
+  display: flex;
+  gap: 16px;
+  font-size: 20px;
+  font-weight: 200;
+  letter-spacing: -0.02em;
+  color: var(--text-dim);
+  margin-bottom: 14px;
+}
+
+.deck-pivot-mini .mini-active {
+  color: var(--text);
+  font-weight: 400;
+}
+
+.artwork-frame {
+  position: relative;
+  height: 214px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+  background: #090b12;
+}
+
+.artwork-bg {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 26% 30%, var(--accent-1), transparent 56%),
+    radial-gradient(circle at 80% 72%, var(--accent-3), transparent 54%),
+    linear-gradient(135deg, #101524 0%, #090b12 100%);
+  opacity: 0.72;
+  transition: background 0.7s ease;
+}
+
+.artwork-vinyl-ring {
+  position: absolute;
+  width: 190px;
+  height: 190px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+#spectrum-canvas {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.artwork-overlay-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: rgba(7, 9, 14, 0.74);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--text);
+}
+
+.badge-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-2);
+  box-shadow: 0 0 8px var(--accent-2);
+}
+
+.track-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.track-name {
+  font-size: 24px;
+  font-weight: 400;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.track-artist {
+  font-size: 13px;
+  font-weight: 300;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--accent-1);
+  font-size: 17px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.icon-btn:hover {
+  transform: scale(1.08);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.icon-btn[aria-pressed="false"] {
+  color: var(--text-dim);
+}
+
+.scrubber-wrap {
+  margin-bottom: 14px;
+}
+
+#deck-scrubber {
+  width: 100%;
+  accent-color: var(--accent-1);
+  cursor: pointer;
+  height: 4px;
+}
+
+.scrubber-times {
+  display: flex;
+  justify-content: space-between;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
+.transport-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  margin-bottom: 16px;
+}
+
+.transport-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 16px;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.transport-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  transform: scale(1.06);
+}
+
+.transport-play-btn {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: none;
+  background: linear-gradient(135deg, var(--accent-1), var(--accent-2), var(--accent-3));
+  color: #fff;
+  font-size: 20px;
+  cursor: pointer;
+  box-shadow: 0 8px 26px var(--glow-1);
+  transition: transform 0.2s ease, box-shadow 0.25s ease;
+}
+
+.transport-play-btn:hover {
+  transform: scale(1.07);
+}
+
+.deck-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.deck-chip {
+  flex: 1 1 auto;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  padding: 7px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.22s ease;
+}
+
+.deck-chip.active {
+  color: var(--text);
+  border-color: var(--accent-1);
+  background: rgba(255, 0, 132, 0.12);
+}
+
+html[data-skin="dune"] .deck-chip.active {
+  background: rgba(224, 90, 27, 0.18);
+}
+
+/* ==========================================================================
+   Section 2: Zune Metro Kinetic Tile Wall
+   ========================================================================== */
+.metro-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.metro-tile {
+  position: relative;
+  padding: 26px;
+  border-radius: var(--radius);
+  clip-path: var(--tile-clip);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  transition: border-color 0.3s ease, transform 0.16s ease-out, box-shadow 0.3s ease;
+  will-change: transform;
+}
+
+.metro-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), var(--glow-1), transparent 60%);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.metro-tile:hover {
+  border-color: var(--border-bright);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
+}
+
+.metro-tile:hover::before {
+  opacity: 1;
+}
+
+.tile-wide {
+  grid-column: span 2;
+}
+
+.tile-kicker {
+  display: inline-block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--telemetry);
+  margin-bottom: 12px;
+}
+
+.metro-tile h3 {
+  font-size: 22px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  margin-bottom: 10px;
+}
+
+.metro-tile p {
+  font-size: 14.5px;
+  font-weight: 300;
+  line-height: 1.62;
+  color: var(--text-muted);
+}
+
+.tile-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.tile-meta-row span {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  padding: 4px 10px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   Section 3: Interactive Audiophile Signal Chain
+   ========================================================================== */
+.signal-controls {
+  display: inline-flex;
+  gap: 10px;
+  margin-bottom: 28px;
+  flex-wrap: wrap;
+}
+
+.signal-mode-btn {
+  padding: 10px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.signal-mode-btn.active {
+  color: #fff;
+  border-color: var(--accent-1);
+  background: linear-gradient(125deg, var(--accent-1), var(--accent-2));
+  box-shadow: 0 6px 22px var(--glow-1);
+}
+
+.signal-pipeline {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.pipe-node {
+  padding: 20px 18px;
+  border-radius: var(--radius);
+  clip-path: var(--tile-clip);
+  background: var(--surface);
+  border: 1px solid var(--border-bright);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pipe-step {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: var(--telemetry);
+}
+
+.pipe-node strong {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.pipe-node small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.pipe-wire {
+  position: relative;
+  width: 44px;
+  height: 2px;
+  background: var(--border-bright);
+  overflow: hidden;
+}
+
+.wire-pulse {
+  position: absolute;
+  top: -1px;
+  left: -40%;
+  width: 40%;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, var(--accent-1), var(--accent-3));
+  animation: signalTravel 1.6s linear infinite;
+}
+
+.wire-pulse.delay-1 { animation-delay: 0.4s; }
+.wire-pulse.delay-2 { animation-delay: 0.8s; }
+
+@keyframes signalTravel {
+  from { left: -45%; }
+  to { left: 115%; }
+}
+
+.signal-readout-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  padding: 18px 22px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.readout-label {
+  display: block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+
+.signal-readout-bar strong {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  color: var(--telemetry);
+}
+
+/* ==========================================================================
+   Section 4: Customization Packs Live Switcher
+   ========================================================================== */
+.skins-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.skin-card {
+  padding: 28px;
+  border-radius: var(--radius);
+  clip-path: var(--tile-clip);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease, transform 0.25s ease;
+}
+
+.skin-card.active {
+  border-color: var(--accent-1);
+  box-shadow: 0 18px 46px var(--glow-1);
+}
+
+.skin-swatches {
+  display: flex;
+  gap: 8px;
+}
+
+.skin-swatches span {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.skin-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.skin-card h3 {
+  font-size: 24px;
+  font-weight: 400;
+}
+
+.skin-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--telemetry);
+}
+
+.skin-card p {
+  font-size: 15px;
+  font-weight: 300;
+  line-height: 1.62;
+  color: var(--text-muted);
+  flex: 1;
+}
+
+.skin-apply-btn {
+  align-self: flex-start;
+  padding: 10px 20px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-bright);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.skin-card.active .skin-apply-btn {
+  border-color: transparent;
+  background: linear-gradient(125deg, var(--accent-1), var(--accent-2));
+  color: #fff;
+}
+
+/* ==========================================================================
+   Section 5: Build & GitHub Pages Hosting Guide
+   ========================================================================== */
+.start-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.code-card {
+  padding: 24px;
+  border-radius: var(--radius);
+  clip-path: var(--tile-clip);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.code-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--telemetry);
+  margin-bottom: 16px;
+}
+
+.code-lang {
+  color: var(--text-dim);
+}
+
+.code-card pre {
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px;
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #e6ecf8;
+}
+
+.host-steps {
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 300;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.host-steps strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.host-steps code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--telemetry);
+}
+
+/* ==========================================================================
+   Footer
+   ========================================================================== */
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 30px 24px 42px;
+  position: relative;
+  z-index: 2;
+}
+
+.footer-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.footer-wordmark {
+  font-size: 20px;
+  font-weight: 300;
+}
+
+.footer-wordmark strong {
+  font-weight: 600;
+  color: var(--accent-1);
+}
+
+.footer-note {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+/* ==========================================================================
+   Responsive Breakpoints
+   ========================================================================== */
+@media (max-width: 980px) {
+  .hero-grid,
+  .skins-grid,
+  .start-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .metro-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tile-wide {
+    grid-column: span 2;
+  }
+
+  .signal-pipeline {
+    grid-template-columns: 1fr;
+  }
+
+  .pipe-wire {
+    width: 2px;
+    height: 28px;
+    margin: 0 auto;
+  }
+
+  .wire-pulse {
+    width: 4px;
+    height: 45%;
+    left: -1px;
+    top: -45%;
+    animation: signalTravelVertical 1.5s linear infinite;
+  }
+
+  @keyframes signalTravelVertical {
+    from { top: -45%; }
+    to { top: 115%; }
+  }
+
+  .signal-readout-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .metro-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .tile-wide {
+    grid-column: span 1;
+  }
+
+  .topbar-inner {
+    flex-wrap: wrap;
+  }
+
+  .ghost-btn {
+    padding: 6px 10px;
+    font-size: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-orb,
+  .ambient-watermark,
+  .wire-pulse {
+    animation: none !important;
+  }
+}

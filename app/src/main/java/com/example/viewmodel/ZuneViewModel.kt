@@ -744,7 +744,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
         com.example.ui.theme.ZuneThemeColorController.setSkinMode(_playbackSettings.value.activeSkinMode)
         playerManager.updatePlaybackSettings(_playbackSettings.value)
-        checkProjectRepoCustomizationPacks()
+        loadInstalledCustomizationPacks()
 
         registerNetworkConnectivityObserver(application)
         observeOfflineMetadataCacheFlow()
@@ -2663,6 +2663,30 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun loadInstalledCustomizationPacks() {
+        viewModelScope.launch {
+            customizationPackManager.loadInstalledPacksFromDisk(
+                activeSkinMode = _playbackSettings.value.activeSkinMode
+            )
+            val installedOnDisk = customizationPackManager.getInstalledPackIdsOnDisk()
+            val current = _playbackSettings.value
+            if (current.installedSkinPackIds != installedOnDisk) {
+                val safeSkin = if (current.activeSkinMode.isBuiltInDefault || installedOnDisk.contains(current.activeSkinMode.id)) {
+                    current.activeSkinMode
+                } else {
+                    com.example.model.AppSkinMode.ZUNE_CLASSIC
+                }
+                updatePlaybackSettings(
+                    current.copy(
+                        installedSkinPackIds = installedOnDisk,
+                        activeSkinMode = safeSkin,
+                        selectedAtmosphere = current.selectedAtmosphere.mapToSkin(safeSkin)
+                    )
+                )
+            }
+        }
+    }
+
     fun checkProjectRepoCustomizationPacks() {
         viewModelScope.launch {
             customizationPackManager.checkProjectRepositoryForPacks(
@@ -2671,7 +2695,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadCustomizationPack(packId: String, autoEnable: Boolean = true) {
+    fun downloadCustomizationPack(packId: String, autoEnable: Boolean = false) {
         viewModelScope.launch {
             val result = customizationPackManager.downloadAndInstallPack(
                 packId = packId,
@@ -2679,20 +2703,21 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 atmosphereSoundPackRepository = com.example.data.player.AtmosphereSoundPackRepository(getApplication())
             )
             if (result.isSuccess) {
-                val updatedInstalled = _playbackSettings.value.installedSkinPackIds + packId
+                val current = _playbackSettings.value
+                val updatedInstalled = current.installedSkinPackIds + packId
                 val targetSkin = if (autoEnable) {
                     com.example.model.AppSkinMode.fromId(packId)
                 } else {
-                    _playbackSettings.value.activeSkinMode
+                    current.activeSkinMode
                 }
-                val currentAtm = _playbackSettings.value.selectedAtmosphere
-                val nextAtm = if (targetSkin == com.example.model.AppSkinMode.DUNE_ARRAKIS && currentAtm == com.example.model.AtmosphereType.NONE) {
+                val currentAtm = current.selectedAtmosphere
+                val nextAtm = if (autoEnable && targetSkin == com.example.model.AppSkinMode.DUNE_ARRAKIS && currentAtm == com.example.model.AtmosphereType.NONE) {
                     com.example.model.AtmosphereType.CORIOLIS_SPICE_STORM
                 } else {
                     currentAtm.mapToSkin(targetSkin)
                 }
                 updatePlaybackSettings(
-                    _playbackSettings.value.copy(
+                    current.copy(
                         installedSkinPackIds = updatedInstalled,
                         activeSkinMode = targetSkin,
                         selectedAtmosphere = nextAtm

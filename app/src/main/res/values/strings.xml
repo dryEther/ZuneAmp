@@ -34,5 +34,9 @@
     <string name="settings_usb_dac_unplug_pause_title">Pause on USB DAC Unplug</string>
     <string name="settings_usb_dac_unplug_pause_subtitle">Automatically pause playback if an active USB DAC is disconnected to prevent sudden speaker output</string>
     <string name="usb_dac_signal_console_title">USB DAC &amp; BIT-PERFECT SIGNAL CHAIN</string>
+    <string name="customization_packs_title">Customization Packs</string>
+    <string name="customization_packs_reload_cd">Reload customization packs</string>
+    <string name="customization_packs_apply">Apply</string>
+    <string name="customization_packs_zune_brief">Classic dark typography with vibrant accents and nature soundscapes.</string>
 </resources>
 

@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="zune">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="ZuneAmp — A Zune HD–inspired audiophile music player for Plex and Plexamp with panoramic typography, bit-perfect USB DAC audio, 3D binaural atmospheres, and on-demand customization packs." />
+  <meta name="theme-color" content="#0B0E15" />
+  <title>zuneamp — Zune-Inspired Music Player for Plex</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@200;300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Full-screen Plex-to-Z 3D Flip + Netflix Zoom-In Launch Intro -->
+  <div id="intro-overlay" class="intro-overlay" role="button" tabindex="0" aria-label="Skip ZuneAmp launch animation">
+    <canvas id="intro-canvas"></canvas>
+    <span class="intro-skip-hint">tap anywhere to enter</span>
+  </div>
+
+  <!-- Atmospheric Zune Panorama Background -->
+  <div class="ambient-stage" aria-hidden="true">
+    <div class="ambient-orb orb-primary"></div>
+    <div class="ambient-orb orb-secondary"></div>
+    <div class="ambient-watermark watermark-top">now playing &nbsp; collection &nbsp; sonic dj &nbsp; atmospheres</div>
+    <div class="ambient-watermark watermark-bottom">bit-perfect &nbsp; usb dac &nbsp; plex delta sync &nbsp; zuneamp</div>
+  </div>
+
+  <!-- Top Minimal Utility Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#now-playing" class="brand-mark" aria-label="ZuneAmp Home">
+        <svg class="brand-z-svg" viewBox="0 0 100 100" width="32" height="32" aria-hidden="true">
+          <defs>
+            <linearGradient id="navZGrad" x1="15%" y1="15%" x2="85%" y2="85%">
+              <stop offset="0%" class="grad-stop-1" />
+              <stop offset="50%" class="grad-stop-2" />
+              <stop offset="100%" class="grad-stop-3" />
+            </linearGradient>
+          </defs>
+          <rect width="100" height="100" rx="22" fill="#0B0E15" stroke="rgba(255,255,255,0.12)" stroke-width="2" />
+          <path d="M 18 16 L 82 16 L 82 30.5 L 40 69.5 L 82 69.5 L 82 84 L 18 84 L 18 69.5 L 60 30.5 L 18 30.5 Z" fill="url(#navZGrad)" />
+        </svg>
+        <span class="brand-text">zune<strong>amp</strong></span>
+      </a>
+
+      <div class="topbar-controls">
+        <div class="skin-pill" role="group" aria-label="Switch live showcase theme">
+          <button type="button" class="skin-pill-btn active" data-set-skin="zune">ZuneAmp</button>
+          <button type="button" class="skin-pill-btn" data-set-skin="dune">DuneAmp</button>
+        </div>
+
+        <button type="button" id="replay-intro-btn" class="ghost-btn" title="Replay Plex-to-Z launch animation">
+          <span class="pulse-dot"></span>
+          replay intro
+        </button>
+      </div>
+    </div>
+
+    <!-- Iconic Zune Panoramic Pivot Bar -->
+    <nav class="pivot-nav" aria-label="Primary panoramic sections">
+      <div class="pivot-track" id="pivot-track">
+        <a href="#now-playing" class="pivot-item active" data-section="now-playing">now playing</a>
+        <a href="#features" class="pivot-item" data-section="features">features</a>
+        <a href="#signal-chain" class="pivot-item" data-section="signal-chain">signal chain</a>
+        <a href="#skins" class="pivot-item" data-section="skins">skins</a>
+        <a href="#get-started" class="pivot-item" data-section="get-started">get started</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="app-shell" class="app-shell">
+    <!-- SECTION 1: NOW PLAYING HERO + INTERACTIVE PLAYER DECK -->
+    <section id="now-playing" class="panel hero-section">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-bar"></span>
+            <span id="skin-eyebrow">ZUNE METRO ARCHITECTURE • FOR PLEX &amp; PLEXAMP</span>
+          </div>
+
+          <h1 class="hero-title">
+            music,<br />
+            <span class="gradient-word">felt</span> again.
+          </h1>
+
+          <p class="hero-lead">
+            The timeless panoramic typography and living artist backdrops of Zune HD—rebuilt in
+            <strong>Kotlin &amp; Jetpack Compose</strong> around a resilient Plex lossless streaming engine,
+            Android 14+ USB DAC bit-perfect routing, and 3D binaural soundscapes.
+          </p>
+
+          <div class="telemetry-strip">
+            <span class="tele-chip">FLAC 24-bit / 96 kHz</span>
+            <span class="tele-chip">0.0 dB Unity Bypass</span>
+            <span class="tele-chip">Plex Delta Sync</span>
+            <span class="tele-chip">Android 7.0 – 16</span>
+          </div>
+
+          <div class="hero-actions">
+            <a href="#signal-chain" class="primary-cta">inspect signal chain</a>
+            <a href="#skins" class="secondary-cta">preview customization packs</a>
+          </div>
+        </div>
+
+        <!-- Interactive ZuneAmp Live Player Deck -->
+        <div class="player-stage">
+          <div class="zune-device" id="zune-device">
+            <div class="device-status-bar">
+              <span class="status-codec" id="deck-codec">FLAC • 24-BIT / 96 KHZ • DIRECT</span>
+              <span class="status-dac" id="deck-dac-pill">USB DAC LOCKED</span>
+            </div>
+
+            <div class="deck-pivot-mini">
+              <span class="mini-active">now playing</span>
+              <span>up next</span>
+              <span>lyrics</span>
+            </div>
+
+            <!-- Interactive Artwork & Live Spectrum -->
+            <div class="artwork-frame" id="artwork-frame">
+              <div class="artwork-bg" id="artwork-bg"></div>
+              <div class="artwork-vinyl-ring"></div>
+              <canvas id="spectrum-canvas" width="480" height="220" aria-label="Live audio frequency visualizer"></canvas>
+              <div class="artwork-overlay-badge">
+                <span class="badge-live-dot"></span>
+                <span id="deck-dj-label">SONIC SAGE DJ</span>
+              </div>
+            </div>
+
+            <!-- Track Info -->
+            <div class="track-meta">
+              <div class="track-titles">
+                <h2 class="track-name" id="deck-title">midnight telemetry</h2>
+                <p class="track-artist" id="deck-artist">sietch acoustic ensemble — obsidian sessions</p>
+              </div>
+              <button type="button" id="deck-heart-btn" class="icon-btn" aria-label="Favorite track" aria-pressed="true">♥</button>
+            </div>
+
+            <!-- Scrubber -->
+            <div class="scrubber-wrap">
+              <input type="range" id="deck-scrubber" min="0" max="248" value="84" aria-label="Track position" />
+              <div class="scrubber-times">
+                <span id="deck-elapsed">1:24</span>
+                <span id="deck-bitrate-hint">2,840 kbps • 0.0 dB</span>
+                <span id="deck-duration">4:08</span>
+              </div>
+            </div>
+
+            <!-- Transport Controls -->
+            <div class="transport-row">
+              <button type="button" id="deck-prev-btn" class="transport-btn" aria-label="Previous track">⏮</button>
+              <button type="button" id="deck-play-btn" class="transport-play-btn" aria-label="Play or pause demo visualizer">
+                <span id="play-icon">▶</span>
+              </button>
+              <button type="button" id="deck-next-btn" class="transport-btn" aria-label="Next track">⏭</button>
+            </div>
+
+            <!-- Interactive Mode Switches Inside Deck -->
+            <div class="deck-toggles">
+              <button type="button" id="deck-dj-btn" class="deck-chip active">DJ: Sonic Sage</button>
+              <button type="button" id="deck-atmo-btn" class="deck-chip">3D: Rain on Glass</button>
+              <button type="button" id="deck-audio-btn" class="deck-chip" title="Toggle gentle Web Audio ambient synth">Synth: Off</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: ZUNE METRO FEATURE TILES -->
+    <section id="features" class="panel features-section">
+      <div class="section-header">
+        <span class="section-index">01</span>
+        <div>
+          <h2 class="section-title">engineered for listeners</h2>
+          <p class="section-subtitle">Metro clarity on the surface. Industrial-grade audio resilience underneath.</p>
+        </div>
+      </div>
+
+      <div class="metro-grid">
+        <article class="metro-tile tile-wide" data-tilt>
+          <span class="tile-kicker">PLEX NATIVE</span>
+          <h3>Instant Multi-Server &amp; Quick Delta Sync</h3>
+          <p>
+            Link via Plex PIN authentication, browse multiple libraries effortlessly, and sync only
+            what changed into an ultra-fast Room local catalog—even across tens of thousands of tracks.
+          </p>
+          <div class="tile-meta-row">
+            <span>PIN OAuth</span>
+            <span>Room Local Index</span>
+            <span>Delta Updates</span>
+          </div>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">ADAPTIVE TRANSIT</span>
+          <h3>Smart 5G+ Quality Recovery</h3>
+          <p>
+            Switches gracefully when leaving Wi-Fi and actively probes cellular throughput to step
+            back up to lossless FLAC as soon as 5G+ bandwidth recovers.
+          </p>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">GAP-FREE QUEUES</span>
+          <h3>Bulletproof Sonic DJ Playback</h3>
+          <p>
+            Accurate server-side offset seeking, proactive track preparation, and resilient DJ queue
+            advancement keep endless mixes flowing without stalls.
+          </p>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">HARDWARE AUDIO</span>
+          <h3>Bit-Perfect &amp; USB DAC Routing</h3>
+          <p>
+            Direct 1:1 source streaming locked at 0.0 dB unity gain, Android 14+ USB DAC mixer
+            negotiation, and instant auto-pause when a DAC is unplugged.
+          </p>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">SPATIAL LAYER</span>
+          <h3>3D Binaural Atmosphere Engine</h3>
+          <p>
+            Blend procedural ambient layers—from Rain on Glass to Arrakis Coriolis Storms—beneath
+            your music, automatically bypassed when Bit-Perfect mode engages.
+          </p>
+        </article>
+
+        <article class="metro-tile tile-wide" data-tilt>
+          <span class="tile-kicker">EVERYWHERE CONTROL</span>
+          <h3>Lock Screen, Notification Player &amp; Wear OS</h3>
+          <p>
+            Full Android MediaSession bridge delivering rich lock screen art, notification scrubbing,
+            and custom Heart, Shuffle, and Repeat controls straight to paired smartwatches and headsets.
+          </p>
+          <div class="tile-meta-row">
+            <span>MediaSession</span>
+            <span>Watch Actions</span>
+            <span>Sealed Offline Cache</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECTION 3: INTERACTIVE AUDIOPHILE SIGNAL CHAIN -->
+    <section id="signal-chain" class="panel signal-section">
+      <div class="section-header">
+        <span class="section-index">02</span>
+        <div>
+          <h2 class="section-title">transparent signal chain</h2>
+          <p class="section-subtitle">Toggle between pure audiophile bypass and adaptive mobile listening.</p>
+        </div>
+      </div>
+
+      <div class="signal-controls">
+        <button type="button" class="signal-mode-btn active" data-signal-mode="bitperfect">
+          Bit-Perfect USB DAC
+        </button>
+        <button type="button" class="signal-mode-btn" data-signal-mode="adaptive">
+          Adaptive 5G+ &amp; 3D Atmosphere
+        </button>
+      </div>
+
+      <div class="signal-pipeline" id="signal-pipeline">
+        <div class="pipe-node active">
+          <span class="pipe-step">SRC</span>
+          <strong id="pipe-src-title">Plex Media Server</strong>
+          <small id="pipe-src-sub">FLAC 24-bit / 96 kHz Direct</small>
+        </div>
+
+        <div class="pipe-wire"><span class="wire-pulse"></span></div>
+
+        <div class="pipe-node active">
+          <span class="pipe-step">NET</span>
+          <strong id="pipe-net-title">1:1 Direct Stream</strong>
+          <small id="pipe-net-sub">Zero Transcoding • OkHttp</small>
+        </div>
+
+        <div class="pipe-wire"><span class="wire-pulse delay-1"></span></div>
+
+        <div class="pipe-node active" id="pipe-dsp-node">
+          <span class="pipe-step">DSP</span>
+          <strong id="pipe-dsp-title">0.0 dB Unity Bypass</strong>
+          <small id="pipe-dsp-sub">Crossfade &amp; Atmosphere Off</small>
+        </div>
+
+        <div class="pipe-wire"><span class="wire-pulse delay-2"></span></div>
+
+        <div class="pipe-node active">
+          <span class="pipe-step">OUT</span>
+          <strong id="pipe-out-title">USB Audio Class DAC</strong>
+          <small id="pipe-out-sub">Android 14+ Bit-Perfect Mixer</small>
+        </div>
+      </div>
+
+      <div class="signal-readout-bar">
+        <div><span class="readout-label">GAIN STAGE</span><strong id="readout-gain">0.0 dB LOCKED</strong></div>
+        <div><span class="readout-label">RESAMPLER</span><strong id="readout-resampler">BYPASSED</strong></div>
+        <div><span class="readout-label">UNPLUG GUARD</span><strong id="readout-guard">AUTO-PAUSE ARMED</strong></div>
+        <div><span class="readout-label">BINAURAL LAYER</span><strong id="readout-binaural">MUTED (PURE)</strong></div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: LIVE CUSTOMIZATION PACKS -->
+    <section id="skins" class="panel skins-section">
+      <div class="section-header">
+        <span class="section-index">03</span>
+        <div>
+          <h2 class="section-title">customization packs</h2>
+          <p class="section-subtitle">Click either pack below to transform this entire page in real time.</p>
+        </div>
+      </div>
+
+      <div class="skins-grid">
+        <article class="skin-card active" data-skin-card="zune">
+          <div class="skin-swatches">
+            <span style="background:#0B0E15"></span>
+            <span style="background:#FF0084"></span>
+            <span style="background:#FF3D47"></span>
+            <span style="background:#FF6B00"></span>
+          </div>
+          <div class="skin-card-header">
+            <h3>ZuneAmp Classic</h3>
+            <span class="skin-badge">Built-In Default</span>
+          </div>
+          <p>
+            Deep OLED obsidian canvas, luminous magenta-to-orange gradients, ultra-light Swiss Metro
+            typography, and relaxing nature soundscapes.
+          </p>
+          <button type="button" class="skin-apply-btn" data-set-skin="zune">Applied</button>
+        </article>
+
+        <article class="skin-card" data-skin-card="dune">
+          <div class="skin-swatches">
+            <span style="background:#0B0806"></span>
+            <span style="background:#E05A1B"></span>
+            <span style="background:#DFA858"></span>
+            <span style="background:#00D8FF"></span>
+          </div>
+          <div class="skin-card-header">
+            <h3>DuneAmp: Arrakis Field Deck</h3>
+            <span class="skin-badge">Downloadable Pack</span>
+          </div>
+          <p>
+            Sietch basalt &amp; spice mélange palette, high-contrast Water of Life poison-blue
+            telemetry, chamfered ornithopter HUD framing, and 4 linked 3D Arrakis atmospheres.
+          </p>
+          <button type="button" class="skin-apply-btn" data-set-skin="dune">Apply Preview</button>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECTION 5: BUILD & FREE GITHUB PAGES HOSTING -->
+    <section id="get-started" class="panel start-section">
+      <div class="section-header">
+        <span class="section-index">04</span>
+        <div>
+          <h2 class="section-title">build &amp; host free</h2>
+          <p class="section-subtitle">Open source Android project with zero-cost GitHub Pages deployment built right in.</p>
+        </div>
+      </div>
+
+      <div class="start-grid">
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>BUILD ANDROID APK</span>
+            <span class="code-lang">GRADLE / KOTLIN</span>
+          </div>
+          <pre><code>git clone https://github.com/&lt;username&gt;/&lt;repo&gt;.git
+cd &lt;repo&gt;
+./gradlew :app:assembleDebug</code></pre>
+        </div>
+
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>HOST THIS WEBPAGE FOR FREE</span>
+            <span class="code-lang">GITHUB PAGES</span>
+          </div>
+          <ol class="host-steps">
+            <li>Push this project to a <strong>Public</strong> GitHub repository.</li>
+            <li>Open <strong>Settings → Pages</strong> in your repository.</li>
+            <li>Set Source to <strong>Deploy from a branch</strong> → <code>main</code> → <code>/docs</code> and click <strong>Save</strong>.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span class="footer-wordmark">zune<strong>amp</strong></span>
+      <span class="footer-note">Zune-inspired music player for Plex &amp; Plexamp • Kotlin • Jetpack Compose • Media3</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

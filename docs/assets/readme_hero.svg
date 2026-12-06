@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="ZuneAmp — Zune-Inspired Music Player for Plex">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#07090E"/>
+      <stop offset="55%" stop-color="#0B0E15"/>
+      <stop offset="100%" stop-color="#140A16"/>
+    </linearGradient>
+
+    <linearGradient id="zuneGrad" x1="15%" y1="10%" x2="88%" y2="90%">
+      <stop offset="0%" stop-color="#FF0084"/>
+      <stop offset="50%" stop-color="#FF3D47"/>
+      <stop offset="100%" stop-color="#FF6B00"/>
+    </linearGradient>
+
+    <linearGradient id="plexGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFC63A"/>
+      <stop offset="55%" stop-color="#E5A00D"/>
+      <stop offset="100%" stop-color="#C97A00"/>
+    </linearGradient>
+
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF0084" stop-opacity="0"/>
+      <stop offset="20%" stop-color="#FF0084" stop-opacity="1"/>
+      <stop offset="60%" stop-color="#FF6B00" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#E5A00D" stop-opacity="0"/>
+    </linearGradient>
+
+    <radialGradient id="ambientMagenta" cx="22%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#FF0084" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#FF3D47" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#0B0E15" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="ambientOrange" cx="82%" cy="35%" r="36%">
+      <stop offset="0%" stop-color="#FF6B00" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#E5A00D" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#0B0E15" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="sheenGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <clipPath id="zLogoClip">
+      <path d="M 118 118 L 282 118 L 282 156 L 176 254 L 282 254 L 282 292 L 118 292 L 118 254 L 224 156 L 118 156 Z"/>
+    </clipPath>
+
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Base Obsidian Canvas -->
+  <rect width="1200" height="420" rx="20" fill="url(#bgGrad)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#ambientMagenta)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#ambientOrange)"/>
+
+  <!-- Subtle Zune Metro Panorama Background Watermark -->
+  <text x="415" y="102" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="96" font-weight="200" letter-spacing="-3" fill="#FFFFFF" fill-opacity="0.035">now playing  collection  dj</text>
+  <text x="415" y="390" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="78" font-weight="200" letter-spacing="-2" fill="#FFFFFF" fill-opacity="0.03">bit-perfect  usb dac  atmospheres</text>
+
+  <!-- Subtle Structural Grid Hairlines -->
+  <line x1="360" y1="54" x2="360" y2="366" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+  <rect x="1" y="1" width="1198" height="418" rx="19" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+
+  <!-- Left Emblem Tile (ZuneAmp Z Logo with Animated Specular Sheen) -->
+  <g>
+    <rect x="76" y="76" width="248" height="248" rx="46" fill="#0D111A" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+
+    <!-- Subtle Plex Gold Ghost Arrow Behind Z -->
+    <polygon points="104,132 138,132 184,205 138,278 104,278 150,205" fill="url(#plexGold)" opacity="0.14">
+      <animate attributeName="opacity" values="0.10;0.24;0.10" dur="4.2s" repeatCount="indefinite"/>
+    </polygon>
+
+    <!-- Primary ZuneAmp Z Emblem -->
+    <path d="M 118 118 L 282 118 L 282 156 L 176 254 L 282 254 L 282 292 L 118 292 L 118 254 L 224 156 L 118 156 Z" fill="url(#zuneGrad)" filter="url(#softGlow)"/>
+
+    <!-- Sweeping Light Glint Across Z -->
+    <g clip-path="url(#zLogoClip)">
+      <rect x="-120" y="90" width="90" height="240" transform="skewX(-24)" fill="url(#sheenGrad)">
+        <animate attributeName="x" values="-120;420;420" keyTimes="0;0.42;1" dur="4.2s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+  </g>
+
+  <!-- Right Zune Metro Editorial Typography -->
+  <g transform="translate(415, 0)">
+    <!-- Pivot Header Hint -->
+    <text x="0" y="102" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="4" fill="#FF3D47">ZUNE METRO EDITION  •  FOR PLEX &amp; PLEXAMP</text>
+
+    <!-- Hero Lowercase Zune Display Wordmark -->
+    <text x="-4" y="190" font-family="'Segoe UI Light', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="86" font-weight="300" letter-spacing="-2.5" fill="#FFFFFF">zune<tspan fill="url(#zuneGrad)" font-weight="600">amp</tspan></text>
+
+    <!-- Tagline -->
+    <text x="0" y="236" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="300" fill="#B8C0D0">Iconic panoramic typography meets bit-perfect Plex hi-fi audio.</text>
+
+    <!-- Luminous Accent Divider -->
+    <rect x="0" y="262" width="660" height="2" fill="url(#accentLine)"/>
+
+    <!-- Feature Telemetry Strip -->
+    <g transform="translate(0, 296)" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="1.6">
+      <rect x="0" y="-18" width="134" height="28" rx="4" fill="#FF0084" fill-opacity="0.14" stroke="#FF0084" stroke-opacity="0.45"/>
+      <text x="67" y="1" text-anchor="middle" fill="#FF66B5">BIT-PERFECT</text>
+
+      <rect x="148" y="-18" width="114" height="28" rx="4" fill="#FF6B00" fill-opacity="0.14" stroke="#FF6B00" stroke-opacity="0.45"/>
+      <text x="205" y="1" text-anchor="middle" fill="#FF9E57">USB DAC</text>
+
+      <rect x="276" y="-18" width="142" height="28" rx="4" fill="#E5A00D" fill-opacity="0.14" stroke="#E5A00D" stroke-opacity="0.45"/>
+      <text x="347" y="1" text-anchor="middle" fill="#FFD166">PLEX DELTA SYNC</text>
+
+      <rect x="432" y="-18" width="154" height="28" rx="4" fill="#00D8FF" fill-opacity="0.12" stroke="#00D8FF" stroke-opacity="0.40"/>
+      <text x="509" y="1" text-anchor="middle" fill="#7CEBFF">SKIN PACKS + 3D</text>
+    </g>
+
+    <!-- Animated Spectrum Bars (Right-hand subtle kinetic audio equalizer) -->
+    <g transform="translate(614, 274)">
+      <rect x="0" y="6" width="5" height="22" rx="2" fill="#FF0084">
+        <animate attributeName="height" values="10;26;14;22;10" dur="1.4s" repeatCount="indefinite"/>
+        <animate attributeName="y" values="18;2;14;6;18" dur="1.4s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="11" y="2" width="5" height="26" rx="2" fill="#FF3D47">
+        <animate attributeName="height" values="24;8;28;12;24" dur="1.15s" repeatCount="indefinite"/>
+        <animate attributeName="y" values="4;20;0;16;4" dur="1.15s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="22" y="10" width="5" height="18" rx="2" fill="#FF6B00">
+        <animate attributeName="height" values="14;28;10;24;14" dur="1.3s" repeatCount="indefinite"/>
+        <animate attributeName="y" values="14;0;18;4;14" dur="1.3s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="33" y="4" width="5" height="24" rx="2" fill="#E5A00D">
+        <animate attributeName="height" values="20;10;26;16;20" dur="1.05s" repeatCount="indefinite"/>
+        <animate attributeName="y" values="8;18;2;12;8" dur="1.05s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="44" y="12" width="5" height="16" rx="2" fill="#00D8FF">
+        <animate attributeName="height" values="8;22;14;26;8" dur="1.5s" repeatCount="indefinite"/>
+        <animate attributeName="y" values="20;6;14;2;20" dur="1.5s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Bottom Caption -->
+    <text x="0" y="346" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#7D869B">Android  •  Kotlin  •  Jetpack Compose  •  Media3 ExoPlayer</text>
+  </g>
+</svg>

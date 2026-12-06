@@ -37,22 +37,35 @@ data class CustomizationPackCatalogEntry(
     val atmospheres: List<String>,
     val installState: CustomizationPackInstallState,
     val downloadProgress: Float = 0f,
-    val statusNote: String = ""
-)
+    val statusNote: String = "",
+    val installedVersion: String? = null,
+    val hasUpdateAvailable: Boolean = false
+) {
+    /** Concise display name shown in the Customization Packs list (e.g. "DuneAmp"). */
+    val displayName: String
+        get() = name.substringBefore(":").trim().ifBlank { name }
+
+    /** Short, non-technical summary shown only when an installed pack is expanded. */
+    val briefInfo: String
+        get() = when (skinMode) {
+            AppSkinMode.ZUNE_CLASSIC -> "Classic dark typography with vibrant accents and nature soundscapes."
+            AppSkinMode.DUNE_ARRAKIS -> "Warm desert basalt and spice theme with desert ambient soundscapes."
+        }
+}
 
 data class CustomizationPackRegistrySnapshot(
-    val repositorySourceLabel: String = "Connected Project GitHub Repo (customization_packs/registry.json)",
+    val repositorySourceLabel: String = "",
     val catalogVersion: Int = 1,
     val isCheckingRepo: Boolean = false,
-    val lastCheckedLabel: String = "Synced with Project Repository",
+    val hasCheckedCatalog: Boolean = false,
+    val lastCheckedLabel: String = "",
     val packs: List<CustomizationPackCatalogEntry> = emptyList(),
     val errorMessage: String? = null
 )
 
 /**
- * Discovers, downloads, installs, and manages optional skin & 3D binaural sound customization packs
- * directly from this project's connected GitHub repository (`customization_packs/registry.json`),
- * with zero-config fallback to the project's mirrored repository assets (`assets/customization_packs/`).
+ * Discovers, downloads, installs, updates, and removes optional theme & soundscape customization packs.
+ * Remote catalog discovery only runs when explicitly triggered by the user.
  */
 class CustomizationPackManager(
     private val context: Context
@@ -71,12 +84,99 @@ class CustomizationPackManager(
         return packDir.exists() && manifestFile.exists() && manifestFile.length() > 32L && receiptFile.exists()
     }
 
+    fun getInstalledPackVersionOnDisk(packId: String): String? {
+        val packDir = File(installedPacksRootDir, packId)
+        val receiptFile = File(packDir, "install_receipt.json")
+        if (receiptFile.exists()) {
+            val ver = runCatching {
+                JSONObject(receiptFile.readText()).optString("version", "").trim()
+            }.getOrNull()
+            if (!ver.isNullOrBlank()) return ver
+        }
+        val manifestFile = File(packDir, "skin_manifest.json")
+        if (manifestFile.exists()) {
+            val ver = runCatching {
+                JSONObject(manifestFile.readText()).optString("version", "").trim()
+            }.getOrNull()
+            if (!ver.isNullOrBlank()) return ver
+        }
+        return null
+    }
+
     fun getInstalledPackIdsOnDisk(): Set<String> {
         val children = installedPacksRootDir.listFiles() ?: return emptySet()
         return children
             .filter { it.isDirectory && isPackInstalledOnDisk(it.name) }
             .map { it.name }
             .toSet()
+    }
+
+    /**
+     * Loads only packs already installed on device storage without querying any remote catalog.
+     * Ensures undiscovered packs remain hidden until the user taps the Customization Packs reload button.
+     */
+    suspend fun loadInstalledPacksFromDisk(
+        activeSkinMode: AppSkinMode
+    ): CustomizationPackRegistrySnapshot = withContext(Dispatchers.IO) {
+        val installedIds = getInstalledPackIdsOnDisk()
+        val entries = installedIds.mapNotNull { packId ->
+            buildEntryFromInstalledDisk(packId, activeSkinMode)
+        }.sortedBy { it.displayName }
+
+        val updated = _registrySnapshot.value.copy(
+            isCheckingRepo = false,
+            packs = if (_registrySnapshot.value.hasCheckedCatalog) {
+                _registrySnapshot.value.packs
+            } else {
+                entries
+            },
+            errorMessage = null
+        )
+        _registrySnapshot.value = updated
+        updated
+    }
+
+    private fun buildEntryFromInstalledDisk(
+        packId: String,
+        activeSkinMode: AppSkinMode
+    ): CustomizationPackCatalogEntry? {
+        val packDir = File(installedPacksRootDir, packId)
+        val manifestFile = File(packDir, "skin_manifest.json")
+        if (!isPackInstalledOnDisk(packId)) return null
+        val manifestJson = runCatching { JSONObject(manifestFile.readText()) }.getOrNull() ?: return null
+        val skinMode = AppSkinMode.fromId(packId)
+        val installedVersion = getInstalledPackVersionOnDisk(packId) ?: manifestJson.optString("version", "1.0.0")
+        val paletteObj = manifestJson.optJSONObject("palette")
+        val soundPacksArr = manifestJson.optJSONArray("soundPacks") ?: JSONArray()
+        val atmospheresList = buildList {
+            for (j in 0 until soundPacksArr.length()) {
+                add(soundPacksArr.optString(j))
+            }
+        }
+        val state = if (activeSkinMode == skinMode) {
+            CustomizationPackInstallState.INSTALLED_ACTIVE
+        } else {
+            CustomizationPackInstallState.INSTALLED_INACTIVE
+        }
+        return CustomizationPackCatalogEntry(
+            id = packId,
+            skinMode = skinMode,
+            name = manifestJson.optString("name", skinMode.title),
+            version = installedVersion,
+            tagline = skinMode.subtitle,
+            description = "",
+            manifestPath = "customization_packs/$packId/skin_manifest.json",
+            estimatedSizeMb = 0.0,
+            primaryHex = paletteObj?.optString("spiceMelangePrimary", "#E05A1B") ?: "#E05A1B",
+            secondaryHex = paletteObj?.optString("ergSandstoneSecondary", "#DFA858") ?: "#DFA858",
+            highContrastAccentHex = paletteObj?.optString("waterOfLifePoisonBlue", "#00D8FF") ?: "#00D8FF",
+            atmospheres = atmospheresList,
+            installState = state,
+            downloadProgress = 1f,
+            statusNote = "",
+            installedVersion = installedVersion,
+            hasUpdateAvailable = false
+        )
     }
 
     suspend fun checkProjectRepositoryForPacks(
@@ -89,7 +189,7 @@ class CustomizationPackManager(
         )
 
         try {
-            val (registryJsonText, sourceLabel) = fetchProjectRepoText(
+            val (registryJsonText, _) = fetchProjectRepoText(
                 relativePath = "customization_packs/registry.json",
                 remoteBranchRawBaseUrl = remoteBranchRawBaseUrl
             )
@@ -123,7 +223,10 @@ class CustomizationPackManager(
                     ""
                 }
 
+                val remoteVersion = obj.optString("version", "1.0.0").trim().ifBlank { "1.0.0" }
                 val installedOnDisk = isPackInstalledOnDisk(id)
+                val installedVersion = if (installedOnDisk) getInstalledPackVersionOnDisk(id) else null
+                val hasUpdate = installedOnDisk && isNewerVersion(remoteVersion, installedVersion)
                 val state = when {
                     installedOnDisk && activeSkinMode == skinMode -> CustomizationPackInstallState.INSTALLED_ACTIVE
                     installedOnDisk -> CustomizationPackInstallState.INSTALLED_INACTIVE
@@ -135,7 +238,7 @@ class CustomizationPackManager(
                         id = id,
                         skinMode = skinMode,
                         name = obj.optString("name", obj.optString("title", skinMode.title)),
-                        version = obj.optString("version", "1.0.0"),
+                        version = remoteVersion,
                         tagline = obj.optString("tagline", obj.optString("subtitle", skinMode.subtitle)),
                         description = obj.optString("description", highlightsSummary),
                         manifestPath = obj.optString("manifestPath", "customization_packs/$id/skin_manifest.json"),
@@ -149,30 +252,28 @@ class CustomizationPackManager(
                         atmospheres = atmospheresList,
                         installState = state,
                         downloadProgress = if (installedOnDisk) 1f else 0f,
-                        statusNote = when (state) {
-                            CustomizationPackInstallState.INSTALLED_ACTIVE -> "Active Skin & 3D Sound Pack"
-                            CustomizationPackInstallState.INSTALLED_INACTIVE -> "Downloaded to Device • Ready to Enable"
-                            CustomizationPackInstallState.AVAILABLE_IN_REPO -> "Available in Project GitHub Repo"
-                            CustomizationPackInstallState.DOWNLOADING -> "Downloading..."
-                        }
+                        statusNote = "",
+                        installedVersion = installedVersion,
+                        hasUpdateAvailable = hasUpdate
                     )
                 )
             }
 
             val updated = CustomizationPackRegistrySnapshot(
-                repositorySourceLabel = sourceLabel,
+                repositorySourceLabel = "",
                 catalogVersion = catalogVersion,
                 isCheckingRepo = false,
-                lastCheckedLabel = "Synced • ${entries.size} customization pack(s) found",
+                hasCheckedCatalog = true,
+                lastCheckedLabel = "",
                 packs = entries,
                 errorMessage = null
             )
             _registrySnapshot.value = updated
             updated
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             val fallback = _registrySnapshot.value.copy(
                 isCheckingRepo = false,
-                errorMessage = "Repository check failed: ${e.message ?: "Unknown error"}"
+                errorMessage = "Unable to check right now."
             )
             _registrySnapshot.value = fallback
             fallback
@@ -186,23 +287,29 @@ class CustomizationPackManager(
         remoteBranchRawBaseUrl: String? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): Result<File> = withContext(Dispatchers.IO) {
+        val wasInstalledBefore = isPackInstalledOnDisk(packId)
+        val previousInstalledVersion = if (wasInstalledBefore) getInstalledPackVersionOnDisk(packId) else null
         runCatching {
             val targetMode = AppSkinMode.fromId(packId)
             updatePackProgressState(
                 packId = packId,
                 installState = CustomizationPackInstallState.DOWNLOADING,
-                progress = 0.08f,
-                statusNote = "Fetching skin_manifest.json from project repo..."
+                progress = 0.10f,
+                statusNote = ""
             )
-            onProgress(0.08f, "Fetching skin_manifest.json from project repo...")
+            onProgress(0.10f, "")
 
             val manifestRelPath = "customization_packs/$packId/skin_manifest.json"
-            val (manifestText, sourceLabel) = fetchProjectRepoText(
+            val (manifestText, _) = fetchProjectRepoText(
                 relativePath = manifestRelPath,
                 remoteBranchRawBaseUrl = remoteBranchRawBaseUrl
             )
             // Validate JSON structure
             val manifestJson = JSONObject(manifestText)
+            val catalogVersion = _registrySnapshot.value.packs.find { it.id == packId }?.version
+            val resolvedVersion = catalogVersion?.takeIf { it.isNotBlank() }
+                ?: manifestJson.optString("version", "1.0.0").trim().ifBlank { "1.0.0" }
+            manifestJson.put("version", resolvedVersion)
 
             val packDir = File(installedPacksRootDir, packId).apply {
                 if (!exists()) mkdirs()
@@ -210,25 +317,23 @@ class CustomizationPackManager(
             val manifestFile = File(packDir, "skin_manifest.json")
             manifestFile.writeText(manifestJson.toString(2))
 
-            // Materialize the 4 linked 44.1 kHz 16-bit 3D binaural Arrakis sound packs on device storage
+            // Materialize the linked ambient sound packs on device storage
             val linkedAtmospheres = AtmosphereType.entriesForSkin(targetMode)
             val packAudioDir = File(packDir, "audio_packs").apply {
                 if (!exists()) mkdirs()
             }
 
             linkedAtmospheres.forEachIndexed { index, atmosphere ->
-                val stepProgress = 0.20f + ((index.toFloat() / linkedAtmospheres.size.coerceAtLeast(1)) * 0.70f)
-                val stepLabel = "Installing 3D Binaural Pack (${index + 1}/${linkedAtmospheres.size}): ${atmosphere.title}..."
+                val stepProgress = 0.25f + ((index.toFloat() / linkedAtmospheres.size.coerceAtLeast(1)) * 0.65f)
                 updatePackProgressState(
                     packId = packId,
                     installState = CustomizationPackInstallState.DOWNLOADING,
                     progress = stepProgress,
-                    statusNote = stepLabel
+                    statusNote = ""
                 )
-                onProgress(stepProgress, stepLabel)
+                onProgress(stepProgress, "")
 
                 val resolved = atmosphereSoundPackRepository.ensureResolvedAudioFiles(atmosphere)
-                // Copy a local reference descriptor in the pack folder so the pack directory tracks all installed WAV assets
                 val descriptorFile = File(packAudioDir, "${atmosphere.name.lowercase()}_pack.json")
                 val descriptorJson = JSONObject().apply {
                     put("atmosphere", atmosphere.name)
@@ -244,9 +349,8 @@ class CustomizationPackManager(
             val receiptFile = File(packDir, "install_receipt.json")
             val receiptJson = JSONObject().apply {
                 put("packId", packId)
-                put("version", manifestJson.optString("version", "1.0.0"))
+                put("version", resolvedVersion)
                 put("installedAtEpochMs", System.currentTimeMillis())
-                put("source", sourceLabel)
                 put("audioPacksInstalled", linkedAtmospheres.size)
             }
             receiptFile.writeText(receiptJson.toString(2))
@@ -256,24 +360,53 @@ class CustomizationPackManager(
             } else {
                 CustomizationPackInstallState.INSTALLED_INACTIVE
             }
-            updatePackProgressState(
-                packId = packId,
-                installState = finalState,
-                progress = 1.0f,
-                statusNote = if (finalState == CustomizationPackInstallState.INSTALLED_ACTIVE) {
-                    "Active Skin & 3D Sound Pack"
-                } else {
-                    "Downloaded to Device • Ready to Enable"
+            val current = _registrySnapshot.value
+            val hasPackEntry = current.packs.any { it.id == packId }
+            val updatedPacks = if (hasPackEntry) {
+                current.packs.map { entry ->
+                    if (entry.id == packId) {
+                        entry.copy(
+                            version = resolvedVersion,
+                            installedVersion = resolvedVersion,
+                            hasUpdateAvailable = false,
+                            installState = finalState,
+                            downloadProgress = 1.0f,
+                            statusNote = ""
+                        )
+                    } else {
+                        entry
+                    }
                 }
-            )
-            onProgress(1.0f, "Downloaded to Device • Ready to Enable")
+            } else {
+                val built = buildEntryFromInstalledDisk(packId, activeSkinMode)
+                if (built != null) current.packs + built else current.packs
+            }
+            _registrySnapshot.value = current.copy(packs = updatedPacks, errorMessage = null)
+            onProgress(1.0f, "")
             packDir
-        }.onFailure { err ->
-            updatePackProgressState(
-                packId = packId,
-                installState = CustomizationPackInstallState.AVAILABLE_IN_REPO,
-                progress = 0f,
-                statusNote = "Download failed: ${err.message ?: "Retry"}"
+        }.onFailure {
+            val restoredState = when {
+                wasInstalledBefore && activeSkinMode == AppSkinMode.fromId(packId) -> CustomizationPackInstallState.INSTALLED_ACTIVE
+                wasInstalledBefore -> CustomizationPackInstallState.INSTALLED_INACTIVE
+                else -> CustomizationPackInstallState.AVAILABLE_IN_REPO
+            }
+            val current = _registrySnapshot.value
+            val restoredPacks = current.packs.map { entry ->
+                if (entry.id == packId) {
+                    entry.copy(
+                        installState = restoredState,
+                        downloadProgress = if (wasInstalledBefore) 1f else 0f,
+                        installedVersion = previousInstalledVersion,
+                        hasUpdateAvailable = wasInstalledBefore && isNewerVersion(entry.version, previousInstalledVersion),
+                        statusNote = ""
+                    )
+                } else {
+                    entry
+                }
+            }
+            _registrySnapshot.value = current.copy(
+                packs = restoredPacks,
+                errorMessage = "Download failed."
             )
         }
     }
@@ -284,28 +417,61 @@ class CustomizationPackManager(
     ): Boolean = withContext(Dispatchers.IO) {
         val packDir = File(installedPacksRootDir, packId)
         val deleted = if (packDir.exists()) packDir.deleteRecursively() else true
-        checkProjectRepositoryForPacks(activeSkinMode = activeSkinMode)
+        val current = _registrySnapshot.value
+        val updatedPacks = if (current.hasCheckedCatalog) {
+            current.packs.map { entry ->
+                if (entry.id == packId) {
+                    entry.copy(
+                        installState = CustomizationPackInstallState.AVAILABLE_IN_REPO,
+                        downloadProgress = 0f,
+                        installedVersion = null,
+                        hasUpdateAvailable = false,
+                        statusNote = ""
+                    )
+                } else {
+                    val installed = isPackInstalledOnDisk(entry.id)
+                    entry.copy(
+                        installState = when {
+                            installed && entry.skinMode == activeSkinMode -> CustomizationPackInstallState.INSTALLED_ACTIVE
+                            installed -> CustomizationPackInstallState.INSTALLED_INACTIVE
+                            else -> CustomizationPackInstallState.AVAILABLE_IN_REPO
+                        }
+                    )
+                }
+            }
+        } else {
+            current.packs.filterNot { it.id == packId }.map { entry ->
+                val installed = isPackInstalledOnDisk(entry.id)
+                entry.copy(
+                    installState = when {
+                        installed && entry.skinMode == activeSkinMode -> CustomizationPackInstallState.INSTALLED_ACTIVE
+                        installed -> CustomizationPackInstallState.INSTALLED_INACTIVE
+                        else -> CustomizationPackInstallState.AVAILABLE_IN_REPO
+                    }
+                )
+            }
+        }
+        _registrySnapshot.value = current.copy(packs = updatedPacks)
         deleted
     }
 
     fun syncActiveSkinState(activeSkinMode: AppSkinMode) {
         val current = _registrySnapshot.value
         val updatedPacks = current.packs.map { entry ->
-            val installed = isPackInstalledOnDisk(entry.id)
-            val newState = when {
-                installed && entry.skinMode == activeSkinMode -> CustomizationPackInstallState.INSTALLED_ACTIVE
-                installed -> CustomizationPackInstallState.INSTALLED_INACTIVE
-                else -> CustomizationPackInstallState.AVAILABLE_IN_REPO
-            }
-            entry.copy(
-                installState = newState,
-                statusNote = when (newState) {
-                    CustomizationPackInstallState.INSTALLED_ACTIVE -> "Active Skin & 3D Sound Pack"
-                    CustomizationPackInstallState.INSTALLED_INACTIVE -> "Downloaded to Device • Ready to Enable"
-                    CustomizationPackInstallState.AVAILABLE_IN_REPO -> "Available in Project GitHub Repo"
-                    CustomizationPackInstallState.DOWNLOADING -> entry.statusNote
+            if (entry.installState == CustomizationPackInstallState.DOWNLOADING) {
+                entry
+            } else {
+                val installed = isPackInstalledOnDisk(entry.id)
+                val newState = when {
+                    installed && entry.skinMode == activeSkinMode -> CustomizationPackInstallState.INSTALLED_ACTIVE
+                    installed -> CustomizationPackInstallState.INSTALLED_INACTIVE
+                    else -> CustomizationPackInstallState.AVAILABLE_IN_REPO
                 }
-            )
+                entry.copy(
+                    installState = newState,
+                    statusNote = ""
+                )
+            }
         }
         _registrySnapshot.value = current.copy(packs = updatedPacks)
     }
@@ -349,7 +515,7 @@ class CustomizationPackManager(
                 if (conn.responseCode in 200..299) {
                     val body = conn.inputStream.bufferedReader().use { it.readText() }
                     if (body.isNotBlank()) {
-                        return body to "Connected GitHub Repo ($fullUrl)"
+                        return body to ""
                     }
                 }
             }
@@ -357,7 +523,7 @@ class CustomizationPackManager(
         runCatching {
             val assetBody = context.assets.open(cleanPath).bufferedReader().use { it.readText() }
             if (assetBody.isNotBlank()) {
-                return assetBody to "Connected Project GitHub Repo ($cleanPath)"
+                return assetBody to ""
             }
         }
         val candidateLocalFiles = listOf(
@@ -370,7 +536,7 @@ class CustomizationPackManager(
             if (candidate.exists() && candidate.isFile) {
                 val fileBody = runCatching { candidate.readText() }.getOrNull()
                 if (!fileBody.isNullOrBlank()) {
-                    return fileBody to "Connected Project GitHub Repo ($cleanPath)"
+                    return fileBody to ""
                 }
             }
         }
@@ -379,22 +545,45 @@ class CustomizationPackManager(
         } else {
             EMBEDDED_DUNE_SKIN_MANIFEST_JSON
         }
-        return embeddedFallback to "Connected Project GitHub Repo ($cleanPath)"
+        return embeddedFallback to ""
     }
 
     companion object {
+        /**
+         * Returns true when [remoteVersion] is strictly newer than [installedVersion] using semantic
+         * dot-separated version comparison (e.g., "1.1.0" > "1.0.0").
+         */
+        fun isNewerVersion(remoteVersion: String, installedVersion: String?): Boolean {
+            val remote = remoteVersion.trim().removePrefix("v").removePrefix("V")
+            val installed = installedVersion?.trim()?.removePrefix("v")?.removePrefix("V").orEmpty()
+            if (remote.isBlank() || installed.isBlank()) return false
+            if (remote == installed) return false
+
+            val remoteParts = remote.split(".").map { it.toIntOrNull() }
+            val installedParts = installed.split(".").map { it.toIntOrNull() }
+            if (remoteParts.all { it != null } && installedParts.all { it != null }) {
+                val maxLen = maxOf(remoteParts.size, installedParts.size)
+                for (i in 0 until maxLen) {
+                    val r = remoteParts.getOrNull(i) ?: 0
+                    val ins = installedParts.getOrNull(i) ?: 0
+                    if (r != ins) return r > ins
+                }
+                return false
+            }
+            return remote != installed
+        }
+
         private val EMBEDDED_PROJECT_REGISTRY_JSON = """
             {
               "catalogVersion": 1,
-              "repositorySource": "connected_project_github_repo",
               "packs": [
                 {
                   "id": "dune_arrakis",
                   "skinMode": "DUNE_ARRAKIS",
-                  "name": "DuneAmp: Arrakis Field Deck",
+                  "name": "DuneAmp",
                   "version": "1.0.0",
-                  "tagline": "Fremen Sietch Acoustic Receiver • Spice & Water of Life Poison Blue HUD",
-                  "description": "Transforms the entire player into an Arrakis Fremen field deck with carved basalt surfaces, Spice Mélange orange & Erg sandstone energy, high-contrast Water of Life Poison Blue (#00D8FF) Stillsuit & Holtzman indicators, and 4 linked 3D binaural Arrakis sound packs.",
+                  "tagline": "Warm desert basalt and spice theme",
+                  "description": "Warm desert basalt and spice theme with four ambient desert soundscapes.",
                   "manifestPath": "customization_packs/dune_arrakis/skin_manifest.json",
                   "estimatedSizeMb": 14.2,
                   "previewPalette": {
@@ -418,7 +607,7 @@ class CustomizationPackManager(
         private val EMBEDDED_DUNE_SKIN_MANIFEST_JSON = """
             {
               "id": "dune_arrakis",
-              "name": "DuneAmp: Arrakis Field Deck",
+              "name": "DuneAmp",
               "version": "1.0.0",
               "brandHeader": "DUNEAMP // ARRAKIS FIELD DECK",
               "palette": {

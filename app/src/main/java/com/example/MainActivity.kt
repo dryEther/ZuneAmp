@@ -34,6 +34,9 @@ import com.example.model.PlaybackSettings
 import com.example.model.Track
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import android.os.Build
+import androidx.compose.runtime.mutableFloatStateOf
+import com.example.ui.animation.ZuneLaunchIntroOverlay
 import com.example.ui.animation.ZuneScreenDestination
 import com.example.ui.animation.resolveZuneScreenDestination
 import com.example.ui.animation.zuneScreenNavigationTransition
@@ -113,13 +116,29 @@ private fun applyOptimizedCompositionStrategyRecursively(view: View) {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        @Volatile
+        private var hasPlayedLaunchIntro: Boolean = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                splashScreen.setOnExitAnimationListener { splashView ->
+                    splashView.remove()
+                }
+            } catch (_: Exception) {}
+        }
         setComposeUiCompositionStrategy(ComposeUiCompositionStrategy.Optimized)
         enableEdgeToEdge()
+        val shouldPlayIntro = !hasPlayedLaunchIntro
         setContent {
             MyApplicationTheme {
-                ZuneApp()
+                ZuneApp(
+                    showLaunchIntro = shouldPlayIntro,
+                    onLaunchIntroFinished = { hasPlayedLaunchIntro = true }
+                )
             }
         }
         window?.decorView?.let { applyOptimizedCompositionStrategyRecursively(it) }
@@ -136,7 +155,11 @@ private data class RootPlaybackSummary(
 )
 
 @Composable
-fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
+fun ZuneApp(
+    viewModel: ZuneViewModel = viewModel(),
+    showLaunchIntro: Boolean = false,
+    onLaunchIntroFinished: () -> Unit = {}
+) {
     val rootPlaybackFlow = remember(viewModel) {
         viewModel.playbackState
             .map {
@@ -344,11 +367,26 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
         }
     }
 
+    var introVisible by remember { mutableStateOf(showLaunchIntro) }
+    var introZoomReveal by remember { mutableFloatStateOf(if (showLaunchIntro) 0f else 1f) }
+
     MyApplicationTheme(skinMode = playbackSettings.activeSkinMode) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ZuneDarkBackground)
+    ) {
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .background(ZuneDarkBackground),
+            .background(ZuneDarkBackground)
+            .graphicsLayer {
+                if (introVisible) {
+                    val revealScale = 0.92f + 0.08f * introZoomReveal
+                    scaleX = revealScale
+                    scaleY = revealScale
+                }
+            },
         containerColor = ZuneDarkBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
@@ -700,7 +738,7 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                                         },
                                         customizationPacksSnapshot = customizationPacksSnapshot,
                                         onCheckCustomizationPacks = { viewModel.checkProjectRepoCustomizationPacks() },
-                                        onDownloadCustomizationPack = { viewModel.downloadCustomizationPack(it, autoEnable = true) },
+                                        onDownloadCustomizationPack = { viewModel.downloadCustomizationPack(it, autoEnable = false) },
                                         onSelectSkinMode = { viewModel.setSkinMode(it) },
                                         onRemoveCustomizationPack = { viewModel.removeCustomizationPack(it) },
                                         isRefreshing = isRefreshingPage,
@@ -757,6 +795,19 @@ fun ZuneApp(viewModel: ZuneViewModel = viewModel()) {
                 )
             }
         }
+    }
+
+    if (introVisible) {
+        ZuneLaunchIntroOverlay(
+            skinMode = playbackSettings.activeSkinMode,
+            onZoomRevealProgress = { introZoomReveal = it },
+            onFinished = {
+                introZoomReveal = 1f
+                introVisible = false
+                onLaunchIntroFinished()
+            }
+        )
+    }
     }
     }
 }

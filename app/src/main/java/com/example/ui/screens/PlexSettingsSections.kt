@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
@@ -78,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1643,7 +1646,6 @@ internal fun AppleToggleRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsCustomizationPacksCard(
     playbackSettings: PlaybackSettings,
@@ -1653,354 +1655,322 @@ internal fun SettingsCustomizationPacksCard(
     onSelectSkinMode: (com.example.model.AppSkinMode) -> Unit,
     onRemovePack: (String) -> Unit
 ) {
+    var expandedPackId by remember { mutableStateOf<String?>(null) }
+    val zuneId = com.example.model.AppSkinMode.ZUNE_CLASSIC.id
+    val isZuneActive = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.ZUNE_CLASSIC
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("settings_customization_packs_section")
     ) {
-        AppleSectionHeader(title = "Customization Packs (Project GitHub Repo)")
+        // Sub-heading with compact reload icon directly beside it
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(com.example.R.string.customization_packs_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = ZuneTextSecondary,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            IconButton(
+                onClick = onCheckForPacks,
+                enabled = !registrySnapshot.isCheckingRepo,
+                modifier = Modifier.testTag("customization_packs_reload_button")
+            ) {
+                if (registrySnapshot.isCheckingRepo) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = ZuneTextSecondary,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = stringResource(com.example.R.string.customization_packs_reload_cd),
+                        tint = ZuneTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = ZuneSurface)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text(
-                            text = registrySnapshot.repositorySourceLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ZuneWhite,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = registrySnapshot.errorMessage ?: registrySnapshot.lastCheckedLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZuneTextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onCheckForPacks,
-                        enabled = !registrySnapshot.isCheckingRepo,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("check_project_repo_packs_button")
-                    ) {
-                        if (registrySnapshot.isCheckingRepo) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                color = PlexGold,
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Check Project Repo for Packs",
-                                tint = PlexGold,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        Text(
-                            text = if (registrySnapshot.isCheckingRepo) "Checking…" else "Check Project Repo",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ZuneWhite,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = ZuneSurfaceHighlight.copy(alpha = 0.55f)
-                )
-
-                // Built-In Default Skin: ZuneAmp Classic
-                val isZuneActive = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.ZUNE_CLASSIC
-                Surface(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Built-in default pack: ZuneAmp Classic (no delete icon)
+                val isZuneExpanded = expandedPackId == zuneId
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
                         .clickable {
-                            onSelectSkinMode(com.example.model.AppSkinMode.ZUNE_CLASSIC)
+                            expandedPackId = if (isZuneExpanded) null else zuneId
                         }
-                        .testTag("customization_pack_card_zune_classic"),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isZuneActive) com.example.ui.theme.DefaultZunePink.copy(alpha = 0.16f) else ZuneSurfaceVariant
+                        .testTag("customization_pack_row_$zuneId")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(
-                                width = 1.dp,
-                                color = if (isZuneActive) com.example.ui.theme.DefaultZunePink else Color.Transparent,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .padding(14.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = com.example.model.AppSkinMode.ZUNE_CLASSIC.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = ZuneWhite,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = ZuneSurfaceHighlight
-                                ) {
-                                    Text(
-                                        text = "Built-In Default",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ZuneTextSecondary,
-                                        fontSize = 9.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = com.example.model.AppSkinMode.ZUNE_CLASSIC.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ZuneTextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Button(
-                            onClick = { onSelectSkinMode(com.example.model.AppSkinMode.ZUNE_CLASSIC) },
-                            enabled = !isZuneActive,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isZuneActive) com.example.ui.theme.DefaultZunePink else ZuneSurfaceHighlight,
-                                disabledContainerColor = com.example.ui.theme.DefaultZunePink.copy(alpha = 0.28f)
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("customization_pack_action_zune_classic")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = if (isZuneActive) "Active Skin" else "Enable Skin",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = com.example.model.AppSkinMode.ZUNE_CLASSIC.title,
+                                style = MaterialTheme.typography.bodyLarge,
                                 color = ZuneWhite,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
+                            if (isZuneActive) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(com.example.ui.theme.DefaultZunePink)
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = isZuneExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(com.example.R.string.customization_packs_zune_brief),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            )
+                            Button(
+                                onClick = { onSelectSkinMode(com.example.model.AppSkinMode.ZUNE_CLASSIC) },
+                                enabled = !isZuneActive,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = com.example.ui.theme.DefaultZunePink,
+                                    contentColor = ZuneWhite,
+                                    disabledContainerColor = ZuneSurfaceHighlight.copy(alpha = 0.5f),
+                                    disabledContentColor = ZuneTextTertiary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("customization_pack_apply_$zuneId")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = stringResource(com.example.R.string.customization_packs_apply),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(com.example.R.string.customization_packs_apply),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
 
-                // Project Repository Downloadable Packs (e.g., DuneAmp: Arrakis Field Deck)
+                // Discovered or already-installed optional packs
                 for (pack in registrySnapshot.packs) {
-                    val isDuneActive = playbackSettings.activeSkinMode == pack.skinMode &&
-                        pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_ACTIVE
-                    val isInstalled = pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_INACTIVE ||
-                        pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_ACTIVE ||
-                        playbackSettings.installedSkinPackIds.contains(pack.id)
                     val isDownloading = pack.installState == com.example.data.skins.CustomizationPackInstallState.DOWNLOADING
+                    val isInstalled = pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_ACTIVE ||
+                        pack.installState == com.example.data.skins.CustomizationPackInstallState.INSTALLED_INACTIVE ||
+                        playbackSettings.installedSkinPackIds.contains(pack.id)
+                    val isActive = isInstalled && playbackSettings.activeSkinMode == pack.skinMode
+                    val isExpanded = isInstalled && !isDownloading && expandedPackId == pack.id
+                    val accentColor = if (pack.skinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS) {
+                        com.example.ui.theme.DuneSpiceOrange
+                    } else {
+                        com.example.ui.theme.DefaultZunePink
+                    }
 
-                    Surface(
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = ZuneSurfaceHighlight.copy(alpha = 0.45f)
+                    )
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .testTag("customization_pack_card_${pack.id}"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isDuneActive) {
-                            com.example.ui.theme.DuneSpiceOrange.copy(alpha = 0.16f)
-                        } else {
-                            ZuneSurfaceVariant
-                        }
+                            .then(
+                                if (isInstalled && !isDownloading) {
+                                    Modifier.clickable {
+                                        expandedPackId = if (isExpanded) null else pack.id
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .testTag("customization_pack_row_${pack.id}")
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(
-                                    width = 1.dp,
-                                    color = when {
-                                        isDuneActive -> com.example.ui.theme.DuneSpiceOrange
-                                        isInstalled -> com.example.ui.theme.DuneWaterPoisonBlue.copy(alpha = 0.45f)
-                                        else -> Color.Transparent
-                                    },
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .padding(14.dp)
+                                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = pack.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isInstalled) ZuneWhite else ZuneTextTertiary,
+                                    fontWeight = if (isInstalled) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                if (isActive) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(accentColor)
+                                    )
+                                }
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!isInstalled) {
+                                    if (isDownloading) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("customization_pack_progress_${pack.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                color = accentColor,
+                                                strokeWidth = 2.dp
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = { onDownloadPack(pack.id) },
+                                            modifier = Modifier.testTag("customization_pack_download_${pack.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = "Download ${pack.displayName}",
+                                                tint = ZuneTextSecondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    // Installed pack: show update download icon (or progress) beside delete icon when update available
+                                    if (isDownloading) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("customization_pack_progress_${pack.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                color = accentColor,
+                                                strokeWidth = 2.dp
+                                            )
+                                        }
+                                    } else if (pack.hasUpdateAvailable) {
+                                        IconButton(
+                                            onClick = { onDownloadPack(pack.id) },
+                                            modifier = Modifier.testTag("customization_pack_update_${pack.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = "Update ${pack.displayName}",
+                                                tint = accentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            if (expandedPackId == pack.id) {
+                                                expandedPackId = null
+                                            }
+                                            onRemovePack(pack.id)
+                                        },
+                                        enabled = !isDownloading,
+                                        modifier = Modifier.testTag("customization_pack_delete_${pack.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete ${pack.displayName}",
+                                            tint = ZuneTextSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = isExpanded) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 12.dp, bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = pack.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = ZuneWhite,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "v${pack.version}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = com.example.ui.theme.DuneWaterPoisonBlue,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = pack.tagline,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ZuneTextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
-
-                                // Palette Preview Dots (Spice Orange, Erg Sandstone, Water Poison Blue)
-                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(com.example.ui.theme.DuneSpiceOrange)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(com.example.ui.theme.DuneErgSandstone)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(com.example.ui.theme.DuneWaterPoisonBlue)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = pack.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ZuneTextSecondary,
-                                fontSize = 11.sp
-                            )
-
-                            if (pack.atmospheres.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    for (atmId in pack.atmospheres) {
-                                        val atm = AtmosphereType.fromId(atmId)
-                                        val chipLabel = if (atm != AtmosphereType.NONE) {
-                                            "${atm.iconEmoji} ${atm.tag}"
-                                        } else {
-                                            "🏜️ $atmId"
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = ZuneDarkBackground.copy(alpha = 0.65f)
-                                        ) {
-                                            Text(
-                                                text = chipLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = ZuneTextPrimary,
-                                                fontSize = 10.sp,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
                                 Text(
-                                    text = when {
-                                        isDownloading -> "Installing 3D binaural sound packs (${(pack.downloadProgress * 100).roundToInt()}%)…"
-                                        isDuneActive -> "Active on Device • 4 Arrakis 3D Sound Packs Ready"
-                                        isInstalled -> pack.statusNote.ifBlank { "Downloaded to Device • Ready to Enable" }
-                                        else -> "Available in Project Repo (${pack.estimatedSizeMb} MB) • On-Demand Download"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isInstalled || isDuneActive) com.example.ui.theme.DuneWaterPoisonBlue else ZuneTextTertiary,
-                                    fontSize = 10.sp,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    text = pack.briefInfo,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ZuneTextSecondary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp)
                                 )
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Button(
+                                    onClick = { onSelectSkinMode(pack.skinMode) },
+                                    enabled = !isActive,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accentColor,
+                                        contentColor = ZuneWhite,
+                                        disabledContainerColor = ZuneSurfaceHighlight.copy(alpha = 0.5f),
+                                        disabledContentColor = ZuneTextTertiary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("customization_pack_apply_${pack.id}")
                                 ) {
-                                    if (isInstalled) {
-                                        TextButton(
-                                            onClick = { onRemovePack(pack.id) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            modifier = Modifier.testTag("customization_pack_remove_${pack.id}")
-                                        ) {
-                                            Text(
-                                                text = "Remove",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = ZuneTextTertiary
-                                            )
-                                        }
-                                    }
-
-                                    Button(
-                                        onClick = {
-                                            when {
-                                                isDownloading -> {}
-                                                !isInstalled -> onDownloadPack(pack.id)
-                                                !isDuneActive -> onSelectSkinMode(pack.skinMode)
-                                                else -> {}
-                                            }
-                                        },
-                                        enabled = !isDownloading && !isDuneActive,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = when {
-                                                isDuneActive -> com.example.ui.theme.DuneSpiceOrange
-                                                isInstalled -> com.example.ui.theme.DuneWaterPoisonBlue
-                                                else -> com.example.ui.theme.DuneSpiceOrange
-                                            },
-                                            disabledContainerColor = com.example.ui.theme.DuneSpiceOrange.copy(alpha = 0.35f)
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.testTag("customization_pack_action_${pack.id}")
-                                    ) {
-                                        Text(
-                                            text = when {
-                                                isDownloading -> "Downloading…"
-                                                !isInstalled -> "Download Pack"
-                                                isDuneActive -> "Active Skin"
-                                                else -> "Enable Skin"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isInstalled && !isDuneActive) ZuneDarkBackground else ZuneWhite,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = stringResource(com.example.R.string.customization_packs_apply),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(com.example.R.string.customization_packs_apply),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -2010,4 +1980,5 @@ internal fun SettingsCustomizationPacksCard(
         }
     }
 }
+
 

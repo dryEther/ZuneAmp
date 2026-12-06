@@ -187,131 +187,85 @@ fun PlaybackSettingsSheet(
             Spacer(modifier = Modifier.height(18.dp))
 
             // =========================================================================
-            // 00. SKIN & CUSTOMIZATION PACK SELECTOR
+            // 00. INSTALLED SKIN SELECTOR (ONLY SHOWN WHEN AN EXTRA PACK IS INSTALLED)
             // =========================================================================
-            SheetSectionHeader(title = "Active Player Skin")
-            Card(
-                colors = CardDefaults.cardColors(containerColor = ZuneSurface),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("playback_sheet_skin_selector_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            val installedSkins = AppSkinMode.entries.filter {
+                it.isBuiltInDefault || settings.installedSkinPackIds.contains(it.id)
+            }
+            if (installedSkins.size > 1) {
+                SheetSectionHeader(title = "Active Player Skin")
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ZuneSurface),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("playback_sheet_skin_selector_card")
                 ) {
-                    AppSkinMode.entries.forEach { skinMode ->
-                        val isSelected = settings.activeSkinMode == skinMode
-                        val isInstalled = skinMode.isBuiltInDefault || settings.installedSkinPackIds.contains(skinMode.id)
-                        val accentColor = if (skinMode == AppSkinMode.DUNE_ARRAKIS) DuneSpiceOrange else DefaultZunePink
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    if (!isInstalled && onDownloadAndEnableSkinPack != null) {
-                                        onDownloadAndEnableSkinPack(skinMode.id)
-                                    } else {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        installedSkins.forEach { skinMode ->
+                            val isSelected = settings.activeSkinMode == skinMode
+                            val accentColor = if (skinMode == AppSkinMode.DUNE_ARRAKIS) DuneSpiceOrange else DefaultZunePink
+                            val displayTitle = skinMode.title.substringBefore(":").trim().ifBlank { skinMode.title }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
                                         val nextAtm = settings.selectedAtmosphere.mapToSkin(skinMode)
-                                        val nextInstalled = if (skinMode.isBuiltInDefault) {
-                                            settings.installedSkinPackIds
-                                        } else {
-                                            settings.installedSkinPackIds + skinMode.id
-                                        }
                                         onUpdateSettings(
                                             settings.copy(
                                                 activeSkinMode = skinMode,
-                                                selectedAtmosphere = nextAtm,
-                                                installedSkinPackIds = nextInstalled
+                                                selectedAtmosphere = nextAtm
                                             )
                                         )
                                     }
-                                }
-                                .testTag("playback_sheet_skin_option_${skinMode.id}"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isSelected) accentColor.copy(alpha = 0.20f) else ZuneSurfaceVariant
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isSelected) accentColor else Color.Transparent,
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .testTag("playback_sheet_skin_option_${skinMode.id}"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) accentColor.copy(alpha = 0.20f) else ZuneSurfaceVariant
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = skinMode.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = ZuneWhite,
-                                            fontWeight = FontWeight.Bold
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSelected) accentColor else Color.Transparent,
+                                            shape = RoundedCornerShape(14.dp)
                                         )
-                                        if (skinMode == AppSkinMode.DUNE_ARRAKIS) {
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(DuneSpiceOrange)
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(DuneErgSandstone)
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(DuneWaterPoisonBlue)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = skinMode.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ZuneTextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = when {
-                                        isSelected -> accentColor
-                                        isInstalled -> ZuneSurfaceHighlight
-                                        else -> DuneWaterPoisonBlue.copy(alpha = 0.22f)
-                                    }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = when {
-                                            isSelected -> "ACTIVE"
-                                            isInstalled -> "ENABLE"
-                                            else -> "INSTALL & ENABLE"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (!isSelected && !isInstalled) DuneWaterPoisonBlue else ZuneWhite,
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ZuneWhite,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp)
                                     )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSelected) ZuneSurfaceHighlight else accentColor
+                                    ) {
+                                        Text(
+                                            text = if (isSelected) "APPLIED" else "APPLY",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelected) ZuneTextTertiary else ZuneWhite,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(18.dp))
+            }
 
             // =========================================================================
             // 0. ACCENT COLOR (Interactive Rainbow Bar)
