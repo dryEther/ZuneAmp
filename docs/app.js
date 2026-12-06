@@ -736,10 +736,20 @@
   document.getElementById('deck-prev-btn')?.addEventListener('click', () => loadTrack(trackIdx - 1));
   document.getElementById('deck-next-btn')?.addEventListener('click', () => loadTrack(trackIdx + 1));
 
-  document.getElementById('deck-play-btn')?.addEventListener('click', () => {
+  const deckPlayBtn = document.getElementById('deck-play-btn');
+  function syncPlayButton() {
+    if (deckPlayBtn) {
+      deckPlayBtn.setAttribute('data-playing', String(isPlaying));
+      deckPlayBtn.setAttribute('aria-label', isPlaying ? 'Pause' : 'Play');
+    }
+    if (playSvgPause) playSvgPause.classList.toggle('is-hidden', !isPlaying);
+    if (playSvgPlay) playSvgPlay.classList.toggle('is-hidden', isPlaying);
+  }
+  syncPlayButton();
+
+  deckPlayBtn?.addEventListener('click', () => {
     isPlaying = !isPlaying;
-    if (playSvgPause) playSvgPause.hidden = !isPlaying;
-    if (playSvgPlay) playSvgPlay.hidden = isPlaying;
+    syncPlayButton();
   });
 
   npShuffleBtn?.addEventListener('click', () => {

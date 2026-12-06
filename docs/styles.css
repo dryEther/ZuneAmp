@@ -1316,6 +1316,16 @@ body {
   transform: scale(0.92);
 }
 
+.np-play-circle svg {
+  display: block;
+}
+
+.np-play-circle[data-playing="true"] #play-svg-play,
+.np-play-circle[data-playing="false"] #play-svg-pause,
+.np-play-circle svg.is-hidden {
+  display: none;
+}
+
 /* 6. Bottom Metadata Bar */
 .np-bottom-bar {
   display: flex;
