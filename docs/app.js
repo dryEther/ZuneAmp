@@ -1473,7 +1473,7 @@
     htmlEl.classList.add('is-android');
     const heroApkLabel = document.getElementById('hero-apk-label');
     if (heroApkLabel) {
-      heroApkLabel.textContent = 'download ZuneAmp-v62.0.apk for this device';
+      heroApkLabel.textContent = 'download ZuneAmp-v74.0.apk for this device';
     }
     const androidPill = document.getElementById('android-detected-pill');
     if (androidPill) {
