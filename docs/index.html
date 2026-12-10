@@ -60,7 +60,6 @@
     <nav class="pivot-nav" aria-label="Primary panoramic sections">
       <div class="pivot-track" id="pivot-track">
         <a href="#now-playing" class="pivot-item active" data-section="now-playing">now playing</a>
-        <a href="#zune-effect" class="pivot-item" data-section="zune-effect">zune effect</a>
         <a href="#features" class="pivot-item" data-section="features">features</a>
         <a href="#signal-chain" class="pivot-item" data-section="signal-chain">signal chain</a>
         <a href="#skins" class="pivot-item" data-section="skins">pack market</a>
@@ -85,18 +84,18 @@
           </h1>
 
           <p class="hero-lead">
-            The timeless panoramic typography and living spring-physics artist backdrops of Zune HD—rebuilt in
+            The timeless panoramic typography and living artist backdrops of Zune HD—rebuilt in
             <strong>Kotlin &amp; Jetpack Compose</strong> around a glitch-free Plex lossless streaming engine,
-            <strong>The Zune Effect</strong>, 8-band Graphical PEQ, Android 14+ USB DAC bit-perfect routing,
-            and effortless edge-swipe control.
+            Android 14+ USB DAC bit-perfect routing, 8-band Graphical PEQ, The Zune Effect, and effortless
+            edge-swipe control.
           </p>
 
           <div class="telemetry-strip">
-            <span class="tele-chip tele-chip-highlight">Zune Effect +</span>
-            <span class="tele-chip">8-Band Graphical PEQ</span>
+            <span class="tele-chip">FLAC 24-bit / 96 kHz</span>
             <span class="tele-chip">0.0 dB Bit-Perfect</span>
+            <span class="tele-chip">8-Band PEQ</span>
+            <span class="tele-chip">Zune Effect</span>
             <span class="tele-chip">Glitch-Free Adaptive</span>
-            <span class="tele-chip">Spring-Physics Orbs</span>
           </div>
 
           <div class="hero-actions">
@@ -110,10 +109,12 @@
               <span id="hero-apk-label">download android apk (v74.0)</span>
             </a>
             <a
-              href="#zune-effect"
+              href="https://github.com/dryEther/ZuneAmp"
+              target="_blank"
+              rel="noopener noreferrer"
               class="secondary-cta"
             >
-              explore zune effect ↓
+              view on github ↗
             </a>
           </div>
           <p class="android-detected-pill" id="android-detected-pill" hidden>
@@ -490,84 +491,10 @@
       </div>
     </section>
 
-    <!-- SECTION 2: SIGNATURE PREMIUM FEATURE — THE ZUNE EFFECT -->
-    <section id="zune-effect" class="panel zune-effect-section">
-      <div class="section-header">
-        <span class="section-index">01</span>
-        <div>
-          <h2 class="section-title">the zune effect</h2>
-          <p class="section-subtitle">Our signature psychoacoustic audio enhancement. Kept deliberately mysterious.</p>
-        </div>
-      </div>
-
-      <div class="ze-showcase-card" id="ze-showcase-card" data-ze-level="2">
-        <div class="ze-ambient-field" aria-hidden="true">
-          <span class="ze-ring ze-ring-1"></span>
-          <span class="ze-ring ze-ring-2"></span>
-          <span class="ze-ring ze-ring-3"></span>
-        </div>
-
-        <div class="ze-grid">
-          <div class="ze-copy">
-            <span class="ze-premium-badge">
-              <span class="ze-badge-dot"></span>
-              PREMIUM SIGNATURE FEATURE
-            </span>
-
-            <blockquote class="ze-tagline">
-              &ldquo;You don&rsquo;t know what it does until you turn it off.&rdquo;
-            </blockquote>
-
-            <p class="ze-description">
-              <strong>The Zune Effect</strong> is a proprietary, mathematically designed psychoacoustic
-              enhancement to your music&rsquo;s audio signature—crafted to create an effortless, immediate
-              <strong>&ldquo;Wow&rdquo;</strong> sensation the moment playback begins. No complex curves to wrestle,
-              no exposed formula to overthink: just two meticulously balanced modes—<strong>Zune Effect</strong>
-              and <strong>Zune Effect +</strong>—built straight into the heart of Now Playing.
-            </p>
-
-            <div class="ze-pillars">
-              <div class="ze-pillar">
-                <strong>Zune Effect</strong>
-                <span>Natural, effortless presence that elevates every recording without coloring its soul.</span>
-              </div>
-              <div class="ze-pillar">
-                <strong>Zune Effect +</strong>
-                <span>Heightened psychoacoustic dimension—marked by a subtle <code>+</code> emblem.</span>
-              </div>
-              <div class="ze-pillar">
-                <strong>Exclusive 3-Mode Cluster</strong>
-                <span>Grouped with PEQ and Bit-Perfect right beneath Play/Pause—engage one and the other two turn off automatically.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="ze-interactive-deck">
-            <div class="ze-emblem-stage">
-              <div class="ze-emblem-orb" id="ze-emblem-orb">
-                <svg viewBox="0 0 24 24" width="44" height="44" fill="currentColor" aria-hidden="true">
-                  <path d="M14.5 17c0 1.65-1.35 3-3 3s-3-1.35-3-3h2c0 .55.45 1 1 1s1-.45 1-1-.45-1-1-1H2v-2h9.5c1.65 0 3 1.35 3 3zM19 6.5C19 4.57 17.43 3 15.5 3S12 4.57 12 6.5h2c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5S16.33 8 15.5 8H2v2h13.5c1.93 0 3.5-1.57 3.5-3.5zm-.5 4.5H2v2h16.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5v2c1.93 0 3.5-1.57 3.5-3.5S20.43 11 18.5 11z"/>
-                </svg>
-                <span class="ze-emblem-plus" id="ze-emblem-plus">+</span>
-              </div>
-              <span class="ze-state-caption" id="ze-state-caption">ZUNE EFFECT + ENGAGED</span>
-              <span class="ze-state-sub" id="ze-state-sub">PEQ &amp; Bit-Perfect automatically stepped aside</span>
-            </div>
-
-            <div class="ze-mode-pills" role="group" aria-label="Preview Zune Effect modes">
-              <button type="button" class="ze-pill" data-ze-set="0">OFF</button>
-              <button type="button" class="ze-pill" data-ze-set="1">ZUNE EFFECT</button>
-              <button type="button" class="ze-pill active" data-ze-set="2">ZUNE EFFECT +</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 3: ZUNE METRO FEATURE TILES -->
+    <!-- SECTION 2: ZUNE METRO FEATURE TILES -->
     <section id="features" class="panel features-section">
       <div class="section-header">
-        <span class="section-index">02</span>
+        <span class="section-index">01</span>
         <div>
           <h2 class="section-title">engineered for listeners</h2>
           <p class="section-subtitle">Metro clarity on the surface. Industrial-grade audio resilience underneath.</p>
@@ -592,12 +519,22 @@
           </div>
         </article>
 
+        <article class="metro-tile tile-zune-effect" data-tilt>
+          <span class="tile-kicker">SIGNATURE AUDIO</span>
+          <h3>The Zune Effect &amp; Zune Effect +</h3>
+          <p class="tile-quote">&ldquo;You don&rsquo;t know what it does until you turn it off.&rdquo;</p>
+          <p>
+            A mathematically designed psychoacoustic enhancement to the audio signature that creates a subtle,
+            unmistakable wow effect—available in two modes right below Play/Pause alongside PEQ and Bit-Perfect.
+          </p>
+        </article>
+
         <article class="metro-tile" data-tilt>
           <span class="tile-kicker">TACTILE MOTION</span>
           <h3>Spring-Physics Touch Backdrops</h3>
           <p>
             Floating artwork-extracted color orbs move with 60 fps damped spring physics, reacting to
-            every touch with luminous halos, expanding light ripples, and subtle depth parallax.
+            every touch with subtle halos, expanding ripples, and depth parallax.
           </p>
         </article>
 
@@ -611,20 +548,11 @@
         </article>
 
         <article class="metro-tile" data-tilt>
-          <span class="tile-kicker">PRECISION AUDIO CLUSTER</span>
-          <h3>8-Band PEQ • Zune Effect • Bit-Perfect</h3>
-          <p>
-            Anchored right beneath Play/Pause across Portrait and Dock Mode: one mutually exclusive group
-            where activating any single audio path automatically disengages the other two.
-          </p>
-        </article>
-
-        <article class="metro-tile" data-tilt>
           <span class="tile-kicker">HARDWARE AUDIO</span>
-          <h3>Bit-Perfect &amp; USB DAC Routing</h3>
+          <h3>Bit-Perfect, 8-Band PEQ &amp; USB DAC</h3>
           <p>
-            Direct 1:1 source streaming locked at 0.0 dB unity gain, Android 14+ USB DAC mixer
-            negotiation, and instant auto-pause whenever an external DAC is unplugged.
+            PEQ, Zune Effect, and Bit-Perfect form a single mutually exclusive group—only one runs at a
+            time. Switch to Bit-Perfect for 0.0 dB unity bypass and Android 14+ USB DAC hardware routing.
           </p>
         </article>
 
@@ -645,10 +573,10 @@
       </div>
     </section>
 
-    <!-- SECTION 4: INTERACTIVE AUDIOPHILE SIGNAL CHAIN -->
+    <!-- SECTION 3: INTERACTIVE AUDIOPHILE SIGNAL CHAIN -->
     <section id="signal-chain" class="panel signal-section">
       <div class="section-header">
-        <span class="section-index">03</span>
+        <span class="section-index">02</span>
         <div>
           <h2 class="section-title">exclusive signal paths</h2>
           <p class="section-subtitle">Only one audio mode runs at a time—switch live and watch the Now Playing phone update above.</p>
@@ -660,7 +588,7 @@
           8-Band Graphical PEQ
         </button>
         <button type="button" class="signal-mode-btn active" data-signal-mode="zune">
-          Zune Effect +
+          Zune Effect
         </button>
         <button type="button" class="signal-mode-btn" data-signal-mode="bitperfect">
           Bit-Perfect USB DAC
@@ -686,8 +614,8 @@
 
         <div class="pipe-node active" id="pipe-dsp-node">
           <span class="pipe-step">STAGE</span>
-          <strong id="pipe-dsp-title">The Zune Effect +</strong>
-          <small id="pipe-dsp-sub">Proprietary Psychoacoustic Signature</small>
+          <strong id="pipe-dsp-title">The Zune Effect</strong>
+          <small id="pipe-dsp-sub">Psychoacoustic Signature Enhancement</small>
         </div>
 
         <div class="pipe-wire"><span class="wire-pulse delay-2"></span></div>
@@ -700,17 +628,17 @@
       </div>
 
       <div class="signal-readout-bar">
-        <div><span class="readout-label">ACTIVE MODE</span><strong id="readout-gain">ZUNE EFFECT +</strong></div>
+        <div><span class="readout-label">ACTIVE MODE</span><strong id="readout-gain">ZUNE EFFECT</strong></div>
         <div><span class="readout-label">OTHER MODES</span><strong id="readout-resampler">PEQ &amp; BIT-PERFECT OFF</strong></div>
         <div><span class="readout-label">NETWORK POLICY</span><strong id="readout-guard">WI-FI ORIGINAL • ZERO GLITCH</strong></div>
         <div><span class="readout-label">BINAURAL LAYER</span><strong id="readout-binaural">AVAILABLE</strong></div>
       </div>
     </section>
 
-    <!-- SECTION 5: BUILT-IN CUSTOM PACK MARKET -->
+    <!-- SECTION 4: BUILT-IN CUSTOM PACK MARKET -->
     <section id="skins" class="panel skins-section">
       <div class="section-header">
-        <span class="section-index">04</span>
+        <span class="section-index">03</span>
         <div>
           <h2 class="section-title">custom pack market</h2>
           <p class="section-subtitle">Built right into Settings—discoverable only when you go looking for it.</p>
@@ -755,10 +683,10 @@
       </div>
     </section>
 
-    <!-- SECTION 6: DIRECT APK INSTALL & BUILD FROM SOURCE -->
+    <!-- SECTION 5: DIRECT APK INSTALL & BUILD FROM SOURCE -->
     <section id="get-started" class="panel start-section">
       <div class="section-header">
-        <span class="section-index">05</span>
+        <span class="section-index">04</span>
         <div>
           <h2 class="section-title">install or build</h2>
           <p class="section-subtitle">Install the ready-to-use Android APK directly from the repository, or compile from source.</p>
@@ -774,7 +702,7 @@
           <ol class="host-steps">
             <li>Tap the button below on your Android device to directly download <strong>ZuneAmp-v74.0.apk</strong>.</li>
             <li>Open the downloaded <code>.apk</code> file and confirm installation.</li>
-            <li>Launch <strong>ZuneAmp</strong>, link your Plex account, and turn on <strong>Zune Effect</strong>.</li>
+            <li>Launch <strong>ZuneAmp</strong>, link your Plex account, and start streaming.</li>
           </ol>
           <div class="card-cta-row">
             <a

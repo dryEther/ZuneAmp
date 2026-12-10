@@ -477,7 +477,7 @@
   // Strictly mutually exclusive audio processing state:
   // Only ONE of peqEnabled, zuneEffectLevel > 0, or bitPerfectEnabled can be true!
   let peqEnabled = false;
-  let zuneEffectLevel = 2; // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
+  let zuneEffectLevel = 1; // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
   let bitPerfectEnabled = false;
 
   const npPhone = document.getElementById('zune-device');
@@ -1155,7 +1155,7 @@
     } else if (npMode !== 'backdrop') {
       setNpMode('backdrop');
     } else {
-      document.getElementById('zune-effect')?.scrollIntoView({ behavior: 'smooth' });
+      document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' });
     }
   });
 
@@ -1359,11 +1359,11 @@
       srcSub: 'Original Lossless on Wi-Fi',
       netTitle: 'Glitch-Free Adaptive',
       netSub: 'Auto Cache Upgrade on Wi-Fi',
-      dspTitle: 'The Zune Effect +',
-      dspSub: 'Proprietary Psychoacoustic Signature',
+      dspTitle: 'The Zune Effect',
+      dspSub: 'Psychoacoustic Signature Enhancement',
       outTitle: 'ExoPlayer AudioSink',
       outSub: 'Headphones • IEMs • Speakers',
-      gain: 'ZUNE EFFECT +',
+      gain: 'ZUNE EFFECT',
       resampler: 'PEQ & BIT-PERFECT OFF',
       guard: 'WI-FI ORIGINAL • ZERO GLITCH',
       binaural: 'AVAILABLE'
