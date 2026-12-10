@@ -60,6 +60,7 @@
     <nav class="pivot-nav" aria-label="Primary panoramic sections">
       <div class="pivot-track" id="pivot-track">
         <a href="#now-playing" class="pivot-item active" data-section="now-playing">now playing</a>
+        <a href="#zune-effect" class="pivot-item" data-section="zune-effect">zune effect</a>
         <a href="#features" class="pivot-item" data-section="features">features</a>
         <a href="#signal-chain" class="pivot-item" data-section="signal-chain">signal chain</a>
         <a href="#skins" class="pivot-item" data-section="skins">pack market</a>
@@ -491,10 +492,65 @@
       </div>
     </section>
 
-    <!-- SECTION 2: ZUNE METRO FEATURE TILES -->
-    <section id="features" class="panel features-section">
+    <!-- SECTION 2: THE ZUNE EFFECT (UNDERSTATED SIGNATURE FEATURE SPOTLIGHT) -->
+    <section id="zune-effect" class="panel zune-effect-section">
       <div class="section-header">
         <span class="section-index">01</span>
+        <div>
+          <h2 class="section-title">the zune effect</h2>
+          <p class="section-subtitle">A signature psychoacoustic enhancement—quietly designed to let the music speak for itself.</p>
+        </div>
+      </div>
+
+      <div class="ze-showcase-card" id="ze-showcase-card" data-ze-level="1">
+        <div class="ze-grid">
+          <div class="ze-copy">
+            <span class="ze-kicker">SIGNATURE AUDIO • PSYCHOACOUSTIC ENGINE</span>
+            <blockquote class="ze-tagline">
+              &ldquo;You don&rsquo;t know what it does until you turn it off.&rdquo;
+            </blockquote>
+            <p class="ze-lead">
+              A mathematically designed psychoacoustic enhancement to the audio signature that creates a subtle,
+              unmistakable wow effect—available in two modes, <strong>Zune Effect</strong> and <strong>Zune Effect +</strong>.
+            </p>
+            <p class="ze-note">
+              Placed directly beneath Play/Pause alongside <strong>PEQ</strong> and <strong>Bit-Perfect</strong> as one
+              mutually exclusive group, so only a single audio mode runs at a time.
+            </p>
+          </div>
+
+          <div class="ze-interactive-deck">
+            <div class="ze-emblem-stage" aria-hidden="true">
+              <div class="ze-emblem-glow"></div>
+              <div class="ze-emblem-ring ze-ring-outer"></div>
+              <div class="ze-emblem-ring ze-ring-inner"></div>
+              <div class="ze-emblem-core">
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="currentColor" aria-hidden="true">
+                  <path d="M14.5 17c0 1.65-1.35 3-3 3s-3-1.35-3-3h2c0 .55.45 1 1 1s1-.45 1-1-.45-1-1-1H2v-2h9.5c1.65 0 3 1.35 3 3zM19 6.5C19 4.57 17.43 3 15.5 3S12 4.57 12 6.5h2c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5S16.33 8 15.5 8H2v2h13.5c1.93 0 3.5-1.57 3.5-3.5zm-.5 4.5H2v2h16.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5v2c1.93 0 3.5-1.57 3.5-3.5S20.43 11 18.5 11z"/>
+                </svg>
+                <span class="ze-emblem-plus" id="ze-emblem-plus" hidden>+</span>
+              </div>
+            </div>
+
+            <div class="ze-state-readout">
+              <span class="ze-state-caption" id="ze-state-caption">Zune Effect active</span>
+              <span class="ze-state-sub" id="ze-state-sub">Synced with the Now Playing player above</span>
+            </div>
+
+            <div class="ze-mode-pills" role="group" aria-label="Preview Zune Effect modes">
+              <button type="button" class="ze-mode-pill" data-ze-set="0">Off</button>
+              <button type="button" class="ze-mode-pill active" data-ze-set="1">Zune Effect</button>
+              <button type="button" class="ze-mode-pill" data-ze-set="2">Zune Effect +</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: ZUNE METRO FEATURE TILES -->
+    <section id="features" class="panel features-section">
+      <div class="section-header">
+        <span class="section-index">02</span>
         <div>
           <h2 class="section-title">engineered for listeners</h2>
           <p class="section-subtitle">Metro clarity on the surface. Industrial-grade audio resilience underneath.</p>
@@ -519,16 +575,6 @@
           </div>
         </article>
 
-        <article class="metro-tile tile-zune-effect" data-tilt>
-          <span class="tile-kicker">SIGNATURE AUDIO</span>
-          <h3>The Zune Effect &amp; Zune Effect +</h3>
-          <p class="tile-quote">&ldquo;You don&rsquo;t know what it does until you turn it off.&rdquo;</p>
-          <p>
-            A mathematically designed psychoacoustic enhancement to the audio signature that creates a subtle,
-            unmistakable wow effect—available in two modes right below Play/Pause alongside PEQ and Bit-Perfect.
-          </p>
-        </article>
-
         <article class="metro-tile" data-tilt>
           <span class="tile-kicker">TACTILE MOTION</span>
           <h3>Spring-Physics Touch Backdrops</h3>
@@ -548,11 +594,20 @@
         </article>
 
         <article class="metro-tile" data-tilt>
-          <span class="tile-kicker">HARDWARE AUDIO</span>
-          <h3>Bit-Perfect, 8-Band PEQ &amp; USB DAC</h3>
+          <span class="tile-kicker">PRECISION EQUALIZER</span>
+          <h3>8-Band Graphical PEQ</h3>
           <p>
-            PEQ, Zune Effect, and Bit-Perfect form a single mutually exclusive group—only one runs at a
-            time. Switch to Bit-Perfect for 0.0 dB unity bypass and Android 14+ USB DAC hardware routing.
+            Shape your listening curve smoothly in real time with anti-clip headroom protection—or switch
+            cleanly to Zune Effect or Bit-Perfect with a single tap below Play/Pause.
+          </p>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">HARDWARE AUDIO</span>
+          <h3>Bit-Perfect &amp; USB DAC Routing</h3>
+          <p>
+            True 0.0 dB unity bypass routes unmolested lossless audio straight to Android 14+ USB DACs
+            with live bandwidth readouts and instant auto-pause when unplugged.
           </p>
         </article>
 
@@ -573,10 +628,10 @@
       </div>
     </section>
 
-    <!-- SECTION 3: INTERACTIVE AUDIOPHILE SIGNAL CHAIN -->
+    <!-- SECTION 4: INTERACTIVE AUDIOPHILE SIGNAL CHAIN -->
     <section id="signal-chain" class="panel signal-section">
       <div class="section-header">
-        <span class="section-index">02</span>
+        <span class="section-index">03</span>
         <div>
           <h2 class="section-title">exclusive signal paths</h2>
           <p class="section-subtitle">Only one audio mode runs at a time—switch live and watch the Now Playing phone update above.</p>
@@ -635,10 +690,10 @@
       </div>
     </section>
 
-    <!-- SECTION 4: BUILT-IN CUSTOM PACK MARKET -->
+    <!-- SECTION 5: BUILT-IN CUSTOM PACK MARKET -->
     <section id="skins" class="panel skins-section">
       <div class="section-header">
-        <span class="section-index">03</span>
+        <span class="section-index">04</span>
         <div>
           <h2 class="section-title">custom pack market</h2>
           <p class="section-subtitle">Built right into Settings—discoverable only when you go looking for it.</p>
@@ -683,10 +738,10 @@
       </div>
     </section>
 
-    <!-- SECTION 5: DIRECT APK INSTALL & BUILD FROM SOURCE -->
+    <!-- SECTION 6: DIRECT APK INSTALL & BUILD FROM SOURCE -->
     <section id="get-started" class="panel start-section">
       <div class="section-header">
-        <span class="section-index">04</span>
+        <span class="section-index">05</span>
         <div>
           <h2 class="section-title">install or build</h2>
           <p class="section-subtitle">Install the ready-to-use Android APK directly from the repository, or compile from source.</p>

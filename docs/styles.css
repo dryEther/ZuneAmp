@@ -1813,20 +1813,243 @@ body {
 }
 
 /* ==========================================================================
-   Section 2: Zune Metro Kinetic Tile Wall
+   Section 2: The Zune Effect — Understated Signature Feature Card
    ========================================================================== */
-.tile-zune-effect {
-  border-color: rgba(255, 0, 132, 0.24);
+.ze-showcase-card {
+  position: relative;
+  border-radius: calc(var(--radius) + 4px);
+  border: 1px solid var(--border);
+  background: linear-gradient(135deg, rgba(16, 20, 30, 0.92), rgba(11, 14, 21, 0.96));
+  padding: clamp(24px, 3.6vw, 40px);
+  overflow: hidden;
+  transition: border-color 0.35s ease;
 }
 
-.tile-quote {
-  font-size: 14.5px;
-  font-style: italic;
-  font-weight: 400;
-  color: #f5f7fc !important;
-  margin-bottom: 8px;
+.ze-showcase-card[data-ze-level="1"] {
+  border-color: rgba(255, 0, 132, 0.28);
 }
 
+.ze-showcase-card[data-ze-level="2"] {
+  border-color: rgba(0, 199, 255, 0.32);
+}
+
+.ze-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
+  gap: clamp(24px, 4vw, 48px);
+  align-items: center;
+}
+
+.ze-kicker {
+  display: inline-block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--text-dim);
+  margin-bottom: 14px;
+}
+
+.ze-tagline {
+  margin: 0 0 18px;
+  font-size: clamp(22px, 2.6vw, 31px);
+  font-weight: 300;
+  line-height: 1.24;
+  letter-spacing: -0.025em;
+  color: #f5f7fc;
+}
+
+.ze-lead {
+  font-size: 15px;
+  font-weight: 300;
+  line-height: 1.65;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+  max-width: 56ch;
+}
+
+.ze-lead strong,
+.ze-note strong {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.ze-note {
+  font-size: 13.5px;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--text-dim);
+  max-width: 56ch;
+}
+
+.ze-interactive-deck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 24px 20px;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ze-emblem-stage {
+  position: relative;
+  width: 116px;
+  height: 116px;
+  display: grid;
+  place-items: center;
+}
+
+.ze-emblem-glow {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.08), transparent 70%);
+  filter: blur(14px);
+  opacity: 0.35;
+  transition: background 0.35s ease, opacity 0.35s ease, transform 0.35s ease;
+}
+
+.ze-showcase-card[data-ze-level="1"] .ze-emblem-glow {
+  background: radial-gradient(circle, rgba(255, 0, 132, 0.42), transparent 70%);
+  opacity: 0.85;
+}
+
+.ze-showcase-card[data-ze-level="2"] .ze-emblem-glow {
+  background: radial-gradient(circle, rgba(0, 199, 255, 0.45), transparent 70%);
+  opacity: 0.95;
+  transform: scale(1.08);
+}
+
+.ze-emblem-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.35s ease, transform 0.35s ease;
+}
+
+.ze-ring-outer {
+  inset: 4px;
+}
+
+.ze-ring-inner {
+  inset: 18px;
+}
+
+.ze-showcase-card[data-ze-level="1"] .ze-ring-inner {
+  border-color: rgba(255, 0, 132, 0.35);
+}
+
+.ze-showcase-card[data-ze-level="2"] .ze-ring-outer {
+  border-color: rgba(0, 199, 255, 0.32);
+}
+
+.ze-showcase-card[data-ze-level="2"] .ze-ring-inner {
+  border-color: rgba(0, 199, 255, 0.5);
+}
+
+.ze-emblem-core {
+  position: relative;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 19, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.45);
+  transition: color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.ze-showcase-card[data-ze-level="1"] .ze-emblem-core {
+  color: #ff4fa3;
+  border-color: rgba(255, 0, 132, 0.55);
+  box-shadow: 0 0 24px rgba(255, 0, 132, 0.18);
+}
+
+.ze-showcase-card[data-ze-level="2"] .ze-emblem-core {
+  color: #4bd8ff;
+  border-color: rgba(0, 199, 255, 0.6);
+  box-shadow: 0 0 28px rgba(0, 199, 255, 0.22);
+}
+
+.ze-emblem-plus {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  color: #4bd8ff;
+}
+
+.ze-state-readout {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ze-state-caption {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--text);
+}
+
+.ze-state-sub {
+  font-size: 12.5px;
+  font-weight: 300;
+  color: var(--text-dim);
+}
+
+.ze-mode-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ze-mode-pill {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.ze-mode-pill:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--text);
+}
+
+.ze-mode-pill.active[data-ze-set="0"] {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+}
+
+.ze-mode-pill.active[data-ze-set="1"] {
+  background: rgba(255, 0, 132, 0.16);
+  border-color: rgba(255, 0, 132, 0.55);
+  color: #ffffff;
+}
+
+.ze-mode-pill.active[data-ze-set="2"] {
+  background: rgba(0, 199, 255, 0.16);
+  border-color: rgba(0, 199, 255, 0.55);
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   Section 3: Zune Metro Kinetic Tile Wall
+   ========================================================================== */
 .metro-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

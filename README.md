@@ -30,6 +30,16 @@ Remember when music players felt **alive**—when massive Swiss-inspired typogra
 
 ---
 
+## The Zune Effect
+
+> *"You don't know what it does until you turn it off."*
+
+A mathematically designed psychoacoustic enhancement to the audio signature that adds a subtle, unmistakable wow effect—available in two modes (**Zune Effect** and **Zune Effect +**).
+
+Centered directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfect** form one mutually exclusive audio group across Portrait and Dock Mode: enabling any one automatically turns off the other two.
+
+---
+
 ## Highlights & Features
 
 <table>
@@ -46,9 +56,9 @@ Remember when music players felt **alive**—when massive Swiss-inspired typogra
     <td width="50%" valign="top">
       <h3>Audio Processing &amp; Bit-Perfect Signal Chain</h3>
       <ul>
-        <li><strong>The Zune Effect &amp; Zune Effect +</strong> — <em>"You don't know what it does until you turn it off."</em> A mathematically designed psychoacoustic enhancement to the audio signature that creates a subtle, unmistakable wow effect—available in two modes (<code>Zune Effect</code> and <code>Zune Effect +</code>).</li>
-        <li><strong>Exclusive 3-Mode Audio Group</strong> — Centered directly beneath Play/Pause, <strong>PEQ</strong>, <strong>Zune Effect</strong>, and <strong>Bit-Perfect</strong> work as one mutually exclusive group across Portrait and Dock Mode: enabling any one automatically turns off the other two.</li>
-        <li><strong>8-Band Graphical PEQ &amp; USB DAC Routing</strong> — Real-time 8-band EQ with anti-clip headroom, or 1:1 <strong>0.0 dB</strong> Bit-Perfect direct streaming with Android 14+ USB DAC hardware routing and unplug auto-pause.</li>
+        <li><strong>Exclusive 3-Mode Audio Group</strong> — Switch directly beneath Play/Pause between <strong>8-Band Graphical PEQ</strong>, <strong>The Zune Effect</strong>, and <strong>Bit-Perfect</strong>—only one runs at a time.</li>
+        <li><strong>8-Band Graphical PEQ</strong> — Smooth real-time equalizer with anti-clip headroom protection and instant flat reset.</li>
+        <li><strong>Bit-Perfect USB DAC Routing</strong> — 1:1 <strong>0.0 dB</strong> unity bypass with Android 14+ USB DAC hardware routing, real-time audio bandwidth readout, and automatic unplug pause.</li>
       </ul>
     </td>
   </tr>

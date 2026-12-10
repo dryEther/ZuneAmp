@@ -628,20 +628,20 @@
     if (zeEmblemPlus) zeEmblemPlus.hidden = zuneEffectLevel !== 2;
     if (zeStateCaption && zeStateSub) {
       if (zuneEffectLevel === 2) {
-        zeStateCaption.textContent = 'ZUNE EFFECT + ENGAGED';
-        zeStateSub.textContent = 'PEQ & Bit-Perfect automatically stepped aside';
+        zeStateCaption.textContent = 'Zune Effect + active';
+        zeStateSub.textContent = 'PEQ and Bit-Perfect are turned off';
       } else if (zuneEffectLevel === 1) {
-        zeStateCaption.textContent = 'ZUNE EFFECT ENGAGED';
-        zeStateSub.textContent = 'Natural psychoacoustic presence active';
+        zeStateCaption.textContent = 'Zune Effect active';
+        zeStateSub.textContent = 'PEQ and Bit-Perfect are turned off';
       } else if (bitPerfectEnabled) {
-        zeStateCaption.textContent = 'ZUNE EFFECT OFF';
-        zeStateSub.textContent = 'Bit-Perfect 0.0 dB bypass is currently active';
+        zeStateCaption.textContent = 'Zune Effect off';
+        zeStateSub.textContent = 'Bit-Perfect bypass is active';
       } else if (peqEnabled) {
-        zeStateCaption.textContent = 'ZUNE EFFECT OFF';
-        zeStateSub.textContent = '8-Band Graphical PEQ is currently active';
+        zeStateCaption.textContent = 'Zune Effect off';
+        zeStateSub.textContent = '8-Band Graphical PEQ is active';
       } else {
-        zeStateCaption.textContent = 'ZUNE EFFECT OFF';
-        zeStateSub.textContent = 'Tap Zune Effect or Zune Effect + to feel the difference';
+        zeStateCaption.textContent = 'Zune Effect off';
+        zeStateSub.textContent = 'Direct playback — select a mode to preview';
       }
     }
     document.querySelectorAll('[data-ze-set]').forEach((pill) => {
