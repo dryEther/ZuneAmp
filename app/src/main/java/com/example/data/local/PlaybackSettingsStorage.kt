@@ -6,6 +6,7 @@ import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
 import com.example.model.DjMode
 import com.example.model.OpenAiProviderConfig
+import com.example.model.ParametricEqConfig
 import com.example.model.PlaybackSettings
 import com.example.model.ProgressBarStyle
 import com.example.model.RepeatMode
@@ -54,6 +55,9 @@ class PlaybackSettingsStorage(context: Context) {
         private const val KEY_OPENAI_MODEL = "openai_provider_model"
         private const val KEY_ACTIVE_SKIN_MODE = "active_skin_mode"
         private const val KEY_INSTALLED_SKIN_PACK_IDS = "installed_skin_pack_ids"
+        private const val KEY_PARAMETRIC_EQ_CONFIG = "parametric_eq_config_v1"
+        private const val KEY_ZUNE_EFFECT_ENABLED = "zune_effect_enabled_v1"
+        private const val KEY_ZUNE_EFFECT_LEVEL = "zune_effect_level_v1"
         private const val KEY_MIGRATED_SMART_MOBILE_ABR_V1 = "migrated_smart_mobile_abr_v1"
     }
 
@@ -111,6 +115,19 @@ class PlaybackSettingsStorage(context: Context) {
         val openAiBaseUrl = prefs.getString(KEY_OPENAI_BASE_URL, "https://api.openai.com/v1").orEmpty().ifBlank { "https://api.openai.com/v1" }
         val openAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "").orEmpty()
         val openAiModel = prefs.getString(KEY_OPENAI_MODEL, "gpt-4o-mini").orEmpty().ifBlank { "gpt-4o-mini" }
+        val rawParametricEq = ParametricEqConfig.deserialize(prefs.getString(KEY_PARAMETRIC_EQ_CONFIG, null))
+        val zuneEffectLevel = if (prefs.contains(KEY_ZUNE_EFFECT_LEVEL)) {
+            prefs.getInt(KEY_ZUNE_EFFECT_LEVEL, 0).coerceIn(0, 2)
+        } else if (prefs.getBoolean(KEY_ZUNE_EFFECT_ENABLED, false)) {
+            1
+        } else {
+            0
+        }
+        val parametricEq = if (zuneEffectLevel > 0 && rawParametricEq.enabled) {
+            rawParametricEq.copy(enabled = false)
+        } else {
+            rawParametricEq
+        }
 
         return PlaybackSettings(
             crossfadeEnabled = crossfadeEnabled,
@@ -144,7 +161,9 @@ class PlaybackSettingsStorage(context: Context) {
                 model = openAiModel
             ),
             activeSkinMode = activeSkinMode,
-            installedSkinPackIds = installedPackIds
+            installedSkinPackIds = installedPackIds,
+            parametricEq = parametricEq,
+            zuneEffectLevel = zuneEffectLevel
         )
     }
 
@@ -181,6 +200,9 @@ class PlaybackSettingsStorage(context: Context) {
             .putString(KEY_OPENAI_MODEL, settings.openAiProvider.model.trim())
             .putString(KEY_ACTIVE_SKIN_MODE, settings.activeSkinMode.id)
             .putStringSet(KEY_INSTALLED_SKIN_PACK_IDS, settings.installedSkinPackIds)
+            .putString(KEY_PARAMETRIC_EQ_CONFIG, settings.parametricEq.serialize())
+            .putInt(KEY_ZUNE_EFFECT_LEVEL, settings.zuneEffectLevel.coerceIn(0, 2))
+            .putBoolean(KEY_ZUNE_EFFECT_ENABLED, settings.zuneEffectLevel > 0)
             .commit()
     }
 

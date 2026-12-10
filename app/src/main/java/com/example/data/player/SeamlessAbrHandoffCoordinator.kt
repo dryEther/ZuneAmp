@@ -38,7 +38,8 @@ import kotlin.math.sin
 class SeamlessAbrHandoffCoordinator(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val mediaSourceFactory: DefaultMediaSourceFactory
+    private val mediaSourceFactory: DefaultMediaSourceFactory,
+    private val parametricEqDspController: ParametricEqDspController? = null
 ) {
     companion object {
         private const val TAG = "SeamlessAbrHandoff"
@@ -169,7 +170,12 @@ class SeamlessAbrHandoffCoordinator(
                     .setUsage(C.USAGE_MEDIA)
                     .build()
 
-                val created = ExoPlayer.Builder(context)
+                val builder = if (parametricEqDspController != null) {
+                    ExoPlayer.Builder(context, parametricEqDspController.createRenderersFactory(context))
+                } else {
+                    ExoPlayer.Builder(context)
+                }
+                val created = builder
                     .setMediaSourceFactory(mediaSourceFactory)
                     .setLoadControl(standbyLoadControl)
                     .setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)

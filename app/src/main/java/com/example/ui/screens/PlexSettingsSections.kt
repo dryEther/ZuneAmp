@@ -1254,7 +1254,7 @@ internal fun SettingsSoundAndPlaybackSection(
                     checked = playbackSettings.bitPerfectStreamingEnabled,
                     onCheckedChange = { enabled ->
                         onUpdatePlaybackSettings?.invoke(
-                            playbackSettings.copy(bitPerfectStreamingEnabled = enabled)
+                            playbackSettings.withBitPerfectStreaming(enabled)
                         )
                     },
                     switchTestTag = "settings_bit_perfect_switch"

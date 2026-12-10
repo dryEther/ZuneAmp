@@ -825,6 +825,8 @@ private fun IsolatedNowPlayingDestination(
 ) {
     val livePlaybackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val lyricsTranslationState by viewModel.lyricsTranslationState.collectAsStateWithLifecycle()
+    val currentArtistBio by viewModel.currentArtistBio.collectAsStateWithLifecycle()
+    val isCarModeActive by viewModel.isCarModeActive.collectAsStateWithLifecycle()
     val effectivePlaybackState = if (livePlaybackState.currentTrack != null) {
         livePlaybackState
     } else {
@@ -833,6 +835,8 @@ private fun IsolatedNowPlayingDestination(
     NowPlayingScreen(
         playbackState = effectivePlaybackState,
         artistBackdropUrl = currentArtistBackdropUrl,
+        artistBioState = currentArtistBio,
+        onRefreshArtistBio = { viewModel.refreshCurrentArtistBio() },
         onCollapse = { viewModel.setNowPlayingExpanded(false) },
         onTogglePlayPause = { viewModel.togglePlayPause() },
         onNext = { viewModel.playNext() },
@@ -878,7 +882,9 @@ private fun IsolatedNowPlayingDestination(
         },
         onCreatePlaylistWithTrack = { title, trk ->
             viewModel.createCustomPlaylist(title, "", listOf(trk))
-        }
+        },
+        isCarModeActive = isCarModeActive,
+        onToggleCarMode = { viewModel.setCarModeActive(it) }
     )
 }
 

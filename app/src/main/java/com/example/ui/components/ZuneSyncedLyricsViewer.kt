@@ -1,14 +1,21 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,11 +32,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
@@ -44,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -59,30 +66,42 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.remote.LrcParser
 import com.example.data.remote.LyricsDisplayMode
 import com.example.data.remote.LyricsScriptDetector
 import com.example.data.remote.LyricsTranslationState
 import com.example.data.remote.SyncedLyricLine
+import com.example.model.ArtistBioState
 import com.example.model.Track
 import com.example.ui.theme.PlexGold
 import com.example.ui.theme.ZuneCyan
+import com.example.ui.theme.ZuneDarkBackground
 import com.example.ui.theme.ZuneGreen
 import com.example.ui.theme.ZuneOrange
 import com.example.ui.theme.ZunePink
 import com.example.ui.theme.ZunePinkGlow
+import com.example.ui.theme.ZuneSurfaceHighlight
 import com.example.ui.theme.ZuneSurfaceVariant
 import com.example.ui.theme.ZuneTextPrimary
 import com.example.ui.theme.ZuneTextSecondary
+import com.example.ui.theme.ZuneTextTertiary
 import com.example.ui.theme.ZuneWhite
 import kotlin.math.abs
+
+private enum class LyricsBioSubTab {
+    LYRICS,
+    BIO
+}
 
 /**
  * High-frame-rate interpolated playback clock for real-time lyric synchronization.
@@ -175,8 +194,12 @@ fun ZuneSyncedLyricsViewer(
     onTranslateLyrics: () -> Unit = {},
     onSelectTranslationMode: (LyricsDisplayMode) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
-    onDismissTranslationNotice: () -> Unit = {}
+    onDismissTranslationNotice: () -> Unit = {},
+    artistBioState: ArtistBioState = ArtistBioState(),
+    artistBackdropUrl: String? = null,
+    onRefreshArtistBio: () -> Unit = {}
 ) {
+    var activeSubTab by remember { mutableStateOf(LyricsBioSubTab.LYRICS) }
     val scriptAnalysis = remember(syncedLines, plainLyrics) {
         LyricsScriptDetector.analyzeLines(syncedLines, plainLyrics)
     }
@@ -295,8 +318,141 @@ fun ZuneSyncedLyricsViewer(
                 ZuneAudioBadge(bitrate = track.bitrate)
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
+            // Sub-Tab Switcher: LYRICS | ARTIST BIO
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val lyricsSelected = activeSubTab == LyricsBioSubTab.LYRICS
+                val bioSelected = activeSubTab == LyricsBioSubTab.BIO
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (lyricsSelected) {
+                                Brush.horizontalGradient(
+                                    listOf(ZunePink.copy(alpha = 0.34f), ZuneOrange.copy(alpha = 0.28f))
+                                )
+                            } else {
+                                Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                            }
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (lyricsSelected) ZunePink.copy(alpha = 0.55f) else Color.Transparent,
+                            shape = RoundedCornerShape(9.dp)
+                        )
+                        .clickable { activeSubTab = LyricsBioSubTab.LYRICS }
+                        .testTag("lyrics_bio_subtab_lyrics")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            tint = if (lyricsSelected) ZunePinkGlow else ZuneTextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.lyrics_bio_subtab_lyrics),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (lyricsSelected) ZuneWhite else ZuneTextSecondary,
+                            fontWeight = if (lyricsSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            letterSpacing = 1.sp,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (bioSelected) {
+                                Brush.horizontalGradient(
+                                    listOf(ZuneCyan.copy(alpha = 0.30f), PlexGold.copy(alpha = 0.24f))
+                                )
+                            } else {
+                                Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                            }
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (bioSelected) ZuneCyan.copy(alpha = 0.55f) else Color.Transparent,
+                            shape = RoundedCornerShape(9.dp)
+                        )
+                        .clickable { activeSubTab = LyricsBioSubTab.BIO }
+                        .testTag("lyrics_bio_subtab_bio")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = if (bioSelected) ZuneCyan else ZuneTextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.lyrics_bio_subtab_bio),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (bioSelected) ZuneWhite else ZuneTextSecondary,
+                            fontWeight = if (bioSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            letterSpacing = 1.sp,
+                            fontSize = 10.sp
+                        )
+                        if (artistBioState.hasBio && !bioSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(ZuneCyan)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            AnimatedContent(
+                targetState = activeSubTab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                label = "lyrics_bio_subtab_content"
+            ) { subTab ->
+                if (subTab == LyricsBioSubTab.BIO) {
+                    ArtistBioSubTabContent(
+                        track = track,
+                        artistBioState = artistBioState,
+                        artistBackdropUrl = artistBackdropUrl,
+                        audioSignalPathLabel = audioSignalPathLabel,
+                        onRefreshArtistBio = onRefreshArtistBio
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
             // Lyrics Header & Fast Refresh Action
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -722,7 +878,288 @@ fun ZuneSyncedLyricsViewer(
                     }
                 }
             }
+                    }
+                }
+            }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArtistBioSubTabContent(
+    track: Track,
+    artistBioState: ArtistBioState,
+    artistBackdropUrl: String?,
+    audioSignalPathLabel: String,
+    onRefreshArtistBio: () -> Unit
+) {
+    val isMatchingArtist = artistBioState.artistName.equals(track.artist.trim(), ignoreCase = true) ||
+        artistBioState.artistName.isBlank()
+    val effectiveBio = if (isMatchingArtist) artistBioState else ArtistBioState(artistName = track.artist, isLoading = true)
+    val effectiveArtistArt = artistBackdropUrl?.takeIf { it.isNotBlank() }
+        ?: track.artistThumbUrl.ifBlank { track.thumbUrl }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .testTag("artist_bio_content_container"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Artist identity header + refresh action
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(ZuneDarkBackground)
+                        .border(1.dp, ZuneCyan.copy(alpha = 0.45f), CircleShape)
+                ) {
+                    ZuneArtworkImage(
+                        primaryUrl = effectiveArtistArt,
+                        contentDescription = track.artist,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        artworkType = ZuneArtworkType.ARTIST,
+                        ratingKey = track.ratingKey.ifBlank { track.id },
+                        title = track.artist,
+                        artistName = track.artist
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Brush.linearGradient(listOf(ZunePink, ZuneCyan))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = track.artist.take(1).uppercase(),
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.artist.ifBlank { "Unknown Artist" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ZuneWhite,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("artist_bio_name_text")
+                    )
+                    val subtitleMeta = buildList {
+                        if (effectiveBio.tagline.isNotBlank()) add(effectiveBio.tagline)
+                        if (effectiveBio.country.isNotBlank()) add(effectiveBio.country)
+                    }.joinToString(" • ")
+                    if (subtitleMeta.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = subtitleMeta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneCyan.copy(alpha = 0.90f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (effectiveBio.source.isNotBlank() && effectiveBio.hasBio) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "SOURCE: ${effectiveBio.source.uppercase()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            fontSize = 9.sp,
+                            letterSpacing = 0.9.sp
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onRefreshArtistBio,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("artist_bio_refresh_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(R.string.artist_bio_refresh_cd),
+                    tint = ZuneCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Genre / Style tags if present
+        if (effectiveBio.genres.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                effectiveBio.genres.forEach { genre ->
+                    Surface(
+                        color = ZuneSurfaceHighlight.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f))
+                    ) {
+                        Text(
+                            text = genre.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PlexGold,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Biography Body / Loading / Empty State
+        when {
+            effectiveBio.isLoading -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = ZuneCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.artist_bio_loading),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneTextSecondary
+                    )
+                }
+            }
+
+            effectiveBio.hasBio -> {
+                Text(
+                    text = effectiveBio.bio,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ZuneTextPrimary.copy(alpha = 0.92f),
+                    lineHeight = 23.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("artist_bio_body_text")
+                )
+            }
+
+            else -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.artist_bio_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ZuneTextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Surface(
+                        color = ZuneCyan.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ZuneCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onRefreshArtistBio)
+                            .testTag("artist_bio_retry_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                tint = ZuneCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.artist_bio_retry_button),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact Album & Track Liner Notes card
+        Surface(
+            color = Color.Black.copy(alpha = 0.24f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.10f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "NOW PLAYING LINER NOTES",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PlexGold,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp
+                )
+                val albumLine = buildString {
+                    append(track.album.ifBlank { "Single" })
+                    if (track.year > 0) append(" • ${track.year}")
+                }
+                Text(
+                    text = albumLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ZuneWhite,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOfNotNull(
+                        track.format.takeIf { it.isNotBlank() }?.uppercase(),
+                        track.bitrate.takeIf { it.isNotBlank() },
+                        audioSignalPathLabel.takeIf { it.isNotBlank() }
+                    ).joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ZuneTextSecondary,
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 

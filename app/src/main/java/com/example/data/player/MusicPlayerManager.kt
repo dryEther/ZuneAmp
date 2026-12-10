@@ -106,10 +106,13 @@ class MusicPlayerManager(private val context: Context) {
 
     private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
+    val parametricEqDspController = ParametricEqDspController()
+
     private val seamlessAbrCoordinator = SeamlessAbrHandoffCoordinator(
         context = context,
         scope = playerScope,
-        mediaSourceFactory = mediaSourceFactory
+        mediaSourceFactory = mediaSourceFactory,
+        parametricEqDspController = parametricEqDspController
     )
 
     private var primaryPlayerListener: Player.Listener? = null
@@ -344,6 +347,7 @@ class MusicPlayerManager(private val context: Context) {
     private var completedTrackMediaId: String = ""
     @Volatile
     private var prefetchedNextForCurrentTrack: Boolean = false
+    private var lastPrefetchedTargetTier: AudioQualityTier? = null
     @Volatile
     private var transcodeSeekOffsetMs: Long = 0L
 
@@ -736,6 +740,11 @@ class MusicPlayerManager(private val context: Context) {
                 settings = currentSettings,
                 track = _playbackState.value.currentTrack,
                 resolvedStreamUrl = currentAttemptUrl.orEmpty()
+            )
+            parametricEqDspController.update(
+                config = currentSettings.parametricEq,
+                bypassedByBitPerfect = snap.isEffectiveBitPerfect,
+                zuneEffectLevel = currentSettings.zuneEffectLevel
             )
             if (snap.isEffectiveBitPerfect) {
                 atmosphereEngine.stop()
@@ -1145,6 +1154,11 @@ class MusicPlayerManager(private val context: Context) {
         val prevMobileBitrate = currentSettings.mobileDataMaxBitrateKbps
         currentSettings = settings
         val bitPerfectActive = settings.isEffectiveBitPerfect(usbDacRouter.signalSnapshot.value.isUsbDacConnected)
+        parametricEqDspController.update(
+            config = settings.parametricEq,
+            bypassedByBitPerfect = bitPerfectActive,
+            zuneEffectLevel = settings.zuneEffectLevel
+        )
         val activeTrack = _playbackState.value.currentTrack
         val recBitrate = resolveTargetBitrateForTrack(activeTrack)
         val qualityLabel = resolveQualityLabelForTrack(activeTrack, recBitrate)
@@ -1286,7 +1300,7 @@ class MusicPlayerManager(private val context: Context) {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        val newPlayer = ExoPlayer.Builder(context)
+        val newPlayer = ExoPlayer.Builder(context, parametricEqDspController.createRenderersFactory(context))
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(adaptiveLoadControl)
             .setSeekParameters(SeekParameters.EXACT)
@@ -1511,6 +1525,23 @@ class MusicPlayerManager(private val context: Context) {
                 }
                 val resumePos = recentManualSeek ?: maxOf(playerPos, _playbackState.value.positionMs)
                 stopProgressTracker()
+
+                // If the underlying AudioTrack / AudioSink failed to initialize or write, release the
+                // broken player instance so recovery builds a fresh ExoPlayer and AudioSink cleanly.
+                if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+                ) {
+                    Log.w("MusicPlayerManager", "AudioTrack error (${error.errorCodeName}); rebuilding ExoPlayer audio sink for recovery")
+                    try {
+                        primaryPlayerListener?.let { boundPlayer.removeListener(it) }
+                    } catch (_: Exception) {}
+                    primaryPlayerListener = null
+                    exoPlayer = null
+                    try {
+                        boundPlayer.stop()
+                        boundPlayer.release()
+                    } catch (_: Exception) {}
+                }
 
                 val track = _playbackState.value.currentTrack
                 if (track != null && attemptFallbackRecovery(track, resumePositionMs = resumePos)) {
@@ -2508,6 +2539,33 @@ class MusicPlayerManager(private val context: Context) {
         return candidates
     }
 
+    private fun isLocalLanAddress(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return false
+        val host = try {
+            Uri.parse(trimmed).host?.lowercase().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (host.isBlank()) return false
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local") || host.endsWith(".lan")) {
+            return true
+        }
+        if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) {
+            return true
+        }
+        if (host.startsWith("172.")) {
+            val secondOctet = host.removePrefix("172.").substringBefore('.').toIntOrNull()
+            if (secondOctet != null && secondOctet in 16..31) return true
+        }
+        // Tailscale / CGNAT private VPN range (100.64.0.0/10)
+        if (host.startsWith("100.")) {
+            val secondOctet = host.removePrefix("100.").substringBefore('.').toIntOrNull()
+            if (secondOctet != null && secondOctet in 64..127) return true
+        }
+        return false
+    }
+
     private fun extractBaseUrl(rawUrl: String, uri: Uri? = try { Uri.parse(rawUrl) } catch (_: Exception) { null }): String {
         val rawOrigin = when {
             rawUrl.contains("/library/") -> rawUrl.substringBefore("/library/")
@@ -2867,6 +2925,7 @@ class MusicPlayerManager(private val context: Context) {
             transcodeSeekOffsetMs = 0L
             fallbackAttemptCount = 0
             prefetchedNextForCurrentTrack = false
+            lastPrefetchedTargetTier = null
             completedTrackMediaId = ""
             lastManualSeekPositionMs = -1L
             val wasCrossfadeAlreadyTriggered = crossfadeTriggeredForCurrentTrack
@@ -2908,6 +2967,11 @@ class MusicPlayerManager(private val context: Context) {
 
         streamLoadJob = playerScope.launch {
             // Fast-path: Check tiered local audio cache (0ms instant start — Offline Original, High Cache, or Survival Cache)
+            // If back on fast Wi-Fi/5G and only a lower-quality cache (e.g. 64-96 kbps survival copy) exists,
+            // bypass it so the player streams the higher target tier (e.g. Original) and atomically upgrades the cache.
+            val desiredStartTier = resolveTargetTierForTrack(track)
+            val isOfflineNow = !networkMonitor.connectivityState.value.isConnected
+            val isPermanentlyOffline = isPermanentlyDownloadedOffline(track)
             val cachedEntry = if (!isFallback && ratingKey.isNotBlank()) {
                 audioCacheManager.getBestCachedFileWithTier(ratingKey, expectedDurationMs)
             } else {
@@ -2915,7 +2979,16 @@ class MusicPlayerManager(private val context: Context) {
             }
             val cachedFile = cachedEntry?.first
             val cachedTier = cachedEntry?.second
-            if (cachedFile != null && cachedTier != null) {
+            val canUseFastPathCache = cachedFile != null && cachedTier != null && (
+                isPermanentlyOffline || isOfflineNow || cachedTier.rank >= desiredStartTier.rank
+            )
+            if (cachedFile != null && cachedTier != null && !canUseFastPathCache) {
+                Log.i(
+                    "MusicPlayerManager",
+                    "Bypassing low-quality cache ($cachedTier) for '${track?.title}' to stream $desiredStartTier and upgrade cache"
+                )
+            }
+            if (canUseFastPathCache && cachedFile != null && cachedTier != null) {
                 try {
                     Log.i("MusicPlayerManager", "Playing '${track?.title}' directly from local cache ($cachedTier, 0ms latency): ${cachedFile.absolutePath}")
                     transcodeSeekOffsetMs = 0L
@@ -2972,9 +3045,12 @@ class MusicPlayerManager(private val context: Context) {
 
             isPlayingFromLocalCacheFile = false
 
-            // If network briefly dipped during a Wi-Fi / 5G handover between songs, wait up to 6s for
-            // connectivity to return instead of silently killing the playlist.
-            if (!networkMonitor.connectivityState.value.isConnected) {
+            // Refresh live connectivity state before assuming offline, and never block local LAN / loopback Plex servers.
+            val isLocalLanTarget = isLocalLanAddress(url) || isLocalLanAddress(activeServerUrl)
+            if (!isLocalLanTarget && !networkMonitor.connectivityState.value.isConnected) {
+                networkMonitor.refreshConnectivityNow()
+            }
+            if (!isLocalLanTarget && !networkMonitor.connectivityState.value.isConnected) {
                 if (autoPlay) {
                     pendingResumeOnNetworkRestore = true
                 }
@@ -2982,6 +3058,9 @@ class MusicPlayerManager(private val context: Context) {
                 while (isActive && !networkMonitor.connectivityState.value.isConnected && waitedMs < 6_000L) {
                     delay(400L)
                     waitedMs += 400L
+                    if (waitedMs % 1_200L == 0L) {
+                        networkMonitor.refreshConnectivityNow()
+                    }
                 }
                 if (!isActive) return@launch
                 if (!networkMonitor.connectivityState.value.isConnected) {
@@ -3080,26 +3159,36 @@ class MusicPlayerManager(private val context: Context) {
                 } else {
                     emptyList()
                 }
+                val desiredStreamTier = PlexAudioCacheManager.inferTierFromStreamUrl(sanitizedUrl)
+                val isOfflineNow = !networkMonitor.connectivityState.value.isConnected
+                val isPermanentlyOffline = isPermanentlyDownloadedOffline(activeTrack)
                 val cachedStreamEntry = if (!isFallback && ratingKey.isNotBlank()) {
                     audioCacheManager.getBestCachedFileWithTier(ratingKey, expectedDurationMs)
                 } else {
                     null
                 }
                 val localFile = cachedStreamEntry?.first
+                val localTier = cachedStreamEntry?.second
                 val parsedSanitizedUri = try { Uri.parse(sanitizedUrl) } catch (_: Exception) { null }
                 val parsedUrlOffsetSec = parsedSanitizedUri?.getQueryParameter("offset")?.toLongOrNull() ?: 0L
                 val isPlexTranscodeUrl = sanitizedUrl.contains("/music/:/transcode/", ignoreCase = true)
                 val isTranscodeWithOffset = isPlexTranscodeUrl && parsedUrlOffsetSec > 0L
-                val streamUri = if (localFile != null && localFile.exists() && localFile.length() >= 32L * 1024L && !isTranscodeWithOffset) {
-                    val resolvedLocalTier = cachedStreamEntry.second
-                    Log.i("MusicPlayerManager", "Playing track '${track?.title}' directly from local storage ($resolvedLocalTier, ${localFile.length() / 1024} KB)")
+                val canUseCachedFile = localFile != null &&
+                    localTier != null &&
+                    localFile.exists() &&
+                    localFile.length() >= 32L * 1024L &&
+                    !isTranscodeWithOffset &&
+                    (isPermanentlyOffline || isOfflineNow || localTier.rank >= desiredStreamTier.rank)
+                val upgradingLowTierCache = localFile != null && localTier != null && localTier.rank < desiredStreamTier.rank
+                val streamUri = if (canUseCachedFile && localFile != null && localTier != null) {
+                    Log.i("MusicPlayerManager", "Playing track '${track?.title}' directly from local storage ($localTier, ${localFile.length() / 1024} KB)")
                     transcodeSeekOffsetMs = 0L
-                    activePlayingTier = resolvedLocalTier
+                    activePlayingTier = localTier
                     isPlayingFromLocalCacheFile = true
                     Uri.fromFile(localFile)
                 } else if (isTranscodeWithOffset) {
                     transcodeSeekOffsetMs = parsedUrlOffsetSec * 1000L
-                    activePlayingTier = PlexAudioCacheManager.inferTierFromStreamUrl(sanitizedUrl)
+                    activePlayingTier = desiredStreamTier
                     isPlayingFromLocalCacheFile = false
                     val passThroughProxy = if (ratingKey.isNotBlank()) {
                         audioCacheManager.getProxyStreamUrl(
@@ -3116,14 +3205,14 @@ class MusicPlayerManager(private val context: Context) {
                     Uri.parse(passThroughProxy)
                 } else {
                     transcodeSeekOffsetMs = 0L
-                    activePlayingTier = PlexAudioCacheManager.inferTierFromStreamUrl(sanitizedUrl)
+                    activePlayingTier = desiredStreamTier
                     isPlayingFromLocalCacheFile = false
                     val proxyUrl = if (ratingKey.isNotBlank()) {
                         audioCacheManager.getProxyStreamUrl(
                             ratingKey = ratingKey,
                             directUrl = sanitizedUrl,
                             candidateUrls = adaptiveCandidates,
-                            bypassLocalCache = isFallback,
+                            bypassLocalCache = isFallback || upgradingLowTierCache,
                             expectedDurationMs = expectedDurationMs
                         )
                     } else {
@@ -3808,6 +3897,7 @@ class MusicPlayerManager(private val context: Context) {
                         lastAbrEvaluationRealtimeMs = nowRealtime
                         val isLossless = isLosslessTrack(currentTrack)
                         val sourceKbps = abrController.parseEstimatedTrackBitrateKbps(currentTrack, isLossless)
+                        val isPlayerBuffering = player.playbackState == Player.STATE_BUFFERING
                         val decision = abrController.evaluateMidSongTransition(
                             activeTier = activePlayingTier,
                             isPlayingFromLocalCache = isPlayingFromLocalCacheFile,
@@ -3821,18 +3911,12 @@ class MusicPlayerManager(private val context: Context) {
                             alwaysTranscodeOnMobileData = currentSettings.alwaysTranscodeOnMobileData,
                             mobileDataMaxBitrateKbps = currentSettings.mobileDataMaxBitrateKbps,
                             adaptiveStreamingEnabled = currentSettings.adaptiveAudioStreamingEnabled,
-                            bitPerfectActive = isEffectiveBitPerfectActive()
+                            bitPerfectActive = isEffectiveBitPerfectActive(),
+                            isCurrentlyBuffering = isPlayerBuffering
                         )
                         when (decision) {
-                            is AbrSwitchDecision.Upgrade -> {
-                                initiateSeamlessQualitySwitch(
-                                    track = currentTrack,
-                                    targetTier = decision.targetTier,
-                                    isUpgrade = true,
-                                    reason = decision.reason
-                                )
-                            }
                             is AbrSwitchDecision.Downgrade -> {
+                                // Emergency mid-song protective step-down only when actively stalling / draining
                                 initiateSeamlessQualitySwitch(
                                     track = currentTrack,
                                     targetTier = decision.targetTier,
@@ -3840,7 +3924,19 @@ class MusicPlayerManager(private val context: Context) {
                                     reason = decision.reason
                                 )
                             }
-                            AbrSwitchDecision.Hold -> Unit
+                            is AbrSwitchDecision.Upgrade,
+                            AbrSwitchDecision.Hold -> {
+                                // Zero mid-song upgrade glitches: apply quality improvements cleanly at
+                                // the next track boundary by re-planning background prefetch when network improves.
+                                val currentOptimalTier = resolveTargetTierForTrack(currentTrack)
+                                val prevPrefetched = lastPrefetchedTargetTier
+                                if (prefetchedNextForCurrentTrack &&
+                                    (prevPrefetched == null || currentOptimalTier.isHigherThan(prevPrefetched))
+                                ) {
+                                    lastPrefetchedTargetTier = currentOptimalTier
+                                    prefetchNextTrackInQueue()
+                                }
+                            }
                         }
                     }
 
@@ -4056,33 +4152,48 @@ class MusicPlayerManager(private val context: Context) {
                         !shouldHoldOriginalOnHealthyCellular
                     ) {
                         val isUpgrade = targetTier.isHigherThan(activePlayingTier)
-                        if (bufferedMs >= 4_500L && remainingMs >= AdaptiveAbrLadderController.MIN_REMAINING_TRACK_MS_FOR_SWITCH && player.isPlaying) {
-                            // YouTube-style seamless handoff with zero audible glitch!
-                            initiateSeamlessQualitySwitch(
-                                track = activeTrack,
-                                targetTier = targetTier,
-                                isUpgrade = isUpgrade,
-                                reason = "Network switch ${oldState.type} -> ${newState.type}"
+                        val isStallingOrLowBuffer = bufferedMs < AdaptiveAbrLadderController.EMERGENCY_BUFFER_FLOOR_MS ||
+                            player.playbackState == Player.STATE_BUFFERING
+                        if (isUpgrade) {
+                            // Zero-glitch policy: NEVER interrupt the active track mid-song for an upward upgrade
+                            // (e.g. Cellular -> Wi-Fi). Upcoming tracks are already promoted to Original via prefetch.
+                            Log.i(
+                                "MusicPlayerManager",
+                                "Network upgraded (${oldState.type} -> ${newState.type}); holding current track at $activePlayingTier to avoid mid-song glitch; next track will start at $targetTier"
                             )
-                            return@runOnPlayerMainThread
-                        } else if (currentSettings.alwaysTranscodeOnMobileData && newState.type == NetworkType.CELLULAR) {
-                            // Fallback hard reload only if buffer is nearly empty on cellular switch
-                            val baseUpdatedUrl = getPlayableUrl(activeTrack)
-                            if (baseUpdatedUrl.isNotBlank() && baseUpdatedUrl != currentAttemptUrl) {
-                                val offsetSec = if (curPosMs >= 2_000L) curPosMs / 1000L else 0L
-                                val effectiveUpdatedUrl = if (offsetSec > 0L && baseUpdatedUrl.contains("/music/:/transcode/") && !baseUpdatedUrl.contains("offset=")) {
-                                    "$baseUpdatedUrl&offset=$offsetSec"
-                                } else {
-                                    baseUpdatedUrl
-                                }
-                                transcodeSeekOffsetMs = if (effectiveUpdatedUrl.contains("/music/:/transcode/") && offsetSec > 0L) {
-                                    offsetSec * 1000L
-                                } else {
-                                    0L
-                                }
-                                loadAndStart(effectiveUpdatedUrl, isFallback = true, startPositionMs = curPosMs)
+                        } else if (isStallingOrLowBuffer) {
+                            // Only intervene mid-song on a downgrade if buffer is critically low / stalling
+                            if (bufferedMs >= 2_500L && remainingMs >= AdaptiveAbrLadderController.MIN_REMAINING_TRACK_MS_FOR_SWITCH && player.isPlaying) {
+                                initiateSeamlessQualitySwitch(
+                                    track = activeTrack,
+                                    targetTier = targetTier,
+                                    isUpgrade = false,
+                                    reason = "Emergency network switch ${oldState.type} -> ${newState.type} (buf=${bufferedMs}ms)"
+                                )
                                 return@runOnPlayerMainThread
+                            } else if (currentSettings.alwaysTranscodeOnMobileData && newState.type == NetworkType.CELLULAR) {
+                                val baseUpdatedUrl = getPlayableUrl(activeTrack)
+                                if (baseUpdatedUrl.isNotBlank() && baseUpdatedUrl != currentAttemptUrl) {
+                                    val offsetSec = if (curPosMs >= 2_000L) curPosMs / 1000L else 0L
+                                    val effectiveUpdatedUrl = if (offsetSec > 0L && baseUpdatedUrl.contains("/music/:/transcode/") && !baseUpdatedUrl.contains("offset=")) {
+                                        "$baseUpdatedUrl&offset=$offsetSec"
+                                    } else {
+                                        baseUpdatedUrl
+                                    }
+                                    transcodeSeekOffsetMs = if (effectiveUpdatedUrl.contains("/music/:/transcode/") && offsetSec > 0L) {
+                                        offsetSec * 1000L
+                                    } else {
+                                        0L
+                                    }
+                                    loadAndStart(effectiveUpdatedUrl, isFallback = true, startPositionMs = curPosMs)
+                                    return@runOnPlayerMainThread
+                                }
                             }
+                        } else {
+                            Log.i(
+                                "MusicPlayerManager",
+                                "Network switched (${oldState.type} -> ${newState.type}) with healthy buffer (${bufferedMs}ms); letting current track finish cleanly before stepping to $targetTier"
+                            )
                         }
                     }
 

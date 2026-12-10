@@ -1,9 +1,13 @@
 /* ==========================================================================
    ZuneAmp Immersive Web Experience
    - Exact Plex-to-Z 3D Flip + Upper Bar Materialization + Netflix Zoom Intro
-   - Live 60fps Audio Spectrum Visualizer & Optional Web Audio Ambient Synth
-   - Built-In Custom Pack Market Showcase
-   - Cursor-Reactive Metro 3D Tiles & Interactive Signal Chain
+   - Interactive Now Playing Replica:
+     * 60fps Damped Spring-Physics Touch-Reactive Floating Backdrop Orbs + Ripples
+     * Dedicated Lyrics & Artist Bio Sub-Tabs
+     * Original Quality Badge on Backdrop Stage
+     * Centered Exclusive 3-Mode Audio Group ([PEQ] [Zune Effect] [Bit-Perfect])
+     * Edge-Swipe Drawers (Sound & Atmosphere, Play Queue, Guest DJ)
+   - Synchronized Zune Effect Showcase & 3-Mode Signal Chain
    ========================================================================== */
 
 (() => {
@@ -142,7 +146,6 @@
   function playLaunchIntro() {
     if (!introOverlay || !introCanvas || !introCtx) return;
 
-    // Respect reduced motion preference
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       finishIntro();
       return;
@@ -192,7 +195,6 @@
 
       introCtx.clearRect(0, 0, w, h);
 
-      // Obsidian backdrop dissolves smoothly as the Z rushes past the lens
       const backdropAlpha = 1 - clamp((z - 0.14) / 0.68, 0, 1);
       introCtx.fillStyle = `rgba(${bgHex}, ${backdropAlpha})`;
       introCtx.fillRect(0, 0, w, h);
@@ -213,7 +215,6 @@
       introCtx.save();
       introCtx.globalAlpha = logoAlpha;
 
-      // Kinetic speed trail while Plex arrow slides in from left
       if (slide < 0.96) {
         const trailAlpha = (1 - slide) * 0.42 * entryAlpha;
         const trailW = baseLogoSize * (1.25 * (1 - slide) + 0.25);
@@ -228,7 +229,6 @@
         introCtx.globalCompositeOperation = 'source-over';
       }
 
-      // Volumetric ambient glow
       const glowRadius = baseLogoSize * (0.95 + 0.35 * cT + frame.flipEdgeFlash * 0.3 + z * 2.3);
       const glowAlpha = (0.24 + 0.16 * cT + frame.flipEdgeFlash * 0.18) * Math.max(0, 1 - z * 0.7);
       if (glowAlpha > 0.01) {
@@ -242,7 +242,6 @@
         introCtx.fill();
       }
 
-      // Netflix-style chromatic ribbons flaring outward during zoom
       if (z > 0.03) {
         const ribbonFade = Math.sin(z * Math.PI) * 0.72;
         const colors = [
@@ -273,7 +272,6 @@
         introCtx.restore();
       }
 
-      // Emblem scale (lock punch -> exponential Netflix zoom rush)
       const lockPunch = 1 + 0.05 * Math.max(0, Math.sin(glint * Math.PI));
       const zoomScale = 1 + z * z * z * 26 + z * 0.9;
       const totalScale = lockPunch * zoomScale;
@@ -294,7 +292,6 @@
       fillGrad.addColorStop(0.5, midC);
       fillGrad.addColorStop(1, botC);
 
-      // Draw flipped lower polygon
       introCtx.beginPath();
       frame.lowerPolygon.forEach((pt, idx) => {
         const px = left + pt.x * baseLogoSize;
@@ -306,7 +303,6 @@
       introCtx.fillStyle = fillGrad;
       introCtx.fill();
 
-      // Draw materializing upper bar of Z
       if (frame.upperBar) {
         const u = frame.upperBar;
         const barAlpha = clamp(frame.upperReveal * 1.45, 0, 1);
@@ -321,7 +317,6 @@
         );
         introCtx.restore();
 
-        // Luminous forging spark at leading left edge
         if (frame.upperReveal > 0.02 && frame.upperReveal < 0.96) {
           const sparkAlpha = Math.sin(frame.upperReveal * Math.PI) * 0.85;
           const sx = left + u.leftX * baseLogoSize;
@@ -341,7 +336,6 @@
         }
       }
 
-      // Metallic vertical 90° flip edge glint
       if (frame.flipEdgeFlash > 0.02) {
         const fh = baseLogoSize * 0.78;
         const fw = baseLogoSize * (0.045 + 0.055 * frame.flipEdgeFlash);
@@ -386,7 +380,6 @@
 
   /* ------------------------------------------------------------------------
      2. Authentic 1:1 Interactive NowPlayingScreen Controller
-        (Backdrop / Album Art / Lyrics & Bio + SIMPLE / WAVY / PITCH Canvas)
      ------------------------------------------------------------------------ */
   const TRACKS = [
     {
@@ -399,8 +392,10 @@
       bandwidth: '2840 KBPS (2.84 MBPS)',
       bitDepth: '24-BIT PCM • 96 KHZ',
       duration: 248,
-      orbs: ['rgba(236, 0, 140, 0.62)', 'rgba(255, 85, 0, 0.50)', 'rgba(255, 46, 170, 0.36)'],
+      orbs: ['rgba(236, 0, 140, 0.62)', 'rgba(255, 85, 0, 0.50)', 'rgba(0, 199, 255, 0.36)'],
       coverGrad: 'linear-gradient(135deg, #ec008c 0%, #ff5500 100%)',
+      bio: 'Formed in Seattle’s late-night mastering rooms, Metro Acoustic Ensemble blends warm acoustic percussion, analog tape harmonics, and spatial vocal arrangements crafted for uninterrupted album listening.',
+      tags: ['Ambient Electronic', 'Studio Sessions', '24-bit Master'],
       lyrics: [
         { t: 0, text: 'Warm analog static wakes the room' },
         { t: 36, text: 'Lowercase light across the midnight glass' },
@@ -422,6 +417,8 @@
       duration: 214,
       orbs: ['rgba(0, 199, 255, 0.55)', 'rgba(236, 0, 140, 0.52)', 'rgba(229, 160, 13, 0.34)'],
       coverGrad: 'linear-gradient(135deg, #00c7ff 0%, #ec008c 100%)',
+      bio: 'Metro Skyline pairs nocturnal brass swells with modular synth arpeggios inspired by Pacific Northwest rail lines and classic Swiss-grid hardware audio players.',
+      tags: ['Downtempo', 'Hi-Res 192 kHz', 'Analog Synth'],
       lyrics: [
         { t: 0, text: 'Neon rain reflects along the rail' },
         { t: 34, text: 'Panoramic chords sweep edge to edge' },
@@ -443,6 +440,8 @@
       duration: 276,
       orbs: ['rgba(255, 107, 0, 0.58)', 'rgba(229, 160, 13, 0.48)', 'rgba(236, 0, 140, 0.36)'],
       coverGrad: 'linear-gradient(135deg, #ff6b00 0%, #e5a00d 100%)',
+      bio: 'A collective of live session instrumentalists and mastering engineers recording direct-to-stereo room performances designed to showcase depth, decay, and natural air.',
+      tags: ['Nu-Jazz', 'Live Room Stereo', 'Lossless FLAC'],
       lyrics: [
         { t: 0, text: 'Raindrops tapping on the studio pane' },
         { t: 44, text: 'Amber VU meters gently breathing slow' },
@@ -454,20 +453,32 @@
     }
   ];
 
-  const DJ_MODES = ['SONIC SAGE', 'TRACK RADIO', 'ARTIST MIX', 'OFF'];
+  const DJ_MODES = [
+    { name: 'SONIC SAGE', sub: 'Deep acoustic affinity & seamless harmonic flow' },
+    { name: 'TRACK RADIO', sub: 'Sonically similar tracks spun from your Plex library' },
+    { name: 'ARTIST MIX', sub: 'Curated rotation across related studio artists' },
+    { name: 'OFF', sub: 'Play your queue exactly as arranged' }
+  ];
   const REPEAT_MODES = ['OFF', 'ALL', 'ONE'];
 
   let trackIdx = 0;
   let djIdx = 0;
   let repeatIdx = 0;
   let shuffleOn = true;
-  let isBitPerfect = true;
+  let activeAtmosphere = 'None';
   let isOfflineCached = false;
   let isPlaying = true;
   let currentSec = 84;
   let npMode = 'backdrop'; // 'backdrop' | 'cover' | 'lyrics'
+  let lyricsSubtab = 'lyrics'; // 'lyrics' | 'bio'
   let progressStyle = 'pitch'; // 'simple' | 'wavy' | 'pitch'
   let isScrubbing = false;
+
+  // Strictly mutually exclusive audio processing state:
+  // Only ONE of peqEnabled, zuneEffectLevel > 0, or bitPerfectEnabled can be true!
+  let peqEnabled = false;
+  let zuneEffectLevel = 2; // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
+  let bitPerfectEnabled = false;
 
   const npPhone = document.getElementById('zune-device');
   const npSubtitleBadge = document.getElementById('np-subtitle-badge');
@@ -478,6 +489,7 @@
   const npBpHud = document.getElementById('np-bp-hud');
   const npBpBandwidth = document.getElementById('np-bp-bandwidth');
   const npBpDepth = document.getElementById('np-bp-depth');
+  const npBackdropQualityText = document.getElementById('np-backdrop-quality-text');
   const npAlbumThumb = document.getElementById('np-album-thumb');
   const npThumbMonogram = document.getElementById('np-thumb-monogram');
   const npAlbumChipTitle = document.getElementById('np-album-chip-title');
@@ -489,6 +501,9 @@
   const npLyricBarFill = document.getElementById('np-lyric-bar-fill');
   const npLyricsList = document.getElementById('np-lyrics-list');
   const npLyricsSignal = document.getElementById('np-lyrics-signal');
+  const npBioArtist = document.getElementById('np-bio-artist');
+  const npBioBody = document.getElementById('np-bio-body');
+  const npBioTags = document.getElementById('np-bio-tags');
 
   const deckArtist = document.getElementById('deck-artist');
   const deckTitle = document.getElementById('deck-title');
@@ -508,14 +523,35 @@
   const deckHeartBtn = document.getElementById('deck-heart-btn');
   const npOfflineBtn = document.getElementById('np-offline-btn');
   const npTrackCounter = document.getElementById('np-track-counter');
-  const npAudioBadgeText = document.getElementById('np-audio-badge-text');
+
+  // Centered 3-icon exclusive audio group controls
+  const npAudioGroup = document.getElementById('np-audio-dsp-group');
+  const npPeqBtn = document.getElementById('np-peq-btn');
+  const npZuneFxBtn = document.getElementById('np-zune-fx-btn');
+  const npZunePlusBadge = document.getElementById('np-zune-plus-badge');
+  const npBitPerfectBtn = document.getElementById('np-bitperfect-btn');
+  const npDrawerModeLabel = document.getElementById('np-drawer-mode-label');
+
+  // Slide-up drawers
   const npQueueDrawer = document.getElementById('np-queue-drawer');
+  const npSoundDrawer = document.getElementById('np-sound-drawer');
+  const npDjDrawer = document.getElementById('np-dj-drawer');
   const npQueueItems = document.getElementById('np-queue-items');
   const npQueueSub = document.getElementById('np-queue-sub');
+  const npDjOptions = document.getElementById('np-dj-options');
+
+  // Zune Effect showcase section elements
+  const zeCard = document.getElementById('ze-showcase-card');
+  const zeEmblemPlus = document.getElementById('ze-emblem-plus');
+  const zeStateCaption = document.getElementById('ze-state-caption');
+  const zeStateSub = document.getElementById('ze-state-sub');
 
   const npOrb1 = document.getElementById('np-orb-1');
   const npOrb2 = document.getElementById('np-orb-2');
   const npOrb3 = document.getElementById('np-orb-3');
+  const npTouchHalo = document.getElementById('np-touch-halo');
+  const npRippleCanvas = document.getElementById('np-ripple-canvas');
+  const npRippleCtx = npRippleCanvas ? npRippleCanvas.getContext('2d') : null;
 
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(sec));
@@ -524,30 +560,134 @@
     return `${m}:${rem < 10 ? '0' : ''}${rem}`;
   }
 
+  function activeAudioModeLabel() {
+    if (bitPerfectEnabled) return 'Bit-Perfect';
+    if (zuneEffectLevel === 2) return 'Zune Effect +';
+    if (zuneEffectLevel === 1) return 'Zune Effect';
+    if (peqEnabled) return '8-Band PEQ';
+    return 'Direct (Flat)';
+  }
+
+  function setAudioMode({ peq = false, zune = 0, bitPerfect = false }) {
+    if (bitPerfect) {
+      bitPerfectEnabled = true;
+      peqEnabled = false;
+      zuneEffectLevel = 0;
+    } else if (zune > 0) {
+      zuneEffectLevel = clamp(zune, 0, 2);
+      peqEnabled = false;
+      bitPerfectEnabled = false;
+    } else if (peq) {
+      peqEnabled = true;
+      zuneEffectLevel = 0;
+      bitPerfectEnabled = false;
+    } else {
+      peqEnabled = false;
+      zuneEffectLevel = 0;
+      bitPerfectEnabled = false;
+    }
+    syncAllAudioModeUI();
+  }
+
+  function syncAllAudioModeUI() {
+    // 1. Phone 3-button exclusive group
+    const groupState = bitPerfectEnabled
+      ? 'bitperfect'
+      : zuneEffectLevel === 2
+        ? 'zune2'
+        : zuneEffectLevel === 1
+          ? 'zune1'
+          : peqEnabled
+            ? 'peq'
+            : 'off';
+
+    if (npAudioGroup) npAudioGroup.setAttribute('data-active-mode', groupState);
+
+    if (npPeqBtn) {
+      npPeqBtn.classList.toggle('is-peq-active', peqEnabled);
+      npPeqBtn.setAttribute('aria-pressed', String(peqEnabled));
+    }
+    if (npZuneFxBtn) {
+      npZuneFxBtn.classList.toggle('is-zune-on', zuneEffectLevel === 1);
+      npZuneFxBtn.classList.toggle('is-zune-plus', zuneEffectLevel === 2);
+      npZuneFxBtn.setAttribute('aria-pressed', String(zuneEffectLevel > 0));
+    }
+    if (npZunePlusBadge) {
+      npZunePlusBadge.hidden = zuneEffectLevel !== 2;
+    }
+    if (npBitPerfectBtn) {
+      npBitPerfectBtn.classList.toggle('is-bp-active', bitPerfectEnabled);
+      npBitPerfectBtn.setAttribute('aria-pressed', String(bitPerfectEnabled));
+    }
+    if (npDrawerModeLabel) {
+      npDrawerModeLabel.textContent = activeAudioModeLabel();
+    }
+
+    // 2. Zune Effect Showcase Section
+    if (zeCard) zeCard.setAttribute('data-ze-level', String(zuneEffectLevel));
+    if (zeEmblemPlus) zeEmblemPlus.hidden = zuneEffectLevel !== 2;
+    if (zeStateCaption && zeStateSub) {
+      if (zuneEffectLevel === 2) {
+        zeStateCaption.textContent = 'ZUNE EFFECT + ENGAGED';
+        zeStateSub.textContent = 'PEQ & Bit-Perfect automatically stepped aside';
+      } else if (zuneEffectLevel === 1) {
+        zeStateCaption.textContent = 'ZUNE EFFECT ENGAGED';
+        zeStateSub.textContent = 'Natural psychoacoustic presence active';
+      } else if (bitPerfectEnabled) {
+        zeStateCaption.textContent = 'ZUNE EFFECT OFF';
+        zeStateSub.textContent = 'Bit-Perfect 0.0 dB bypass is currently active';
+      } else if (peqEnabled) {
+        zeStateCaption.textContent = 'ZUNE EFFECT OFF';
+        zeStateSub.textContent = '8-Band Graphical PEQ is currently active';
+      } else {
+        zeStateCaption.textContent = 'ZUNE EFFECT OFF';
+        zeStateSub.textContent = 'Tap Zune Effect or Zune Effect + to feel the difference';
+      }
+    }
+    document.querySelectorAll('[data-ze-set]').forEach((pill) => {
+      pill.classList.toggle('active', Number(pill.dataset.zeSet) === zuneEffectLevel);
+    });
+
+    // 3. Signal Chain Section
+    if (bitPerfectEnabled) syncSignalSection('bitperfect');
+    else if (peqEnabled) syncSignalSection('peq');
+    else syncSignalSection('zune');
+
+    // 4. Phone header & backdrop HUD
+    updateSubtitleAndBadges();
+  }
+
   function updateSubtitleAndBadges() {
-    const dj = DJ_MODES[djIdx];
+    const dj = DJ_MODES[djIdx].name;
     const rep = REPEAT_MODES[repeatIdx];
     const parts = [];
     if (isOfflineCached) parts.push('OFFLINE');
-    parts.push(isBitPerfect ? 'BIT-PERFECT' : 'DIRECT PLAY');
-    if (isBitPerfect) parts.push('USB DAC');
+    if (bitPerfectEnabled) {
+      parts.push('BIT-PERFECT', 'USB DAC');
+    } else if (zuneEffectLevel === 2) {
+      parts.push('ZUNE EFFECT +', 'DIRECT PLAY');
+    } else if (zuneEffectLevel === 1) {
+      parts.push('ZUNE EFFECT', 'DIRECT PLAY');
+    } else if (peqEnabled) {
+      parts.push('8-BAND PEQ', 'DIRECT PLAY');
+    } else {
+      parts.push('DIRECT PLAY');
+    }
     if (shuffleOn) parts.push('SHUFFLE');
     if (rep === 'ALL') parts.push('REPEAT ALL');
     if (rep === 'ONE') parts.push('REPEAT 1');
     if (dj !== 'OFF') parts.push(dj);
-    if (!isBitPerfect) parts.push('RAINING');
+    if (!bitPerfectEnabled && activeAtmosphere !== 'None') {
+      parts.push(activeAtmosphere.toUpperCase());
+    }
 
     if (npSubtitleBadge) {
       npSubtitleBadge.textContent = parts.join(' • ');
-      npSubtitleBadge.classList.toggle('is-cyan', isBitPerfect);
+      npSubtitleBadge.classList.toggle('is-cyan', bitPerfectEnabled || zuneEffectLevel > 0);
     }
 
     if (npBpHud) {
-      npBpHud.hidden = !isBitPerfect;
-    }
-
-    if (npTuneBtn) {
-      npTuneBtn.classList.toggle('is-pink', !isBitPerfect);
+      npBpHud.hidden = !bitPerfectEnabled;
     }
 
     if (npDjBtn && npDjDot) {
@@ -560,7 +700,7 @@
       npFormatPill.classList.toggle('is-offline', isOfflineCached);
       npFormatLabel.textContent = isOfflineCached
         ? 'OFFLINE • ORIG'
-        : isBitPerfect
+        : bitPerfectEnabled
           ? 'BIT-PERFECT FLAC'
           : 'ORIGINAL • FLAC';
     }
@@ -571,6 +711,28 @@
     }
   }
 
+  // Exclusive audio button handlers
+  npPeqBtn?.addEventListener('click', () => {
+    setAudioMode({ peq: !peqEnabled });
+  });
+
+  npZuneFxBtn?.addEventListener('click', () => {
+    const nextLevel = zuneEffectLevel === 0 ? 1 : zuneEffectLevel === 1 ? 2 : 0;
+    setAudioMode({ zune: nextLevel });
+  });
+
+  npBitPerfectBtn?.addEventListener('click', () => {
+    setAudioMode({ bitPerfect: !bitPerfectEnabled });
+  });
+
+  document.querySelectorAll('[data-ze-set]').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      const lvl = Number(pill.dataset.zeSet);
+      setAudioMode({ zune: lvl });
+    });
+  });
+
+  // Experience Mode Switcher (Backdrop / Album Art / Lyrics & Bio)
   function setNpMode(mode) {
     npMode = mode;
     if (npPhone) npPhone.setAttribute('data-np-mode', mode);
@@ -588,8 +750,95 @@
     tab.addEventListener('click', () => setNpMode(tab.dataset.npTab));
   });
 
+  // Dedicated Lyrics / Artist Bio Sub-Tab Switcher
+  function setLyricsSubtab(subtab) {
+    lyricsSubtab = subtab;
+    document.querySelectorAll('[data-lyrics-subtab]').forEach((btn) => {
+      const active = btn.dataset.lyricsSubtab === subtab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    document.getElementById('np-subpanel-lyrics')?.classList.toggle('active', subtab === 'lyrics');
+    document.getElementById('np-subpanel-bio')?.classList.toggle('active', subtab === 'bio');
+  }
+
+  document.querySelectorAll('[data-lyrics-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => setLyricsSubtab(btn.dataset.lyricsSubtab));
+  });
+
   document.getElementById('np-album-chip')?.addEventListener('click', () => setNpMode('cover'));
-  document.getElementById('np-lyric-teleprompter')?.addEventListener('click', () => setNpMode('lyrics'));
+  document.getElementById('np-lyric-teleprompter')?.addEventListener('click', () => {
+    setNpMode('lyrics');
+    setLyricsSubtab('lyrics');
+  });
+
+  // Unified Drawer Manager (Play Queue, Sound & Atmosphere, Guest DJ)
+  const ALL_DRAWERS = [
+    { el: npQueueDrawer, btn: npQueueBtn },
+    { el: npSoundDrawer, btn: npTuneBtn },
+    { el: npDjDrawer, btn: npDjBtn }
+  ];
+
+  function openDrawer(targetDrawer) {
+    ALL_DRAWERS.forEach(({ el, btn }) => {
+      if (!el) return;
+      const shouldOpen = el === targetDrawer && !el.classList.contains('open');
+      el.classList.toggle('open', shouldOpen);
+      el.setAttribute('aria-hidden', String(!shouldOpen));
+      if (btn && btn !== npDjBtn) btn.classList.toggle('is-pink', shouldOpen);
+    });
+  }
+
+  function closeAllDrawers() {
+    ALL_DRAWERS.forEach(({ el, btn }) => {
+      if (!el) return;
+      el.classList.remove('open');
+      el.setAttribute('aria-hidden', 'true');
+      if (btn && btn !== npDjBtn) btn.classList.remove('is-pink');
+    });
+  }
+
+  npQueueBtn?.addEventListener('click', () => openDrawer(npQueueDrawer));
+  npTuneBtn?.addEventListener('click', () => openDrawer(npSoundDrawer));
+  npDjBtn?.addEventListener('click', () => openDrawer(npDjDrawer));
+  document.getElementById('np-queue-close-btn')?.addEventListener('click', closeAllDrawers);
+  document.getElementById('np-sound-close-btn')?.addEventListener('click', closeAllDrawers);
+  document.getElementById('np-dj-close-btn')?.addEventListener('click', closeAllDrawers);
+
+  // Sound & Atmosphere pills inside drawer
+  document.querySelectorAll('.np-atmo-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      activeAtmosphere = pill.dataset.atmo;
+      document.querySelectorAll('.np-atmo-pill').forEach((p) => {
+        p.classList.toggle('active', p === pill);
+      });
+      updateSubtitleAndBadges();
+    });
+  });
+
+  function renderDjDrawer() {
+    if (!npDjOptions) return;
+    npDjOptions.innerHTML = '';
+    DJ_MODES.forEach((mode, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `np-queue-item${idx === djIdx ? ' current' : ''}`;
+      btn.innerHTML = `
+        <span>
+          <span class="np-queue-item-title">${mode.name}</span>
+          <span class="np-queue-item-artist">${mode.sub}</span>
+        </span>
+        <span class="np-queue-item-badge">${idx === djIdx ? 'ACTIVE' : ''}</span>
+      `;
+      btn.addEventListener('click', () => {
+        djIdx = idx;
+        renderDjDrawer();
+        updateSubtitleAndBadges();
+        closeAllDrawers();
+      });
+      npDjOptions.appendChild(btn);
+    });
+  }
 
   function renderQueueList() {
     if (!npQueueItems) return;
@@ -607,34 +856,130 @@
       `;
       btn.addEventListener('click', () => {
         loadTrack(idx, true);
-        toggleQueue(false);
+        closeAllDrawers();
       });
       npQueueItems.appendChild(btn);
     });
   }
 
-  function toggleQueue(forceState) {
-    if (!npQueueDrawer) return;
-    const willOpen = typeof forceState === 'boolean' ? forceState : !npQueueDrawer.classList.contains('open');
-    npQueueDrawer.classList.toggle('open', willOpen);
-    npQueueDrawer.setAttribute('aria-hidden', String(!willOpen));
-    npQueueBtn?.classList.toggle('is-pink', willOpen);
+  // Edge-Swipe Gestures on the Phone Replica (Bottom-Left Sound, Bottom-Mid Queue, Bottom-Right DJ; Swipe-Down Close)
+  if (npPhone) {
+    let gestureStartX = 0;
+    let gestureStartY = 0;
+    let gestureActive = false;
+
+    npPhone.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('canvas')) return;
+      const rect = npPhone.getBoundingClientRect();
+      gestureStartX = e.clientX - rect.left;
+      gestureStartY = e.clientY - rect.top;
+      gestureActive = true;
+      spawnBackdropRipple(gestureStartX, gestureStartY);
+    });
+
+    npPhone.addEventListener('pointerup', (e) => {
+      if (!gestureActive) return;
+      gestureActive = false;
+      const rect = npPhone.getBoundingClientRect();
+      const endY = e.clientY - rect.top;
+      const dy = endY - gestureStartY;
+      const anyOpen = ALL_DRAWERS.some(({ el }) => el && el.classList.contains('open'));
+
+      // Swipe down on any open drawer closes it
+      if (anyOpen && dy > 44) {
+        closeAllDrawers();
+        return;
+      }
+
+      // Swipe up from bottom zone opens the matching panel
+      if (!anyOpen && dy < -48 && gestureStartY > rect.height * 0.62) {
+        const xRatio = gestureStartX / Math.max(1, rect.width);
+        if (xRatio < 0.34) openDrawer(npSoundDrawer);
+        else if (xRatio < 0.67) openDrawer(npQueueDrawer);
+        else openDrawer(npDjDrawer);
+      }
+    });
   }
 
-  npQueueBtn?.addEventListener('click', () => toggleQueue());
-  document.getElementById('np-queue-close-btn')?.addEventListener('click', () => toggleQueue(false));
+  /* ------------------------------------------------------------------------
+     2B. 60fps Damped Spring-Physics Touch-Reactive Floating Backdrop Orbs
+     ------------------------------------------------------------------------ */
+  const orbPhysics = [
+    { el: npOrb1, x: 0, y: 0, vx: 0, vy: 0, pull: 0.28, stiffness: 0.045, damping: 0.84, phase: 0.0, ampX: 24, ampY: 18 },
+    { el: npOrb2, x: 0, y: 0, vx: 0, vy: 0, pull: -0.24, stiffness: 0.038, damping: 0.86, phase: 2.1, ampX: 26, ampY: 20 },
+    { el: npOrb3, x: 0, y: 0, vx: 0, vy: 0, pull: 0.34, stiffness: 0.052, damping: 0.82, phase: 4.2, ampX: 18, ampY: 22 }
+  ];
+  let pointerInPhone = false;
+  let pointerNormX = 0;
+  let pointerNormY = 0;
+  const ripples = [];
 
-  npDjBtn?.addEventListener('click', () => {
-    djIdx = (djIdx + 1) % DJ_MODES.length;
-    updateSubtitleAndBadges();
-  });
+  function spawnBackdropRipple(x, y) {
+    ripples.push({ x, y, r: 10, maxR: 155, alpha: 0.45 });
+  }
 
-  npTuneBtn?.addEventListener('click', () => {
-    isBitPerfect = !isBitPerfect;
-    updateSubtitleAndBadges();
-    syncSignalSection(isBitPerfect ? 'bitperfect' : 'adaptive');
-  });
+  if (npPhone) {
+    npPhone.addEventListener('pointermove', (e) => {
+      const rect = npPhone.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      pointerInPhone = true;
+      pointerNormX = clamp((px / rect.width) * 2 - 1, -1, 1);
+      pointerNormY = clamp((py / rect.height) * 2 - 1, -1, 1);
+      if (npTouchHalo) {
+        npTouchHalo.classList.add('active');
+        npTouchHalo.style.transform = `translate(${px - 95}px, ${py - 95}px) scale(1)`;
+      }
+    });
 
+    npPhone.addEventListener('pointerleave', () => {
+      pointerInPhone = false;
+      if (npTouchHalo) npTouchHalo.classList.remove('active');
+    });
+  }
+
+  function stepBackdropOrbs(now) {
+    const t = now * 0.00055;
+    orbPhysics.forEach((o) => {
+      if (!o.el) return;
+      const idleX = Math.sin(t + o.phase) * o.ampX;
+      const idleY = Math.cos(t * 0.85 + o.phase) * o.ampY;
+      const targetX = idleX + (pointerInPhone ? pointerNormX * 86 * o.pull : 0);
+      const targetY = idleY + (pointerInPhone ? pointerNormY * 96 * o.pull : 0);
+
+      o.vx = (o.vx + (targetX - o.x) * o.stiffness) * o.damping;
+      o.vy = (o.vy + (targetY - o.y) * o.stiffness) * o.damping;
+      o.x += o.vx;
+      o.y += o.vy;
+
+      const scale = 1 + (pointerInPhone ? 0.06 : 0) + 0.04 * Math.sin(t * 1.4 + o.phase);
+      o.el.style.transform = `translate3d(${o.x.toFixed(2)}px, ${o.y.toFixed(2)}px, 0) scale(${scale.toFixed(3)})`;
+    });
+
+    if (npRippleCanvas && npRippleCtx) {
+      npRippleCtx.clearRect(0, 0, npRippleCanvas.width, npRippleCanvas.height);
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const rp = ripples[i];
+        rp.r += 3.2;
+        rp.alpha *= 0.945;
+        if (rp.alpha < 0.015 || rp.r > rp.maxR) {
+          ripples.splice(i, 1);
+          continue;
+        }
+        npRippleCtx.strokeStyle = `rgba(0, 229, 255, ${rp.alpha.toFixed(3)})`;
+        npRippleCtx.lineWidth = 1.6;
+        npRippleCtx.beginPath();
+        npRippleCtx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+        npRippleCtx.stroke();
+      }
+    }
+    requestAnimationFrame(stepBackdropOrbs);
+  }
+  requestAnimationFrame(stepBackdropOrbs);
+
+  /* ------------------------------------------------------------------------
+     2C. Synced Lyrics, Artist Bio, Progress Canvas & Track Loader
+     ------------------------------------------------------------------------ */
   function updateSyncedLyrics() {
     const t = TRACKS[trackIdx];
     const lines = t.lyrics;
@@ -679,7 +1024,6 @@
     updateSyncedLyrics();
   }
 
-  // Deterministic frequency diagram matching ZuneProgressBar.kt
   function buildTrackPitchSamples(idx, count = 58) {
     const arr = [];
     for (let i = 0; i < count; i++) {
@@ -718,10 +1062,16 @@
     if (npBpBandwidth) npBpBandwidth.textContent = t.bandwidth;
     if (npBpDepth) npBpDepth.textContent = t.bitDepth;
     if (npLyricsSignal) npLyricsSignal.textContent = t.bitDepth;
-    if (npAudioBadgeText) npAudioBadgeText.textContent = t.badge;
+    if (npBackdropQualityText) npBackdropQualityText.textContent = t.badge;
     if (npTrackCounter) npTrackCounter.textContent = `Track ${trackIdx + 1} of ${TRACKS.length}`;
     if (deckDuration) deckDuration.textContent = fmtTime(t.duration);
     if (deckElapsed) deckElapsed.textContent = fmtTime(currentSec);
+
+    if (npBioArtist) npBioArtist.textContent = t.artist;
+    if (npBioBody) npBioBody.textContent = t.bio;
+    if (npBioTags) {
+      npBioTags.innerHTML = t.tags.map((tag) => `<span>${tag}</span>`).join('');
+    }
 
     if (npOrb1) npOrb1.style.background = `radial-gradient(circle, ${t.orbs[0]}, transparent 72%)`;
     if (npOrb2) npOrb2.style.background = `radial-gradient(circle, ${t.orbs[1]}, transparent 72%)`;
@@ -730,6 +1080,7 @@
     pitchSamples = buildTrackPitchSamples(trackIdx);
     buildLyricsViewer();
     renderQueueList();
+    renderDjDrawer();
     updateSubtitleAndBadges();
   }
 
@@ -798,12 +1149,13 @@
   });
 
   document.getElementById('np-collapse-btn')?.addEventListener('click', () => {
-    if (npQueueDrawer?.classList.contains('open')) {
-      toggleQueue(false);
+    const anyOpen = ALL_DRAWERS.some(({ el }) => el && el.classList.contains('open'));
+    if (anyOpen) {
+      closeAllDrawers();
     } else if (npMode !== 'backdrop') {
       setNpMode('backdrop');
     } else {
-      document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' });
+      document.getElementById('zune-effect')?.scrollIntoView({ behavior: 'smooth' });
     }
   });
 
@@ -922,14 +1274,13 @@
 
         progCtx.fillStyle = '#ffffff';
         progCtx.beginPath();
-        progCtx.arc(playX, midY, isScrubbing ? 8 : 6.5, 0, Math.PI * 2);
+        progCtx.arc(playX, midY, isScrubbing ? 7.5 : 6, 0, Math.PI * 2);
         progCtx.fill();
       } else if (progressStyle === 'wavy') {
         const phase = isPlaying ? now * 0.004 : 0;
-        const amp = isPlaying ? 5.2 : 0.8;
+        const amp = isPlaying ? 5.0 : 0.8;
         const waveLen = 26;
 
-        // Unplayed straight track
         progCtx.lineCap = 'round';
         progCtx.strokeStyle = '#2b2636';
         progCtx.lineWidth = 3;
@@ -938,7 +1289,6 @@
         progCtx.lineTo(w - padX, midY);
         progCtx.stroke();
 
-        // Played animated Pixel wave
         const waveEnd = Math.max(padX, playX - 6);
         if (waveEnd > padX + 2) {
           progCtx.strokeStyle = activeGrad;
@@ -953,16 +1303,14 @@
           progCtx.stroke();
         }
 
-        // Vertical white pill playhead
         progCtx.fillStyle = '#ffffff';
         fillRoundedRect(progCtx, playX - 2.2, midY - 9, 4.4, 18, 2.2);
       } else {
-        // Plexamp Pitch / Frequency Diagram (mirrored upper & lower bars)
         const count = pitchSamples.length;
         const slot = trackW / count;
         const barW = Math.max(2, slot * 0.62);
-        const maxUp = h * 0.48;
-        const maxDown = h * 0.27;
+        const maxUp = h * 0.46;
+        const maxDown = h * 0.26;
         const pulse = isPlaying ? now * 0.0045 : 0;
 
         for (let i = 0; i < count; i++) {
@@ -980,7 +1328,6 @@
           fillRoundedRect(progCtx, bx, midY + 1.5, barW, dnH, barW / 2);
         }
 
-        // Playhead cursor line
         progCtx.fillStyle = '#ffffff';
         fillRoundedRect(progCtx, playX - 1.5, 4, 3, h - 8, 1.5);
       }
@@ -989,40 +1336,51 @@
   }
   requestAnimationFrame(renderProgressCanvas);
 
-  // Initialize default track cleanly
-  loadTrack(0, false);
-
   /* ------------------------------------------------------------------------
-     4. Interactive Signal Chain Toggle (synced with NowPlayingScreen HUD)
+     3. Interactive 3-Mode Exclusive Signal Chain (Synced with Now Playing)
      ------------------------------------------------------------------------ */
   const SIGNAL_MODES = {
+    peq: {
+      srcTitle: 'Plex Media Server',
+      srcSub: 'Original Wi-Fi • 192k Cellular Start',
+      netTitle: 'Glitch-Free Adaptive',
+      netSub: 'Track-Boundary Quality Switching',
+      dspTitle: '8-Band Graphical PEQ',
+      dspSub: 'Custom Curve + Auto Anti-Clip',
+      outTitle: 'ExoPlayer AudioSink',
+      outSub: 'Gapless Output + 3D Atmosphere',
+      gain: '8-BAND PEQ ACTIVE',
+      resampler: 'ZUNE FX & BIT-PERFECT OFF',
+      guard: 'WI-FI ORIGINAL • ZERO GLITCH',
+      binaural: 'AVAILABLE'
+    },
+    zune: {
+      srcTitle: 'Plex Media Server',
+      srcSub: 'Original Lossless on Wi-Fi',
+      netTitle: 'Glitch-Free Adaptive',
+      netSub: 'Auto Cache Upgrade on Wi-Fi',
+      dspTitle: 'The Zune Effect +',
+      dspSub: 'Proprietary Psychoacoustic Signature',
+      outTitle: 'ExoPlayer AudioSink',
+      outSub: 'Headphones • IEMs • Speakers',
+      gain: 'ZUNE EFFECT +',
+      resampler: 'PEQ & BIT-PERFECT OFF',
+      guard: 'WI-FI ORIGINAL • ZERO GLITCH',
+      binaural: 'AVAILABLE'
+    },
     bitperfect: {
       srcTitle: 'Plex Media Server',
       srcSub: 'FLAC 24-bit / 96 kHz Direct',
       netTitle: '1:1 Direct Stream',
       netSub: 'Zero Transcoding • OkHttp',
       dspTitle: '0.0 dB Unity Bypass',
-      dspSub: 'Crossfade & Atmosphere Off',
+      dspSub: 'PEQ, Zune Effect & Atmosphere Off',
       outTitle: 'USB Audio Class DAC',
       outSub: 'Android 14+ Bit-Perfect Mixer',
-      gain: '0.0 dB LOCKED',
-      resampler: 'BYPASSED',
-      guard: 'AUTO-PAUSE ARMED',
+      gain: 'BIT-PERFECT 0.0 dB',
+      resampler: 'PEQ & ZUNE EFFECT OFF',
+      guard: 'UNPLUG AUTO-PAUSE ARMED',
       binaural: 'MUTED (PURE)'
-    },
-    adaptive: {
-      srcTitle: 'Plex Media Server',
-      srcSub: 'Auto Lossless ↔ 5G+ Adaptive',
-      netTitle: 'Adaptive Transit Engine',
-      netSub: 'Auto-Recovers to FLAC on 5G+',
-      dspTitle: '3D Binaural + Crossfade',
-      dspSub: '44.1 kHz Ambient Layer Mix',
-      outTitle: 'Bluetooth / Speakers',
-      outSub: 'Gapless ExoPlayer AudioSink',
-      gain: 'DYNAMIC NORMALIZED',
-      resampler: 'ADAPTIVE 48 KHZ',
-      guard: 'SEAMLESS HANDOFF',
-      binaural: 'ACTIVE (3D LAYER)'
     }
   };
 
@@ -1049,14 +1407,18 @@
   document.querySelectorAll('[data-signal-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.signalMode;
-      syncSignalSection(key);
-      isBitPerfect = key === 'bitperfect';
-      updateSubtitleAndBadges();
+      if (key === 'bitperfect') setAudioMode({ bitPerfect: true });
+      else if (key === 'peq') setAudioMode({ peq: true });
+      else setAudioMode({ zune: zuneEffectLevel > 0 ? zuneEffectLevel : 2 });
     });
   });
 
+  // Initialize default track & exclusive audio mode state cleanly
+  loadTrack(0, false);
+  syncAllAudioModeUI();
+
   /* ------------------------------------------------------------------------
-     5. Cursor-Reactive 3D Metro Tile Tilt & Radial Spotlight
+     4. Cursor-Reactive 3D Metro Tile Tilt & Radial Spotlight
      ------------------------------------------------------------------------ */
   document.querySelectorAll('[data-tilt]').forEach((tile) => {
     tile.addEventListener('pointermove', (e) => {
@@ -1076,7 +1438,7 @@
   });
 
   /* ------------------------------------------------------------------------
-     6. Zune Panoramic Pivot Scroll Spy
+     5. Zune Panoramic Pivot Scroll Spy
      ------------------------------------------------------------------------ */
   const pivotLinks = Array.from(document.querySelectorAll('.pivot-item'));
   const sections = pivotLinks
@@ -1101,7 +1463,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     7. Android Device Detection for Direct APK Download
+     6. Android Device Detection for Direct APK Download
      ------------------------------------------------------------------------ */
   const ua = navigator.userAgent || '';
   const platform = (navigator.userAgentData && navigator.userAgentData.platform) || '';

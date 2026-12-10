@@ -668,8 +668,88 @@ data class PlaybackSettings(
     val progressBarStyle: ProgressBarStyle = ProgressBarStyle.SIMPLE,
     val openAiProvider: OpenAiProviderConfig = OpenAiProviderConfig(),
     val activeSkinMode: AppSkinMode = AppSkinMode.ZUNE_CLASSIC,
-    val installedSkinPackIds: Set<String> = emptySet()
+    val installedSkinPackIds: Set<String> = emptySet(),
+    val parametricEq: ParametricEqConfig = ParametricEqConfig(),
+    val zuneEffectLevel: Int = 0 // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
 ) {
+    val zuneEffectEnabled: Boolean
+        get() = zuneEffectLevel > 0
+
+    /**
+     * Cycles The Zune Effect mode `0 (Off) -> 1 (Zune Effect) -> 2 (Zune Effect +) -> 0 (Off)`
+     * and enforces strict 3-way mutual exclusion with Graphical PEQ and Bit-Perfect Audio.
+     */
+    fun cycleZuneEffectLevel(disableAutoBitPerfect: Boolean = false): PlaybackSettings {
+        val nextLevel = when (zuneEffectLevel) {
+            0 -> 1
+            1 -> 2
+            else -> 0
+        }
+        return withZuneEffectLevel(nextLevel, disableAutoBitPerfect = disableAutoBitPerfect)
+    }
+
+    /**
+     * Sets [zuneEffectLevel] (`0..2`) and automatically disables [parametricEq] and
+     * [bitPerfectStreamingEnabled] whenever `level > 0` so PEQ, The Zune Effect, and Bit-Perfect
+     * are strictly mutually exclusive.
+     */
+    fun withZuneEffectLevel(
+        level: Int,
+        disableAutoBitPerfect: Boolean = false
+    ): PlaybackSettings {
+        val clamped = level.coerceIn(0, 2)
+        val enabling = clamped > 0
+        return copy(
+            zuneEffectLevel = clamped,
+            parametricEq = if (enabling && parametricEq.enabled) {
+                parametricEq.copy(enabled = false)
+            } else {
+                parametricEq
+            },
+            bitPerfectStreamingEnabled = if (enabling) false else bitPerfectStreamingEnabled,
+            usbDacAutoBitPerfect = if (enabling && disableAutoBitPerfect) false else usbDacAutoBitPerfect
+        )
+    }
+
+    /**
+     * Updates [parametricEq] and automatically disables [zuneEffectLevel] and
+     * [bitPerfectStreamingEnabled] whenever [updatedPeq] is enabled so PEQ, The Zune Effect,
+     * and Bit-Perfect are strictly mutually exclusive.
+     */
+    fun withParametricEq(
+        updatedPeq: ParametricEqConfig,
+        disableAutoBitPerfect: Boolean = false
+    ): PlaybackSettings {
+        val enabling = updatedPeq.enabled
+        return copy(
+            parametricEq = updatedPeq,
+            zuneEffectLevel = if (enabling) 0 else zuneEffectLevel,
+            bitPerfectStreamingEnabled = if (enabling) false else bitPerfectStreamingEnabled,
+            usbDacAutoBitPerfect = if (enabling && disableAutoBitPerfect) false else usbDacAutoBitPerfect
+        )
+    }
+
+    /**
+     * Toggles Bit-Perfect Streaming and automatically disables [parametricEq] and
+     * [zuneEffectLevel] whenever [enabled] is `true` so PEQ, The Zune Effect, and Bit-Perfect
+     * are strictly mutually exclusive.
+     */
+    fun withBitPerfectStreaming(
+        enabled: Boolean,
+        disableAutoBitPerfectWhenOff: Boolean = false
+    ): PlaybackSettings {
+        return copy(
+            bitPerfectStreamingEnabled = enabled,
+            usbDacAutoBitPerfect = if (!enabled && disableAutoBitPerfectWhenOff) false else usbDacAutoBitPerfect,
+            zuneEffectLevel = if (enabled) 0 else zuneEffectLevel,
+            parametricEq = if (enabled && parametricEq.enabled) {
+                parametricEq.copy(enabled = false)
+            } else {
+                parametricEq
+            }
+        )
+    }
+
     /**
      * Returns true when Bit-Perfect Streaming is explicitly enabled or when USB DAC Support
      * with Auto Bit-Perfect is enabled and an external USB DAC is connected.

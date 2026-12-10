@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.zuneamp.pxmp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 62
-    versionName = "62.0"
+    versionCode = 74
+    versionName = "74.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

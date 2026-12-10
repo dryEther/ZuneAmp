@@ -2,7 +2,6 @@ package com.example.data.player
 
 import com.example.model.AudioQualityTier
 import com.example.model.Track
-import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -53,35 +52,44 @@ sealed class AbrSwitchDecision {
 }
 
 /**
- * Pure, deterministic state machine governing:
- * 1. Initial quality selection (Wi-Fi Original-first probing vs. cellular gradual start).
- * 2. Mid-song YouTube-style stepwise ABR upgrades with headroom hysteresis, dwell timers, and cooldowns.
- * 3. Fast protective step-downs before buffer starvation occurs (including congested Wi-Fi FLAC protection).
- * 4. Multi-pass queue prefetch planning (3–5 track low-quality survival cushion on weak/unstable networks,
- *    plus opportunistic promotion of survival-cached upcoming tracks once signal recovers).
+ * Pure, deterministic state machine governing uninterrupted, best-quality adaptive streaming:
+ * 1. Transport-aware starting quality:
+ *    - Unmetered Wi-Fi / Ethernet starts directly at [AudioQualityTier.ORIGINAL] unless Wi-Fi
+ *      recently suffered a confirmed stall/step-down within [WIFI_DEGRADATION_MEMORY_MS].
+ *    - Fresh Mobile Data / Metered sessions start at medium-high [AudioQualityTier.HIGH_192]
+ *      (192 kbps Opus, clamped to any user Mobile Data Saver cap), and once real unthrottled
+ *      throughput is measured, immediately jump to the exact highest sustainable tier on the next track.
+ * 2. Zero-glitch quality transitions:
+ *    - Quality upgrades are NEVER applied mid-song (avoiding Plex transcode offset frame-drift glitches).
+ *      Instead, upgrades take effect cleanly at track boundaries while background prefetch prepares
+ *      upcoming tracks at the optimal tier.
+ *    - Mid-song intervention fires ONLY for emergency stall protection: when buffer is critically low
+ *      and actively draining slower than playback (or actually rebuffering), buffer-fill velocity
+ *      estimates the real link throughput and drops in ONE direct jump to the highest tier that
+ *      buffers faster than playback (~1.35x headroom).
+ * 3. Multi-pass queue prefetch planning:
+ *    - Builds a 3–5 track compact survival cushion on weak cellular corridors.
+ *    - Automatically promotes survival-cached upcoming tracks (+1..+3) back to [AudioQualityTier.ORIGINAL]
+ *      when returning to Wi-Fi.
  */
 class AdaptiveAbrLadderController(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     companion object {
         const val SWITCH_COOLDOWN_MS = 15_000L
-        const val MIN_REMAINING_TRACK_MS_FOR_SWITCH = 18_000L
-        const val MIN_PLAYBACK_ELAPSED_MS_FOR_UPGRADE = 4_000L
+        const val MIN_REMAINING_TRACK_MS_FOR_SWITCH = 15_000L
 
-        const val WIFI_UPGRADE_DWELL_MS = 7_500L
-        const val CELLULAR_UPGRADE_DWELL_MS = 10_000L
-        const val SURVIVAL_ESCAPE_DWELL_MS = 4_500L
-        const val DOWNGRADE_SUSTAIN_MS = 2_800L
-        const val WIFI_DEGRADATION_MEMORY_MS = 35_000L
+        const val EMERGENCY_DOWNGRADE_SUSTAIN_MS = 2_000L
+        const val WIFI_DEGRADATION_MEMORY_MS = 60_000L
 
-        const val PROTECTIVE_BUFFER_FLOOR_MS = 8_000L
-        const val DRAINING_BUFFER_FLOOR_MS = 11_500L
-        const val UPGRADE_MIN_STABILITY_SCORE = 0.65f
-        const val SURVIVAL_ESCAPE_MIN_STABILITY_SCORE = 0.58f
+        const val EMERGENCY_BUFFER_FLOOR_MS = 5_000L
+        const val URGENT_STARVATION_BUFFER_MS = 2_500L
+        const val HEALTHY_BUFFER_CEILING_MS = 20_000L
 
-        const val WIFI_ORIGINAL_HEADROOM_FACTOR = 1.45f
-        const val TRANSCODE_UPGRADE_HEADROOM_FACTOR = 1.90f
-        const val PROTECTIVE_DOWNGRADE_RATIO = 1.15f
+        const val OPTIMAL_HEADROOM_MULTIPLIER = 1.35f
+        const val CELLULAR_HEADROOM_MULTIPLIER = 1.45f
+        const val UNSTABLE_CELLULAR_HEADROOM_MULTIPLIER = 1.75f
+        const val WIFI_ORIGINAL_RECOVERY_MULTIPLIER = 1.45f
 
         const val WIFI_NEXT_TRACK_ORIGINAL_PREFIX_BYTES = 4L * 1024L * 1024L // 4 MB lossless head buffer
         const val WIFI_STRONG_NEXT_TRACK_PREFIX_BYTES = 6L * 1024L * 1024L // 6 MB deep lossless head buffer
@@ -89,20 +97,28 @@ class AdaptiveAbrLadderController(
     }
 
     private var lastSwitchTimeMs: Long = 0L
-    private var upgradeEligibleSinceMs: Long = 0L
     private var downgradeConditionSinceMs: Long = 0L
     private var lastObservedBufferMs: Long = -1L
+    private var lastObservedWallMs: Long = 0L
     private var lastWifiDegradationTimeMs: Long = 0L
     private var lastWifiSustainableTier: AudioQualityTier = AudioQualityTier.ORIGINAL
     private var lastTrackKey: String = ""
 
+    /**
+     * Smoothed ratio of buffer fill speed relative to playback consumption:
+     * - >= 1.0f: buffering faster than or equal to playback (healthy)
+     * - < 0.85f: buffer actively draining slower than playback
+     */
+    var currentBufferFillVelocity: Float = 1.0f
+        private set
+
     fun onTrackChanged(ratingKey: String) {
         if (ratingKey != lastTrackKey) {
             lastTrackKey = ratingKey
-            upgradeEligibleSinceMs = 0L
             downgradeConditionSinceMs = 0L
             lastObservedBufferMs = -1L
-            // Allow immediate evaluation on a new track after MIN_PLAYBACK_ELAPSED_MS_FOR_UPGRADE
+            lastObservedWallMs = 0L
+            currentBufferFillVelocity = 1.0f
             lastSwitchTimeMs = 0L
         }
     }
@@ -110,8 +126,10 @@ class AdaptiveAbrLadderController(
     fun onSwitchCommitted(newTier: AudioQualityTier, snapshot: NetworkStabilitySnapshot) {
         val now = clockMs()
         lastSwitchTimeMs = now
-        upgradeEligibleSinceMs = 0L
         downgradeConditionSinceMs = 0L
+        lastObservedBufferMs = -1L
+        lastObservedWallMs = 0L
+        currentBufferFillVelocity = 1.0f
         if (snapshot.isWifiOrEthernet && !newTier.isOriginal) {
             lastWifiDegradationTimeMs = now
             lastWifiSustainableTier = newTier
@@ -122,8 +140,7 @@ class AdaptiveAbrLadderController(
     }
 
     fun onSwitchAborted() {
-        // Back off briefly so we don't spam standby player attempts on flaky links
-        upgradeEligibleSinceMs = clockMs()
+        downgradeConditionSinceMs = clockMs()
     }
 
     /**
@@ -149,11 +166,14 @@ class AdaptiveAbrLadderController(
     }
 
     /**
-     * Resolves the initial quality tier when starting a new remote track:
-     * - On Wi-Fi / Ethernet: starts optimistically at [AudioQualityTier.ORIGINAL] unless Wi-Fi
-     *   recently proved congested/degraded within [WIFI_DEGRADATION_MEMORY_MS].
-     * - On Cellular: starts conservatively at a sustainable rung based on current speed & stability
-     *   (never overshooting), so playback starts fast and climbs smoothly upward.
+     * Resolves the optimal quality tier when starting a new remote track (applied cleanly at
+     * track boundaries with zero mid-song glitch):
+     * - Unmetered Wi-Fi / Ethernet: starts directly at [AudioQualityTier.ORIGINAL] unless Wi-Fi
+     *   recently suffered a confirmed stall/step-down within [WIFI_DEGRADATION_MEMORY_MS] without
+     *   subsequent throughput recovery.
+     * - Mobile Data / Metered: fresh sessions start at medium-high [AudioQualityTier.HIGH_192]
+     *   (192 kbps Opus, clamped to user Mobile Data Saver cap). Once real unthrottled samples
+     *   arrive, jumps directly to the highest sustainable tier with ~1.45x headroom.
      */
     fun resolveInitialTierForNewTrack(
         snapshot: NetworkStabilitySnapshot,
@@ -180,32 +200,51 @@ class AdaptiveAbrLadderController(
         if (!snapshot.isConnected) return AudioQualityTier.SURVIVAL_64
 
         val now = clockMs()
+        val effectiveSourceKbps = sourceBitrateKbps.coerceAtLeast(if (isLosslessSource) 950 else 320)
+
+        // 1. Unmetered Wi-Fi / Ethernet: Original-first policy
         if (snapshot.isWifiOrEthernet && !snapshot.isMetered) {
             val wifiRecentlyDegraded = lastWifiDegradationTimeMs > 0L &&
                 (now - lastWifiDegradationTimeMs) <= WIFI_DEGRADATION_MEMORY_MS
-            val severelyCongestedWifi = snapshot.hasMeasuredSamples &&
-                snapshot.recentRebufferCount >= 2 &&
-                snapshot.sustainedThroughputKbps < (sourceBitrateKbps.coerceAtLeast(320) * 0.9f).toInt()
-            if (!wifiRecentlyDegraded && !severelyCongestedWifi) {
-                // Optimistic Wi-Fi Original-first start
+
+            // If throughput has clearly recovered above Original + headroom with zero recent rebuffers,
+            // clear degradation memory immediately so the very next track resumes Original quality.
+            val wifiRecovered = snapshot.hasMeasuredSamples &&
+                snapshot.recentRebufferCount == 0 &&
+                snapshot.sustainedThroughputKbps >= (effectiveSourceKbps * WIFI_ORIGINAL_RECOVERY_MULTIPLIER).toInt()
+            if (wifiRecentlyDegraded && wifiRecovered) {
+                lastWifiDegradationTimeMs = 0L
+                lastWifiSustainableTier = AudioQualityTier.ORIGINAL
                 return cap
             }
+
+            val severelyCongestedWifi = snapshot.hasMeasuredSamples &&
+                snapshot.recentRebufferCount >= 2 &&
+                snapshot.sustainedThroughputKbps < (effectiveSourceKbps * 0.90f).toInt()
+
+            if (!wifiRecentlyDegraded && !severelyCongestedWifi) {
+                return cap
+            }
+
             val sustainable = highestSustainableTierForSpeed(
                 speedKbps = snapshot.sustainedThroughputKbps,
                 stabilityScore = snapshot.stabilityScore,
-                sourceBitrateKbps = sourceBitrateKbps,
+                sourceBitrateKbps = effectiveSourceKbps,
                 isLosslessSource = isLosslessSource,
                 cap = cap,
-                safetyMultiplier = 1.35f
+                safetyMultiplier = OPTIMAL_HEADROOM_MULTIPLIER
             )
-            return if (wifiRecentlyDegraded) {
-                minTier(sustainable, lastWifiSustainableTier.nextHigher(cap))
+            return if (wifiRecentlyDegraded && !snapshot.hasMeasuredSamples) {
+                minTier(lastWifiSustainableTier, cap)
+            } else if (wifiRecentlyDegraded) {
+                minTier(sustainable, cap)
             } else {
                 sustainable
             }
         }
 
-        // Cellular / metered network: conservative sustainable start, then climb gradually
+        // 2. Cellular / Metered network:
+        // Extreme weak-signal / confirmed survival corridor
         if (snapshot.isSurvivalModeActive) {
             return minTier(
                 if (snapshot.sustainedThroughputKbps < 220 || snapshot.signalLevel <= 0 || snapshot.recentRebufferCount >= 2) {
@@ -216,36 +255,44 @@ class AdaptiveAbrLadderController(
                 cap
             )
         }
-        val cellularSustainable = highestSustainableTierForSpeed(
+
+        // Fresh cellular session with no unthrottled samples yet: start at medium-high 192 kbps Opus
+        // (respecting Mobile Data Saver cap and dropping to 128 kbps only on 1-bar signal).
+        if (!snapshot.hasMeasuredSamples) {
+            val defaultMobileStart = if (snapshot.signalLevel <= 1) {
+                AudioQualityTier.BALANCED_128
+            } else {
+                AudioQualityTier.HIGH_192
+            }
+            return minTier(defaultMobileStart, cap)
+        }
+
+        // Measured cellular session: directly pick the highest tier that buffers safely faster than playback
+        val cellularMultiplier = if (snapshot.stabilityScore < 0.70f) {
+            UNSTABLE_CELLULAR_HEADROOM_MULTIPLIER
+        } else {
+            CELLULAR_HEADROOM_MULTIPLIER
+        }
+        return highestSustainableTierForSpeed(
             speedKbps = snapshot.sustainedThroughputKbps,
             stabilityScore = snapshot.stabilityScore,
-            sourceBitrateKbps = sourceBitrateKbps,
+            sourceBitrateKbps = effectiveSourceKbps,
             isLosslessSource = isLosslessSource,
             cap = cap,
-            safetyMultiplier = if (snapshot.stabilityScore < 0.70f) 2.2f else 1.85f
+            safetyMultiplier = cellularMultiplier
         )
-        // On fresh cellular sessions with no throughput samples yet:
-        // - Strong 5G/5G+/fast LTE (high OS link speed + >= 3 bars + healthy stability) starts sustainably
-        //   up to ORIGINAL/high tier without unnecessarily dropping to 128 kbps.
-        // - Uncertain / moderate cellular starts conservatively (<= 128k) and climbs smoothly once real samples arrive.
-        return if (!snapshot.hasMeasuredSamples) {
-            when {
-                snapshot.sustainedThroughputKbps >= 4_500 &&
-                    snapshot.signalLevel >= 3 &&
-                    snapshot.stabilityScore >= 0.72f -> cellularSustainable
-                snapshot.sustainedThroughputKbps >= 2_000 &&
-                    snapshot.signalLevel >= 2 &&
-                    snapshot.stabilityScore >= 0.65f -> minTier(cellularSustainable, AudioQualityTier.HIGH_192)
-                else -> minTier(cellularSustainable, AudioQualityTier.BALANCED_128)
-            }
-        } else {
-            cellularSustainable
-        }
     }
 
     /**
-     * Evaluates whether the currently playing track should seamlessly upgrade or protectively step down
-     * mid-song via the dual-deck shadow player.
+     * Evaluates mid-song buffer health using real-time buffer-fill velocity.
+     *
+     * Policy:
+     * - NEVER emits [AbrSwitchDecision.Upgrade] mid-song (eliminates all mid-song upgrade glitches).
+     *   Upgrades are applied cleanly at the next track boundary.
+     * - Emits [AbrSwitchDecision.Downgrade] ONLY in genuine emergency stall / starvation conditions
+     *   (buffer critically low < 5s and actively draining slower than playback, or an actual rebuffer
+     *   stall occurs), stepping down in ONE direct jump to the highest tier that buffers faster than
+     *   playback (~1.35x headroom).
      */
     fun evaluateMidSongTransition(
         activeTier: AudioQualityTier,
@@ -260,23 +307,24 @@ class AdaptiveAbrLadderController(
         alwaysTranscodeOnMobileData: Boolean,
         mobileDataMaxBitrateKbps: Int,
         adaptiveStreamingEnabled: Boolean,
-        bitPerfectActive: Boolean
+        bitPerfectActive: Boolean,
+        isCurrentlyBuffering: Boolean = false
     ): AbrSwitchDecision {
-        if (isOfflineDownloaded || bitPerfectActive || !snapshot.isConnected) {
-            resetTimers(bufferedAheadMs)
+        val now = clockMs()
+        if (isOfflineDownloaded || bitPerfectActive || !snapshot.isConnected || isPlayingFromLocalCache) {
+            resetTimers(bufferedAheadMs, now)
             return AbrSwitchDecision.Hold
         }
         if (!adaptiveStreamingEnabled && !(alwaysTranscodeOnMobileData && snapshot.isCellularOrMetered)) {
-            resetTimers(bufferedAheadMs)
+            resetTimers(bufferedAheadMs, now)
             return AbrSwitchDecision.Hold
         }
         val remainingMs = if (durationMs > 0L) (durationMs - positionMs) else Long.MAX_VALUE
         if (remainingMs < MIN_REMAINING_TRACK_MS_FOR_SWITCH) {
-            resetTimers(bufferedAheadMs)
+            resetTimers(bufferedAheadMs, now)
             return AbrSwitchDecision.Hold
         }
 
-        val now = clockMs()
         val cap = resolveMaxAllowedTier(
             snapshot = snapshot,
             alwaysTranscodeOnMobileData = alwaysTranscodeOnMobileData,
@@ -285,133 +333,100 @@ class AdaptiveAbrLadderController(
             bitPerfectActive = bitPerfectActive
         )
 
+        // Update buffer-fill velocity (ratio of download rate to playback consumption rate).
+        // Ignore top-of-buffer sawtooth (>= 20s buffered) where ExoPlayer intentionally pauses fetches.
         val prevBuffer = lastObservedBufferMs
-        val isBufferDraining = prevBuffer >= 0L && bufferedAheadMs + 500L < prevBuffer
-        lastObservedBufferMs = bufferedAheadMs
-
-        // 1. Respect hard mobile cap immediately if user switched from Wi-Fi Original to Cellular with mobile transcode enabled
-        if (activeTier.isHigherThan(cap)) {
-            val cappedTarget = highestSustainableTierForSpeed(
-                speedKbps = snapshot.sustainedThroughputKbps,
-                stabilityScore = snapshot.stabilityScore,
-                sourceBitrateKbps = sourceBitrateKbps,
-                isLosslessSource = isLosslessSource,
-                cap = cap,
-                safetyMultiplier = 1.6f
-            )
-            return AbrSwitchDecision.Downgrade(cappedTarget, "Mobile transcode cap active")
-        }
-
-        // 2. Protective Step-Down (fast path, only when streaming remotely, not playing from a complete local file)
-        if (!isPlayingFromLocalCache && activeTier != AudioQualityTier.SURVIVAL_64) {
-            val activeBitrate = activeTier.effectiveBitrateKbps(sourceBitrateKbps)
-            val throughputRatio = snapshot.sustainedThroughputKbps.toFloat() / activeBitrate.coerceAtLeast(64).toFloat()
-            val starvingSoon = bufferedAheadMs in 1L until PROTECTIVE_BUFFER_FLOOR_MS ||
-                (isBufferDraining && bufferedAheadMs in 1L until DRAINING_BUFFER_FLOOR_MS)
-            val throughputInsufficient = snapshot.hasMeasuredSamples && throughputRatio < PROTECTIVE_DOWNGRADE_RATIO
-            val severeStallPressure = snapshot.recentRebufferCount >= 1 && throughputRatio < 1.55f
-
-            if (starvingSoon && (throughputInsufficient || severeStallPressure || snapshot.stabilityScore < 0.45f)) {
-                if (downgradeConditionSinceMs == 0L) {
-                    downgradeConditionSinceMs = now
-                }
-                val urgentStarvation = bufferedAheadMs < 5_000L || snapshot.recentRebufferCount >= 2
-                if (urgentStarvation || (now - downgradeConditionSinceMs) >= DOWNGRADE_SUSTAIN_MS) {
-                    val safeLowerCap = activeTier.nextLower()
-                    val sustainable = highestSustainableTierForSpeed(
-                        speedKbps = snapshot.sustainedThroughputKbps,
-                        stabilityScore = snapshot.stabilityScore,
-                        sourceBitrateKbps = sourceBitrateKbps,
-                        isLosslessSource = isLosslessSource,
-                        cap = safeLowerCap,
-                        safetyMultiplier = 1.35f
-                    )
-                    upgradeEligibleSinceMs = 0L
-                    return AbrSwitchDecision.Downgrade(
-                        targetTier = sustainable,
-                        reason = "Protective step-down (buf=${bufferedAheadMs}ms, speed=${snapshot.sustainedThroughputKbps}kbps)"
-                    )
-                }
-            } else if (throughputInsufficient && snapshot.stabilityScore < 0.50f) {
-                if (downgradeConditionSinceMs == 0L) downgradeConditionSinceMs = now
-                if ((now - downgradeConditionSinceMs) >= DOWNGRADE_SUSTAIN_MS * 2L) {
-                    val safeLower = activeTier.nextLower()
-                    upgradeEligibleSinceMs = 0L
-                    return AbrSwitchDecision.Downgrade(
-                        targetTier = safeLower,
-                        reason = "Sustained low throughput (${snapshot.sustainedThroughputKbps}kbps for ${activeBitrate}kbps)"
-                    )
-                }
+        val prevWall = lastObservedWallMs
+        val deltaWallMs = if (prevWall > 0L) (now - prevWall) else 0L
+        val bufferDropped = prevBuffer >= 0L && bufferedAheadMs + 400L < prevBuffer
+        if (prevBuffer >= 0L && deltaWallMs in 500L..12_000L) {
+            if (bufferedAheadMs >= HEALTHY_BUFFER_CEILING_MS && !isCurrentlyBuffering) {
+                currentBufferFillVelocity = 1.5f
             } else {
-                downgradeConditionSinceMs = 0L
+                val deltaBufMs = bufferedAheadMs - prevBuffer
+                val instantVelocity = (1.0f + (deltaBufMs.toFloat() / deltaWallMs.toFloat()))
+                    .coerceIn(0.05f, 6.0f)
+                currentBufferFillVelocity = ((currentBufferFillVelocity * 0.45f) + (instantVelocity * 0.55f))
+                    .coerceIn(0.05f, 6.0f)
             }
-        } else {
+        }
+        lastObservedBufferMs = bufferedAheadMs
+        lastObservedWallMs = now
+
+        // Already at lowest survival rung — nothing lower to step down to, and never upgrade mid-song.
+        if (activeTier == AudioQualityTier.SURVIVAL_64) {
             downgradeConditionSinceMs = 0L
-        }
-
-        // 3. Gradual Step-Up (hysteresis + dwell timer + cooldown)
-        if (!activeTier.isLowerThan(cap)) {
-            upgradeEligibleSinceMs = 0L
             return AbrSwitchDecision.Hold
         }
 
-        val cooldownElapsed = lastSwitchTimeMs == 0L || (now - lastSwitchTimeMs) >= SWITCH_COOLDOWN_MS
-        if (!cooldownElapsed || positionMs < MIN_PLAYBACK_ELAPSED_MS_FOR_UPGRADE) {
+        // Cooldown between consecutive emergency step-downs (bypassed if actively stalling at < 2.5s)
+        val inCooldown = lastSwitchTimeMs > 0L && (now - lastSwitchTimeMs) < SWITCH_COOLDOWN_MS
+
+        val effectiveSourceKbps = sourceBitrateKbps.coerceAtLeast(if (isLosslessSource) 950 else 320)
+        val activeBitrate = activeTier.effectiveBitrateKbps(effectiveSourceKbps).coerceAtLeast(64)
+        val throughputRatio = snapshot.sustainedThroughputKbps.toFloat() / activeBitrate.toFloat()
+
+        // Detect genuine starvation: buffer is low AND draining slower than playback, OR actively rebuffering.
+        val isActivelyDraining = bufferedAheadMs < HEALTHY_BUFFER_CEILING_MS &&
+            (bufferDropped || currentBufferFillVelocity < 0.85f)
+        val criticallyLowAndDraining = bufferedAheadMs in 1L until EMERGENCY_BUFFER_FLOOR_MS && isActivelyDraining
+        val stallingNow = isCurrentlyBuffering && bufferedAheadMs < EMERGENCY_BUFFER_FLOOR_MS + 1_000L
+        val recentStallWithLowBuffer = snapshot.recentRebufferCount >= 1 &&
+            bufferedAheadMs < EMERGENCY_BUFFER_FLOOR_MS + 1_000L &&
+            (isActivelyDraining || throughputRatio < 1.35f)
+        val criticallyStarvingLowSpeed = bufferedAheadMs in 1L until URGENT_STARVATION_BUFFER_MS &&
+            snapshot.hasMeasuredSamples &&
+            throughputRatio < 1.15f
+
+        val emergencyDetected = criticallyLowAndDraining ||
+            stallingNow ||
+            recentStallWithLowBuffer ||
+            criticallyStarvingLowSpeed
+
+        if (!emergencyDetected) {
+            downgradeConditionSinceMs = 0L
             return AbrSwitchDecision.Hold
         }
 
-        val isEscapingSurvival = activeTier.isSurvival
-        val minStability = if (isEscapingSurvival) SURVIVAL_ESCAPE_MIN_STABILITY_SCORE else UPGRADE_MIN_STABILITY_SCORE
-        if (snapshot.stabilityScore < minStability || snapshot.recentRebufferCount > 0) {
-            upgradeEligibleSinceMs = 0L
+        val urgentStarvation = (bufferedAheadMs in 1L until URGENT_STARVATION_BUFFER_MS && isActivelyDraining) ||
+            stallingNow ||
+            snapshot.recentRebufferCount >= 2
+
+        if (inCooldown && !urgentStarvation) {
             return AbrSwitchDecision.Hold
         }
 
-        // Determine candidate next rung:
-        // - Cellular: strictly one rung at a time (gradual climb), except lifting from SURVIVAL_64 -> BALANCED_128 if 5G/LTE is very strong
-        // - Wi-Fi: climb smoothly toward ORIGINAL; if escaping a survival cache onto strong Wi-Fi, allow a controlled 2-rung lift (e.g., 64 -> 192 -> ORIGINAL)
-        val candidateNextTier = resolveNextUpgradeRung(
-            activeTier = activeTier,
-            cap = cap,
-            snapshot = snapshot,
-            sourceBitrateKbps = sourceBitrateKbps,
-            isLosslessSource = isLosslessSource
-        )
-        if (candidateNextTier == null || !candidateNextTier.isHigherThan(activeTier)) {
-            upgradeEligibleSinceMs = 0L
-            return AbrSwitchDecision.Hold
+        if (downgradeConditionSinceMs == 0L) {
+            downgradeConditionSinceMs = now
         }
 
-        val requiredHeadroom = if (candidateNextTier.isOriginal) {
-            WIFI_ORIGINAL_HEADROOM_FACTOR
-        } else {
-            TRANSCODE_UPGRADE_HEADROOM_FACTOR
-        }
-        val neededSpeedKbps = (candidateNextTier.effectiveBitrateKbps(sourceBitrateKbps) * requiredHeadroom).toInt()
-        val hasEnoughSpeed = snapshot.sustainedThroughputKbps >= neededSpeedKbps
-        val hasHealthyBuffer = isPlayingFromLocalCache || bufferedAheadMs >= 10_000L
+        if (urgentStarvation || (now - downgradeConditionSinceMs) >= EMERGENCY_DOWNGRADE_SUSTAIN_MS) {
+            // Estimate real effective bandwidth from both buffer-fill velocity and measured HTTP speed
+            // so we jump directly in ONE step to the optimal tier that buffers faster than playback.
+            val velocityEstKbps = if (currentBufferFillVelocity < 0.95f) {
+                (activeBitrate * currentBufferFillVelocity.coerceIn(0.12f, 0.95f)).toInt().coerceAtLeast(48)
+            } else {
+                Int.MAX_VALUE
+            }
+            val effectiveSpeedKbps = when {
+                snapshot.hasMeasuredSamples && velocityEstKbps < Int.MAX_VALUE ->
+                    min(snapshot.sustainedThroughputKbps, velocityEstKbps)
+                velocityEstKbps < Int.MAX_VALUE -> velocityEstKbps
+                else -> snapshot.sustainedThroughputKbps
+            }
 
-        if (!hasEnoughSpeed || !hasHealthyBuffer) {
-            upgradeEligibleSinceMs = 0L
-            return AbrSwitchDecision.Hold
-        }
-
-        if (upgradeEligibleSinceMs == 0L) {
-            upgradeEligibleSinceMs = now
-            return AbrSwitchDecision.Hold
-        }
-
-        val requiredDwellMs = when {
-            isEscapingSurvival && snapshot.isWifiOrEthernet -> SURVIVAL_ESCAPE_DWELL_MS
-            isEscapingSurvival && snapshot.sustainedThroughputKbps >= 2_500 -> SURVIVAL_ESCAPE_DWELL_MS + 1_500L
-            snapshot.isWifiOrEthernet -> WIFI_UPGRADE_DWELL_MS
-            else -> CELLULAR_UPGRADE_DWELL_MS
-        }
-
-        if ((now - upgradeEligibleSinceMs) >= requiredDwellMs) {
-            return AbrSwitchDecision.Upgrade(
-                targetTier = candidateNextTier,
-                reason = "Sustained ${snapshot.sustainedThroughputKbps}kbps (stability=${"%.2f".format(snapshot.stabilityScore)})"
+            val safeLowerCap = minTier(activeTier.nextLower(), cap)
+            val optimalTarget = highestSustainableTierForSpeed(
+                speedKbps = effectiveSpeedKbps,
+                stabilityScore = snapshot.stabilityScore,
+                sourceBitrateKbps = effectiveSourceKbps,
+                isLosslessSource = isLosslessSource,
+                cap = safeLowerCap,
+                safetyMultiplier = OPTIMAL_HEADROOM_MULTIPLIER
+            )
+            return AbrSwitchDecision.Downgrade(
+                targetTier = optimalTarget,
+                reason = "Emergency stall protection (buf=${bufferedAheadMs}ms, vel=${"%.2f".format(currentBufferFillVelocity)}x, est=${effectiveSpeedKbps}kbps)"
             )
         }
 
@@ -423,9 +438,9 @@ class AdaptiveAbrLadderController(
      * - Weak / Unstable Network (Survival Mode): prioritizes compact 64–96 kbps full survival copies
      *   for the next 3–5 upcoming tracks so playback rolls uninterrupted through dead zones.
      * - Good Cellular / Strong Wi-Fi:
-     *   - Pass 1: Ensures immediate Track +1 has generous headroom at target tier (Original lossless prefix
-     *     on Wi-Fi, or current stable transcode on cellular).
-     *   - Pass 2: Promotes any survival-only buffered upcoming tracks (+1..+3) up to the stronger tier.
+     *   - Pass 1: Ensures immediate Track +1 has generous headroom at the exact optimal target tier
+     *     (Original lossless prefix on Wi-Fi, or optimal transcode/Original on cellular).
+     *   - Pass 2: Promotes any survival-only buffered upcoming tracks (+1..+3) up to Original / stronger tier.
      *   - Pass 3: Adds a fast-skip head cushion for Track +2 so skipping feels instantaneous.
      */
     fun buildQueuePrefetchPlan(
@@ -450,7 +465,7 @@ class AdaptiveAbrLadderController(
             bitPerfectActive = bitPerfectActive
         )
 
-        // Survival mode: weak signal, high jitter, low throughput, or recent stalls -> buffer 3 to 5 tracks at 64-96 kbps
+        // Survival mode: weak signal, high jitter, low throughput, or repeated stalls -> buffer 3 to 5 tracks at 64-96 kbps
         if (snapshot.isSurvivalModeActive && !bitPerfectActive) {
             val survivalTier = minTier(
                 if (snapshot.sustainedThroughputKbps < 260 || snapshot.signalLevel <= 1 || snapshot.recentRebufferCount >= 2) {
@@ -483,7 +498,7 @@ class AdaptiveAbrLadderController(
         }
 
         // Healthy / Recovering network:
-        // Determine target tier for immediate lookahead
+        // Determine optimal target tier for upcoming tracks (and promote any survival-cached tracks)
         val steadyLookahead = snapshot.recommendedLookaheadTracks.coerceIn(2, 4)
         for ((idx, track) in upcomingTracks.take(steadyLookahead).withIndex()) {
             val key = track.ratingKey.ifBlank { track.id }
@@ -517,6 +532,7 @@ class AdaptiveAbrLadderController(
 
             val prefetchBytes = when {
                 !targetTier.isOriginal -> 0L // Complete transcoded Ogg file (cannot byte-range stitch transcodes cleanly)
+                isPromotion -> 0L // Full Original download to atomically replace survival cache on Wi-Fi
                 idx == 0 && snapshot.stabilityScore >= 0.75f && snapshot.sustainedThroughputKbps >= 6_000 ->
                     WIFI_STRONG_NEXT_TRACK_PREFIX_BYTES
                 idx == 0 -> WIFI_NEXT_TRACK_ORIGINAL_PREFIX_BYTES
@@ -537,43 +553,6 @@ class AdaptiveAbrLadderController(
         }
 
         return directives
-    }
-
-    private fun resolveNextUpgradeRung(
-        activeTier: AudioQualityTier,
-        cap: AudioQualityTier,
-        snapshot: NetworkStabilitySnapshot,
-        sourceBitrateKbps: Int,
-        isLosslessSource: Boolean
-    ): AudioQualityTier? {
-        if (!activeTier.isLowerThan(cap)) return null
-        val singleStep = activeTier.nextHigher(cap)
-
-        // When escaping a 64k survival cache onto strong steady Wi-Fi/5G, allow a smooth 2-rung lift
-        // (e.g. 64 -> 128 on cellular, or 64 -> 192 on fast Wi-Fi) so the listener isn't stuck on 64k too long,
-        // while still climbing smoothly rather than jumping blindly to lossless.
-        if (activeTier == AudioQualityTier.SURVIVAL_64 && snapshot.stabilityScore >= 0.72f) {
-            if (snapshot.isWifiOrEthernet && snapshot.sustainedThroughputKbps >= 3_500) {
-                return minTier(AudioQualityTier.HIGH_192, cap)
-            }
-            if (snapshot.sustainedThroughputKbps >= 1_800) {
-                return minTier(AudioQualityTier.BALANCED_128, cap)
-            }
-        }
-
-        // On strong Wi-Fi or fast 5G+/LTE climbing from >= 256k, step smoothly into ORIGINAL
-        // once sustained throughput clearly exceeds native source bitrate with safe headroom.
-        val allowDirectStepToOriginal = cap == AudioQualityTier.ORIGINAL &&
-            activeTier.rank >= AudioQualityTier.ULTRA_256.rank &&
-            (snapshot.isWifiOrEthernet || (snapshot.signalLevel >= 3 && snapshot.stabilityScore >= 0.72f))
-        if (allowDirectStepToOriginal) {
-            val neededForOriginal = (sourceBitrateKbps.coerceAtLeast(if (isLosslessSource) 950 else 320) * WIFI_ORIGINAL_HEADROOM_FACTOR).toInt()
-            if (snapshot.sustainedThroughputKbps >= neededForOriginal) {
-                return AudioQualityTier.ORIGINAL
-            }
-        }
-
-        return singleStep
     }
 
     fun highestSustainableTierForSpeed(
@@ -603,10 +582,10 @@ class AdaptiveAbrLadderController(
         return AudioQualityTier.SURVIVAL_64
     }
 
-    private fun resetTimers(bufferedAheadMs: Long) {
-        upgradeEligibleSinceMs = 0L
+    private fun resetTimers(bufferedAheadMs: Long, nowMs: Long) {
         downgradeConditionSinceMs = 0L
         lastObservedBufferMs = bufferedAheadMs
+        lastObservedWallMs = nowMs
     }
 
     private fun minTier(a: AudioQualityTier, b: AudioQualityTier): AudioQualityTier =

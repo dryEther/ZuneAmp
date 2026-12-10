@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,14 +60,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -117,7 +124,19 @@ fun PlaybackSettingsSheet(
     onDownloadAndEnableSkinPack: ((String) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val coroutineScope = rememberCoroutineScope()
+    val dismissWithAnimation: () -> Unit = {
+        coroutineScope.launch {
+            try {
+                sheetState.hide()
+            } finally {
+                onDismiss()
+            }
+        }
+    }
     val context = LocalContext.current
+    var showGraphicalPeq by remember { mutableStateOf(false) }
+    val isBitPerfectActive = settings.isEffectiveBitPerfect(usbDacSnapshot.isUsbDacConnected)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -143,10 +162,28 @@ fun PlaybackSettingsSheet(
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
+                .testTag("sound_and_atmosphere_sheet")
         ) {
-            // --- HEADER ---
+            // --- HEADER (swipe down anywhere on header closes sheet smoothly) ---
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var dragAccumulator = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragAccumulator = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                if (dragAmount > 0f) dragAccumulator += dragAmount
+                            },
+                            onDragEnd = {
+                                if (dragAccumulator >= 56.dp.toPx()) {
+                                    dismissWithAnimation()
+                                }
+                                dragAccumulator = 0f
+                            },
+                            onDragCancel = { dragAccumulator = 0f }
+                        )
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -266,6 +303,32 @@ fun PlaybackSettingsSheet(
 
                 Spacer(modifier = Modifier.height(18.dp))
             }
+
+            // =========================================================================
+            // 0A. GRAPHICAL PARAMETRIC EQ (8-BAND REAL-TIME BIQUAD DSP)
+            // =========================================================================
+            SheetSectionHeader(
+                title = if (settings.activeSkinMode == AppSkinMode.DUNE_ARRAKIS) {
+                    "Holtzman Graphical Parametric EQ"
+                } else {
+                    "Graphical Parametric EQ"
+                }
+            )
+            GraphicalPeqPreviewCard(
+                config = settings.parametricEq,
+                isBitPerfectActive = isBitPerfectActive,
+                skinMode = settings.activeSkinMode,
+                onToggleEnabled = { enabled ->
+                    onUpdateSettings(
+                        settings.withParametricEq(
+                            settings.parametricEq.copy(enabled = enabled)
+                        )
+                    )
+                },
+                onOpenEditor = { showGraphicalPeq = true }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             // =========================================================================
             // 0. ACCENT COLOR (Interactive Rainbow Bar)
@@ -687,7 +750,7 @@ fun PlaybackSettingsSheet(
                         subtitle = "Original studio quality without compression",
                         checked = settings.bitPerfectStreamingEnabled,
                         onCheckedChange = { enabled ->
-                            onUpdateSettings(settings.copy(bitPerfectStreamingEnabled = enabled))
+                            onUpdateSettings(settings.withBitPerfectStreaming(enabled))
                         },
                         switchTestTag = "bit_perfect_streaming_toggle_switch"
                     )
@@ -924,6 +987,22 @@ fun PlaybackSettingsSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showGraphicalPeq) {
+        GraphicalPeqModalSheet(
+            config = settings.parametricEq,
+            isBitPerfectActive = isBitPerfectActive,
+            skinMode = settings.activeSkinMode,
+            zuneEffectLevel = settings.zuneEffectLevel,
+            onCycleZuneEffect = {
+                onUpdateSettings(settings.cycleZuneEffectLevel())
+            },
+            onUpdateConfig = { updatedPeq ->
+                onUpdateSettings(settings.withParametricEq(updatedPeq))
+            },
+            onDismiss = { showGraphicalPeq = false }
+        )
     }
 }
 

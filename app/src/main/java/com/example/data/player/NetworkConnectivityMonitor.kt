@@ -265,6 +265,17 @@ class NetworkConnectivityMonitor(private val context: Context) {
         }
     }
 
+    /**
+     * Synchronously re-queries Android's [ConnectivityManager] and updates [connectivityState]
+     * so playback never acts on a stale disconnected snapshot after background/resume transitions.
+     */
+    fun refreshConnectivityNow(): NetworkConnectivityState {
+        val fresh = queryCurrentNetworkState()
+        _connectivityState.value = fresh
+        publishStabilitySnapshot(fresh)
+        return fresh
+    }
+
     private fun queryCurrentNetworkState(): NetworkConnectivityState {
         val cm = connectivityManager ?: return NetworkConnectivityState(
             type = NetworkType.WIFI,
@@ -291,14 +302,25 @@ class NetworkConnectivityMonitor(private val context: Context) {
                 NetworkConnectivityState(type = NetworkType.DISCONNECTED, isMetered = false, isConnected = false)
             )
         }
-        val isConnected = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        val isMetered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val hasWifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val hasCellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val hasEthernet = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val hasVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        // Treat active LAN Wi-Fi, Ethernet, and split-tunnel VPNs as reachable even if Android omits NET_CAPABILITY_INTERNET
+        val isConnected = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            hasWifi ||
+            hasEthernet ||
+            hasVpn
+        val isMetered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+            !hasWifi &&
+            !hasEthernet
         val bandwidth = capabilities.linkDownstreamBandwidthKbps
 
         val type = when {
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.WIFI
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.CELLULAR
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.ETHERNET
+            hasWifi -> NetworkType.WIFI
+            hasCellular -> NetworkType.CELLULAR
+            hasEthernet -> NetworkType.ETHERNET
+            hasVpn -> NetworkType.OTHER
             else -> if (isConnected) NetworkType.OTHER else NetworkType.DISCONNECTED
         }
 
@@ -474,10 +496,15 @@ class NetworkConnectivityMonitor(private val context: Context) {
             recentTtfbSpikeCount = (recentTtfbSpikeCount + 1).coerceAtMost(5)
             lastTtfbSpikeTimeMs = now
         }
-        val curType = _connectivityState.value.type
-        if (curType != NetworkType.WIFI && curType != NetworkType.ETHERNET && (isRebufferStall || ttfbMs >= 2000L)) {
+        val curState = _connectivityState.value
+        val curType = curState.type
+        val isUnmeteredWifiOrEth = (curType == NetworkType.WIFI || curType == NetworkType.ETHERNET) && !curState.isMetered
+        if (curType != NetworkType.WIFI && curType != NetworkType.ETHERNET && (isRebufferStall || ttfbMs >= 2500L)) {
             recordNonWifiSignalSample(signalLevel = if (isRebufferStall) 0 else 1)
         }
+        // On unmetered Wi-Fi/Ethernet, a single Plex NAS wake-up / transcode startup TTFB spike
+        // (without an actual playback rebuffer stall) must NOT slash measuredThroughputKbps down
+        // to survival rates. Only penalize throughput on confirmed rebuffer stalls or slow cellular/metered links.
         val penalizedThroughput = when {
             isRebufferStall && recentRebufferCount >= 3 -> 180
             isRebufferStall && recentRebufferCount == 2 -> 320
@@ -485,12 +512,13 @@ class NetworkConnectivityMonitor(private val context: Context) {
                 val base = if (measuredThroughputKbps > 0) measuredThroughputKbps else 900
                 (base * 0.50f).toInt().coerceIn(180, 650)
             }
-            ttfbMs >= 3000L -> 220
-            ttfbMs >= 1500L -> {
+            isUnmeteredWifiOrEth -> -1 // Record TTFB telemetry only; do not poison Wi-Fi throughput
+            ttfbMs >= 3500L -> 240
+            ttfbMs >= 2000L -> {
                 val base = if (measuredThroughputKbps > 0) measuredThroughputKbps else 1100
-                (base * 0.60f).toInt().coerceIn(220, 800)
+                (base * 0.65f).toInt().coerceIn(260, 850)
             }
-            else -> measuredThroughputKbps
+            else -> -1
         }
         if (penalizedThroughput > 0) {
             measuredThroughputKbps = penalizedThroughput
@@ -625,11 +653,21 @@ class NetworkConnectivityMonitor(private val context: Context) {
         }
         val clampedScore = score.coerceIn(0f, 1f)
 
-        val isWeakOrUnstable = !state.isConnected ||
-            clampedScore < 0.52f ||
-            (state.type == NetworkType.CELLULAR && state.signalLevel <= 1) ||
-            (hasMeasuredSamples && sustainedSpeed < 500) ||
-            recentRebufferCount >= 2
+        val isUnmeteredWifiOrEth = (state.type == NetworkType.WIFI || state.type == NetworkType.ETHERNET) && !state.isMetered
+        val isWeakOrUnstable = if (isUnmeteredWifiOrEth) {
+            // On unmetered Wi-Fi / Ethernet, require confirmed congestion (repeated rebuffer stalls
+            // or >= 3 sustained low-throughput samples) before entering 64-96 kbps Survival Mode.
+            !state.isConnected ||
+                recentRebufferCount >= 2 ||
+                (samplesCopy.size >= 3 && sustainedSpeed < 350) ||
+                (clampedScore < 0.40f && hasMeasuredSamples && sustainedSpeed < 450)
+        } else {
+            !state.isConnected ||
+                clampedScore < 0.52f ||
+                (state.type == NetworkType.CELLULAR && state.signalLevel <= 1) ||
+                (hasMeasuredSamples && sustainedSpeed < 500) ||
+                recentRebufferCount >= 2
+        }
 
         val lookaheadTracks = when {
             !state.isConnected -> 0

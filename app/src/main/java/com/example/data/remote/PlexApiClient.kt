@@ -687,6 +687,288 @@ open class PlexApiClient {
         }
     }
 
+    data class ArtistBioResult(
+        val bio: String,
+        val tagline: String = "",
+        val genres: List<String> = emptyList(),
+        val country: String = "",
+        val source: String = "Plex Server"
+    )
+
+    /**
+     * Fetches the artist's biography & editorial metadata:
+     * 1. Queries Plex `/library/metadata/{trackRatingKey}` -> `grandparentRatingKey` ->
+     *    `/library/metadata/{artistRatingKey}` (with `summary` included!) for full bio, genres, and country.
+     * 2. If not found via track key, searches Plex artist library (`type=8`) by [artistName] and fetches
+     *    `/library/metadata/{artistRatingKey}`.
+     * 3. If Plex has no biography (`summary` empty), falls back to the public Wikipedia REST API
+     *    (`en.wikipedia.org/api/rest_v1/page/summary/...`) so users always get real artist biographies.
+     */
+    open suspend fun fetchArtistBio(
+        serverUrl: String,
+        token: String,
+        artistName: String,
+        trackRatingKey: String = "",
+        sectionId: String = ""
+    ): ArtistBioResult? = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val trimmedArtist = artistName.trim()
+        if (trimmedArtist.isEmpty() || isGenericPlaceholderName(trimmedArtist)) return@withContext null
+
+        var plexGenres: List<String> = emptyList()
+        var plexCountry = ""
+
+        if (cleanUrl.isNotEmpty() && cleanToken.isNotEmpty()) {
+            // 1. Resolve artistRatingKey (grandparentRatingKey) from track metadata
+            var artistRatingKey = ""
+            if (trackRatingKey.isNotBlank()) {
+                try {
+                    val trackMetaUrl = "$cleanUrl/library/metadata/$trackRatingKey?includeChildren=0"
+                    val req = Request.Builder()
+                        .url(trackMetaUrl)
+                        .header("X-Plex-Token", cleanToken)
+                        .header("Accept", "application/json")
+                        .header("X-Plex-Client-Identifier", clientIdentifier)
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body?.string().orEmpty()
+                            val root = org.json.JSONObject(body)
+                            val item = root.optJSONObject("MediaContainer")
+                                ?.optJSONArray("Metadata")
+                                ?.optJSONObject(0)
+                            if (item != null) {
+                                artistRatingKey = item.optString("grandparentRatingKey", "").trim()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            // 2. If we have an artist ratingKey, fetch full Plex artist metadata (summary included)
+            if (artistRatingKey.isNotBlank()) {
+                val plexResult = fetchPlexArtistMetadataByKey(cleanUrl, cleanToken, artistRatingKey)
+                if (plexResult != null) {
+                    if (plexResult.bio.isNotBlank()) return@withContext plexResult
+                    plexGenres = plexResult.genres
+                    plexCountry = plexResult.country
+                }
+            }
+
+            // 3. Fallback Plex search by artist name (type=8)
+            val encodedName = Uri.encode(trimmedArtist)
+            val searchUrls = buildList {
+                if (sectionId.isNotBlank()) {
+                    add("$cleanUrl/library/sections/$sectionId/all?type=8&title=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
+                }
+                add("$cleanUrl/search?type=8&query=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
+            }
+            for (url in searchUrls) {
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("X-Plex-Token", cleanToken)
+                        .header("Accept", "application/json")
+                        .header("X-Plex-Client-Identifier", clientIdentifier)
+                        .build()
+                    val matchedKey = client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string().orEmpty()
+                        extractArtistBioOrKeyFromPlexSearch(body, trimmedArtist)
+                    }
+                    if (matchedKey != null) {
+                        if (matchedKey.bio.isNotBlank()) {
+                            return@withContext matchedKey
+                        }
+                        if (matchedKey.tagline.isNotBlank() && matchedKey.tagline != artistRatingKey) {
+                            val detailed = fetchPlexArtistMetadataByKey(cleanUrl, cleanToken, matchedKey.tagline)
+                            if (detailed != null) {
+                                if (detailed.bio.isNotBlank()) return@withContext detailed
+                                if (plexGenres.isEmpty()) plexGenres = detailed.genres
+                                if (plexCountry.isBlank()) plexCountry = detailed.country
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        // 4. Wikipedia REST API fallback when Plex artist summary is unavailable
+        val wikiResult = fetchWikipediaArtistBio(trimmedArtist)
+        if (wikiResult != null && wikiResult.bio.isNotBlank()) {
+            return@withContext wikiResult.copy(
+                genres = if (plexGenres.isNotEmpty()) plexGenres else wikiResult.genres,
+                country = plexCountry.ifBlank { wikiResult.country }
+            )
+        }
+
+        if (plexGenres.isNotEmpty() || plexCountry.isNotBlank()) {
+            return@withContext ArtistBioResult(
+                bio = "",
+                genres = plexGenres,
+                country = plexCountry,
+                source = "Plex Server"
+            )
+        }
+        null
+    }
+
+    private fun fetchPlexArtistMetadataByKey(
+        cleanUrl: String,
+        cleanToken: String,
+        artistRatingKey: String
+    ): ArtistBioResult? {
+        return try {
+            val url = "$cleanUrl/library/metadata/$artistRatingKey"
+            val req = Request.Builder()
+                .url(url)
+                .header("X-Plex-Token", cleanToken)
+                .header("Accept", "application/json")
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                parsePlexArtistMetadataJson(body)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parsePlexArtistMetadataJson(jsonString: String): ArtistBioResult? {
+        if (jsonString.isBlank()) return null
+        return try {
+            val root = org.json.JSONObject(jsonString)
+            val item = root.optJSONObject("MediaContainer")
+                ?.optJSONArray("Metadata")
+                ?.optJSONObject(0) ?: return null
+            val summary = item.optString("summary", "").trim()
+            val genres = mutableListOf<String>()
+            item.optJSONArray("Genre")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val tag = arr.optJSONObject(i)?.optString("tag", "")?.trim().orEmpty()
+                    if (tag.isNotBlank() && tag !in genres) genres.add(tag)
+                }
+            }
+            item.optJSONArray("Style")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val tag = arr.optJSONObject(i)?.optString("tag", "")?.trim().orEmpty()
+                    if (tag.isNotBlank() && tag !in genres && genres.size < 5) genres.add(tag)
+                }
+            }
+            val country = item.optJSONArray("Country")
+                ?.optJSONObject(0)
+                ?.optString("tag", "")
+                ?.trim()
+                .orEmpty()
+            ArtistBioResult(
+                bio = summary,
+                genres = genres.take(4),
+                country = country,
+                source = "Plex Server"
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractArtistBioOrKeyFromPlexSearch(jsonString: String, targetArtist: String): ArtistBioResult? {
+        if (jsonString.isBlank()) return null
+        return try {
+            val root = org.json.JSONObject(jsonString)
+            val items = root.optJSONObject("MediaContainer")?.optJSONArray("Metadata") ?: return null
+            val normalizedTarget = targetArtist.lowercase().trim()
+            var fallbackItem: org.json.JSONObject? = null
+            var bestItem: org.json.JSONObject? = null
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                if (fallbackItem == null) fallbackItem = item
+                val title = item.optString("title", "").lowercase().trim()
+                if (title == normalizedTarget) {
+                    bestItem = item
+                    break
+                }
+            }
+            val chosen = bestItem ?: fallbackItem ?: return null
+            val summary = chosen.optString("summary", "").trim()
+            val ratingKey = chosen.optString("ratingKey", "").trim()
+            val genres = mutableListOf<String>()
+            chosen.optJSONArray("Genre")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val tag = arr.optJSONObject(i)?.optString("tag", "")?.trim().orEmpty()
+                    if (tag.isNotBlank() && tag !in genres) genres.add(tag)
+                }
+            }
+            val country = chosen.optJSONArray("Country")
+                ?.optJSONObject(0)
+                ?.optString("tag", "")
+                ?.trim()
+                .orEmpty()
+            ArtistBioResult(
+                bio = summary,
+                tagline = ratingKey, // Carries artist ratingKey when summary was omitted by search endpoint
+                genres = genres.take(4),
+                country = country,
+                source = "Plex Server"
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchWikipediaArtistBio(artistName: String): ArtistBioResult? {
+        val candidates = listOf(
+            artistName,
+            "$artistName (band)",
+            "$artistName (musician)",
+            "$artistName (singer)"
+        )
+        val musicKeywords = listOf(
+            "band", "musician", "singer", "rapper", "songwriter", "composer",
+            "album", "music", "vocalist", "guitarist", "pianist", "dj", "producer",
+            "duo", "trio", "quartet", "orchestra", "recording artist", "rock", "pop",
+            "jazz", "hip hop", "electronic", "metal", "folk", "indie", "soundtrack"
+        )
+        var nonMusicFallback: ArtistBioResult? = null
+        for ((index, candidate) in candidates.withIndex()) {
+            try {
+                val slug = Uri.encode(candidate.replace(' ', '_'))
+                val url = "https://en.wikipedia.org/api/rest_v1/page/summary/$slug"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "ZuneAmp/1.0 (Android Music Player)")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return@use
+                    val json = org.json.JSONObject(body)
+                    val type = json.optString("type", "")
+                    if (type.equals("disambiguation", ignoreCase = true)) return@use
+                    val extract = json.optString("extract", "").trim()
+                    if (extract.length < 40) return@use
+                    val description = json.optString("description", "").trim()
+                    val haystack = "$description $extract".lowercase()
+                    val looksLikeMusic = musicKeywords.any { haystack.contains(it) }
+                    val result = ArtistBioResult(
+                        bio = extract,
+                        tagline = description,
+                        source = "Wikipedia"
+                    )
+                    if (looksLikeMusic) {
+                        return result
+                    } else if (index == 0 && nonMusicFallback == null) {
+                        nonMusicFallback = result
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return nonMusicFallback
+    }
+
     private fun toFullPlexImageUrl(cleanUrl: String, cleanToken: String, path: String): String {
         return if (path.startsWith("http://") || path.startsWith("https://")) {
             path

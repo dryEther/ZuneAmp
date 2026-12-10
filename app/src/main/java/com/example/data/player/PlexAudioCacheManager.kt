@@ -1189,7 +1189,7 @@ class PlexAudioCacheManager(
                 }
                 val resp = call.execute()
                 val ttfbMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
-                if (ttfbMs >= 1500L) {
+                if (ttfbMs >= 3500L) {
                     onSlowStreamDetected?.invoke(ttfbMs)
                 }
                 if (resp.code == 416) {
@@ -1493,6 +1493,9 @@ class PlexAudioCacheManager(
 
                         // Continuous backpressure-filtered throughput sampling across the ENTIRE stream
                         // using nanosecond accumulation so sub-millisecond 5G+/Wi-Fi reads never truncate to 0ms.
+                        // On Plex Universal Transcode streams, FFmpeg paces output to encoding speed rather than
+                        // true network bandwidth — ignore server-paced transcode reads unless burst speed proves
+                        // unthrottled delivery so Gigabit Wi-Fi / 5G is never poisoned down to ~150-300 kbps.
                         if (!backpressureDetected) {
                             readWindowBytes += read
                             readWindowDurationNs += readDurNs
@@ -1500,7 +1503,14 @@ class PlexAudioCacheManager(
                                 readWindowBytes >= 512 * 1024L
                             ) {
                                 val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
-                                onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                                val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
+                                val transcodeUnthrottledFloor = maxOf(
+                                    600,
+                                    inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
+                                )
+                                if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
+                                    onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                                }
                                 readWindowBytes = 0L
                                 readWindowDurationNs = 0L
                             }
@@ -1511,7 +1521,14 @@ class PlexAudioCacheManager(
                     completedFully = true
                     if (!backpressureDetected && readWindowBytes >= 64 * 1024L && readWindowDurationNs >= 5_000_000L) {
                         val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
-                        onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                        val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
+                        val transcodeUnthrottledFloor = maxOf(
+                            600,
+                            inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
+                        )
+                        if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
+                            onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                        }
                     }
                 }
             } catch (e: SocketException) {
@@ -1702,7 +1719,7 @@ class PlexAudioCacheManager(
                                 try {
                                     call.execute().use { resp ->
                                         val ttfb = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                                        if (ttfb >= 1800L) {
+                                        if (ttfb >= 3500L) {
                                             onSlowStreamDetected?.invoke(ttfb)
                                         }
                                         val cType = resp.header("Content-Type")?.lowercase().orEmpty()
@@ -1743,7 +1760,14 @@ class PlexAudioCacheManager(
                                             }
                                             val dlElapsed = (System.currentTimeMillis() - dlStart).coerceAtLeast(1L)
                                             if (copied >= 16 * 1024L) {
-                                                onTransferBandwidthSample?.invoke(copied, dlElapsed)
+                                                val sampleKbps = ((copied * 8L) / dlElapsed).toInt()
+                                                val transcodeUnthrottledFloor = maxOf(
+                                                    600,
+                                                    inferTierFromStreamUrl(url).bitrateKbps.coerceAtLeast(64) * 3
+                                                )
+                                                if (!isTranscodeUrl || sampleKbps >= transcodeUnthrottledFloor) {
+                                                    onTransferBandwidthSample?.invoke(copied, dlElapsed)
+                                                }
                                             }
                                             if (enforcePartialCap) {
                                                 if (isActive && copied >= MIN_VALID_AUDIO_BYTES && isValidAudioPrefixFile(tempFile)) {

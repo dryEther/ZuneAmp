@@ -7,44 +7,53 @@ import com.example.data.player.NetworkType
 import com.example.model.AudioQualityTier
 import com.example.model.Track
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Deterministic JVM unit tests for [AdaptiveAbrLadderController]:
+ * - Wi-Fi starts directly at Original quality with zero mid-song glitches.
+ * - Buffer-fill velocity detects genuinely slow Wi-Fi/cellular links and steps down in ONE direct
+ *   jump to the optimal sustainable tier (~1.35x headroom), only when actually starving/stalling.
+ * - Mid-song upward upgrades are NEVER emitted (eliminating Plex transcode offset frame-drift glitches);
+ *   improvements apply cleanly at the next track boundary and via background prefetch promotion.
+ * - Mobile Data starts at 192 kbps Opus medium-high default (respecting Mobile Data Saver caps)
+ *   and jumps directly to the optimal tier on the next track once real throughput is measured.
+ * - Weak-signal survival prefetch cushion (3–5 tracks) and automatic Wi-Fi Original promotion.
+ */
 class AdaptiveQualityEngineTest {
 
-    private fun sampleTrack(idx: Int, format: String = "FLAC", bitrate: String = "960 kbps FLAC"): Track =
-        Track(
-            id = "track_$idx",
-            ratingKey = "rk_$idx",
-            title = "Track $idx",
-            artist = "Artist $idx",
-            album = "Album",
-            durationMs = 240_000L,
-            streamUrl = "https://plex.example.com/library/parts/$idx/file.flac",
-            format = format,
-            bitrate = bitrate
-        )
+    private fun sampleTrack(idx: Int, lossless: Boolean = true): Track = Track(
+        id = "trk_$idx",
+        ratingKey = "rk_$idx",
+        title = "Track $idx",
+        artist = "Artist",
+        album = "Album",
+        durationMs = 240_000L,
+        streamUrl = "https://plex.local/library/parts/$idx/file.${if (lossless) "flac" else "mp3"}",
+        format = if (lossless) "FLAC" else "MP3",
+        bitrate = if (lossless) "950 kbps" else "320 kbps"
+    )
 
     @Test
-    fun wifiStartsOptimisticallyAtOriginalAndStepsDownWhenCongested() {
-        var nowMs = 1_000L
+    fun wifiStartsDirectlyAtOriginalAndHoldsWithZeroMidSongSwitches() {
+        var nowMs = 10_000L
         val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
-        controller.onTrackChanged("rk_1")
-
-        // 1. Fresh Wi-Fi starts directly at ORIGINAL
-        val goodWifi = NetworkStabilitySnapshot(
+        val freshWifi = NetworkStabilitySnapshot(
             transportType = NetworkType.WIFI,
             isConnected = true,
             isMetered = false,
-            sustainedThroughputKbps = 15_000,
+            sustainedThroughputKbps = 25_000,
             stabilityScore = 0.92f,
             hasMeasuredSamples = false
         )
+
         val initialTier = controller.resolveInitialTierForNewTrack(
-            snapshot = goodWifi,
-            sourceBitrateKbps = 960,
+            snapshot = freshWifi,
+            sourceBitrateKbps = 950,
             isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
             bitPerfectActive = false,
@@ -52,254 +61,375 @@ class AdaptiveQualityEngineTest {
         )
         assertEquals(AudioQualityTier.ORIGINAL, initialTier)
 
-        // 2. Congested Wi-Fi cannot sustain 960 kbps FLAC and buffer falls under 8s -> protective step-down
-        val congestedWifi = goodWifi.copy(
-            sustainedThroughputKbps = 580,
-            stabilityScore = 0.42f,
+        controller.onTrackChanged("rk_1")
+        // Simulate normal playback with healthy top-of-buffer sawtooth (ExoPlayer pauses fetches at 25s)
+        val tick1 = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.ORIGINAL,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 15_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 26_000L,
+            snapshot = freshWifi,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false
+        )
+        nowMs += 2_000L
+        val tick2 = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.ORIGINAL,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 17_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 24_000L,
+            snapshot = freshWifi,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false
+        )
+        assertEquals(AbrSwitchDecision.Hold, tick1)
+        assertEquals(AbrSwitchDecision.Hold, tick2)
+    }
+
+    @Test
+    fun congestedWifiEstimatesSpeedFromBufferVelocityAndStepsDownInOneDirectJump() {
+        var nowMs = 10_000L
+        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
+        controller.onTrackChanged("rk_congested_wifi")
+
+        // Wi-Fi starts at Original (950 kbps FLAC) but actual link can only deliver ~350 kbps
+        val congestedWifi = NetworkStabilitySnapshot(
+            transportType = NetworkType.WIFI,
+            isConnected = true,
+            isMetered = false,
+            sustainedThroughputKbps = 380,
+            stabilityScore = 0.72f,
+            recentRebufferCount = 0,
             hasMeasuredSamples = true
         )
+
+        // Tick 1: Buffer at 4.6s
         val d1 = controller.evaluateMidSongTransition(
             activeTier = AudioQualityTier.ORIGINAL,
             isPlayingFromLocalCache = false,
             isOfflineDownloaded = false,
-            positionMs = 25_000L,
+            positionMs = 20_000L,
             durationMs = 240_000L,
-            bufferedAheadMs = 6_500L,
+            bufferedAheadMs = 4_600L,
             snapshot = congestedWifi,
-            sourceBitrateKbps = 960,
+            sourceBitrateKbps = 950,
             isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
             bitPerfectActive = false
         )
         assertEquals(AbrSwitchDecision.Hold, d1)
 
-        // After sustain window (3s), controller steps down smoothly without stalling
-        nowMs += 3_200L
+        // Tick 2 (+2s): Buffer drained 4.6s -> 3.4s (velocity ~0.40x -> ~380 kbps real throughput)
+        nowMs += 2_000L
         val d2 = controller.evaluateMidSongTransition(
             activeTier = AudioQualityTier.ORIGINAL,
             isPlayingFromLocalCache = false,
             isOfflineDownloaded = false,
-            positionMs = 28_200L,
+            positionMs = 22_000L,
             durationMs = 240_000L,
-            bufferedAheadMs = 5_800L,
+            bufferedAheadMs = 3_400L,
             snapshot = congestedWifi,
-            sourceBitrateKbps = 960,
+            sourceBitrateKbps = 950,
             isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
             bitPerfectActive = false
         )
-        assertTrue("Expected protective downgrade on congested Wi-Fi, got $d2", d2 is AbrSwitchDecision.Downgrade)
-        val downgradedTier = (d2 as AbrSwitchDecision.Downgrade).targetTier
-        assertTrue("Expected downgraded tier below ORIGINAL, got $downgradedTier", downgradedTier.isLowerThan(AudioQualityTier.ORIGINAL))
-        controller.onSwitchCommitted(downgradedTier, congestedWifi)
+        // Sustained drain begins
+        assertEquals(AbrSwitchDecision.Hold, d2)
 
-        // 3. Once Wi-Fi recovers past cooldown + dwell, it climbs back up cleanly
-        nowMs += AdaptiveAbrLadderController.SWITCH_COOLDOWN_MS + 1_000L
-        val recoveredWifi = goodWifi.copy(
-            sustainedThroughputKbps = 8_500,
-            stabilityScore = 0.90f,
-            hasMeasuredSamples = true
-        )
-        // First evaluation starts dwell timer -> Hold
-        val u1 = controller.evaluateMidSongTransition(
-            activeTier = downgradedTier,
+        // Tick 3 (+2.2s): Buffer drained 3.4s -> 2.1s -> triggers emergency step-down in ONE jump!
+        nowMs += 2_200L
+        val d3 = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.ORIGINAL,
             isPlayingFromLocalCache = false,
             isOfflineDownloaded = false,
-            positionMs = 45_000L,
+            positionMs = 24_200L,
             durationMs = 240_000L,
-            bufferedAheadMs = 22_000L,
-            snapshot = recoveredWifi,
-            sourceBitrateKbps = 960,
+            bufferedAheadMs = 2_100L,
+            snapshot = congestedWifi,
+            sourceBitrateKbps = 950,
             isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
             bitPerfectActive = false
         )
-        assertEquals(AbrSwitchDecision.Hold, u1)
-
-        // After Wi-Fi dwell -> Upgrade approved
-        nowMs += AdaptiveAbrLadderController.WIFI_UPGRADE_DWELL_MS + 500L
-        val u2 = controller.evaluateMidSongTransition(
-            activeTier = downgradedTier,
-            isPlayingFromLocalCache = false,
-            isOfflineDownloaded = false,
-            positionMs = 53_000L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 25_000L,
-            snapshot = recoveredWifi,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
-            mobileDataMaxBitrateKbps = 192,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
+        assertTrue("Expected emergency direct downgrade, got $d3", d3 is AbrSwitchDecision.Downgrade)
+        val target = (d3 as AbrSwitchDecision.Downgrade).targetTier
+        // At ~380 kbps with 1.35x headroom, 256k needs 345 kbps -> jumps directly from ORIGINAL to 256k/192k (NOT 320k!)
+        assertTrue(
+            "Expected direct jump to sustainable tier <= ULTRA_256 (not 320k), got $target",
+            target.rank <= AudioQualityTier.ULTRA_256.rank && target.rank >= AudioQualityTier.HIGH_192.rank
         )
-        assertTrue("Expected smooth upgrade after Wi-Fi dwell, got $u2", u2 is AbrSwitchDecision.Upgrade)
-        assertTrue((u2 as AbrSwitchDecision.Upgrade).targetTier.isHigherThan(downgradedTier))
+        assertTrue("Buffer fill velocity should reflect drain (< 0.85x)", controller.currentBufferFillVelocity < 0.85f)
     }
 
     @Test
-    fun cellularClimbsGraduallyOneRungAtATimeWithDwellAndRespectsMobileCap() {
+    fun wifiRecoveryNeverGlitchesMidSongAndResumesOriginalOnNextTrack() {
         var nowMs = 10_000L
         val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
-        controller.onTrackChanged("rk_2")
+        controller.onTrackChanged("rk_1")
 
-        val strongCellular = NetworkStabilitySnapshot(
-            transportType = NetworkType.CELLULAR,
+        // Commit a previous emergency Wi-Fi step-down to 192k
+        val congestedWifi = NetworkStabilitySnapshot(
+            transportType = NetworkType.WIFI,
             isConnected = true,
-            isMetered = true,
-            sustainedThroughputKbps = 2_400,
-            stabilityScore = 0.80f,
-            signalLevel = 4,
+            isMetered = false,
+            sustainedThroughputKbps = 320,
+            stabilityScore = 0.60f,
+            recentRebufferCount = 1,
             hasMeasuredSamples = true
         )
+        controller.onSwitchCommitted(AudioQualityTier.HIGH_192, congestedWifi)
 
-        // Starting from BALANCED_128 on cellular with mobile cap = 256 -> first step must be HIGH_192 (NOT jumping straight to 256!)
-        val holdBeforeDwell = controller.evaluateMidSongTransition(
-            activeTier = AudioQualityTier.BALANCED_128,
-            isPlayingFromLocalCache = false,
-            isOfflineDownloaded = false,
-            positionMs = 12_000L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 20_000L,
-            snapshot = strongCellular,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
-            mobileDataMaxBitrateKbps = 256,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
-        )
-        assertEquals(AbrSwitchDecision.Hold, holdBeforeDwell)
-
-        nowMs += AdaptiveAbrLadderController.CELLULAR_UPGRADE_DWELL_MS + 500L
-        val step1 = controller.evaluateMidSongTransition(
-            activeTier = AudioQualityTier.BALANCED_128,
-            isPlayingFromLocalCache = false,
-            isOfflineDownloaded = false,
-            positionMs = 22_500L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 24_000L,
-            snapshot = strongCellular,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
-            mobileDataMaxBitrateKbps = 256,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
-        )
-        assertTrue(step1 is AbrSwitchDecision.Upgrade)
-        assertEquals(AudioQualityTier.HIGH_192, (step1 as AbrSwitchDecision.Upgrade).targetTier)
-        controller.onSwitchCommitted(AudioQualityTier.HIGH_192, strongCellular)
-
-        // Immediately after commit (within 15s cooldown) -> Hold
-        nowMs += 4_000L
-        val duringCooldown = controller.evaluateMidSongTransition(
-            activeTier = AudioQualityTier.HIGH_192,
-            isPlayingFromLocalCache = false,
-            isOfflineDownloaded = false,
-            positionMs = 26_500L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 26_000L,
-            snapshot = strongCellular,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
-            mobileDataMaxBitrateKbps = 256,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
-        )
-        assertEquals(AbrSwitchDecision.Hold, duringCooldown)
-
-        // At mobile cap ULTRA_256 -> never upgrades past cap
-        nowMs += AdaptiveAbrLadderController.SWITCH_COOLDOWN_MS + AdaptiveAbrLadderController.CELLULAR_UPGRADE_DWELL_MS + 2_000L
-        val atCap = controller.evaluateMidSongTransition(
-            activeTier = AudioQualityTier.ULTRA_256,
-            isPlayingFromLocalCache = false,
-            isOfflineDownloaded = false,
-            positionMs = 60_000L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 30_000L,
-            snapshot = strongCellular,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
-            mobileDataMaxBitrateKbps = 256,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
-        )
-        assertEquals(AbrSwitchDecision.Hold, atCap)
-    }
-
-    @Test
-    fun survivalLocalCacheUpgradesSeamlesslyWhenGoodNetworkReturns() {
-        var nowMs = 5_000L
-        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
-        controller.onTrackChanged("rk_surv")
-
+        // Wi-Fi suddenly recovers to 18 Mbps while Track 1 is still playing at 192k
         val recoveredWifi = NetworkStabilitySnapshot(
             transportType = NetworkType.WIFI,
             isConnected = true,
             isMetered = false,
-            sustainedThroughputKbps = 9_000,
-            stabilityScore = 0.90f,
+            sustainedThroughputKbps = 18_000,
+            stabilityScore = 0.94f,
+            recentRebufferCount = 0,
             hasMeasuredSamples = true
         )
 
-        // Playing locally from a 64k survival cache -> starts escape dwell timer
-        val first = controller.evaluateMidSongTransition(
-            activeTier = AudioQualityTier.SURVIVAL_64,
-            isPlayingFromLocalCache = true,
-            isOfflineDownloaded = false,
-            positionMs = 10_000L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 0L,
-            snapshot = recoveredWifi,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
-            mobileDataMaxBitrateKbps = 192,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
-        )
-        assertEquals(AbrSwitchDecision.Hold, first)
+        // Advance well past old dwell/cooldown windows: MUST NEVER emit Upgrade mid-song!
+        for (step in 1..6) {
+            nowMs += 10_000L
+            val decision = controller.evaluateMidSongTransition(
+                activeTier = AudioQualityTier.HIGH_192,
+                isPlayingFromLocalCache = false,
+                isOfflineDownloaded = false,
+                positionMs = 20_000L + (step * 10_000L),
+                durationMs = 240_000L,
+                bufferedAheadMs = 18_000L,
+                snapshot = recoveredWifi,
+                sourceBitrateKbps = 950,
+                isLosslessSource = true,
+                alwaysTranscodeOnMobileData = false,
+                mobileDataMaxBitrateKbps = 192,
+                adaptiveStreamingEnabled = true,
+                bitPerfectActive = false
+            )
+            assertEquals("Must hold mid-song to guarantee zero upgrade glitch", AbrSwitchDecision.Hold, decision)
+        }
 
-        nowMs += AdaptiveAbrLadderController.SURVIVAL_ESCAPE_DWELL_MS + 500L
-        val upgraded = controller.evaluateMidSongTransition(
-            activeTier = AudioQualityTier.SURVIVAL_64,
-            isPlayingFromLocalCache = true,
-            isOfflineDownloaded = false,
-            positionMs = 15_000L,
-            durationMs = 240_000L,
-            bufferedAheadMs = 0L,
+        // Next track starts cleanly at ORIGINAL immediately!
+        controller.onTrackChanged("rk_2")
+        val nextTrackTier = controller.resolveInitialTierForNewTrack(
             snapshot = recoveredWifi,
-            sourceBitrateKbps = 960,
+            sourceBitrateKbps = 950,
             isLosslessSource = true,
-            alwaysTranscodeOnMobileData = true,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
-            bitPerfectActive = false
+            bitPerfectActive = false,
+            isAvailableOffline = false
         )
-        assertTrue("Expected survival cache to seamlessly upgrade on strong Wi-Fi", upgraded is AbrSwitchDecision.Upgrade)
-        assertEquals(AudioQualityTier.HIGH_192, (upgraded as AbrSwitchDecision.Upgrade).targetTier)
+        assertEquals(AudioQualityTier.ORIGINAL, nextTrackTier)
     }
 
     @Test
-    fun weakSignalPrefetchPlannerSchedulesThreeToFiveSurvivalTracksAndPromotesOnRecovery() {
+    fun freshMobileDataStartsAt192KbpsOpusAndRespectsMobileCap() {
         val controller = AdaptiveAbrLadderController()
-        val upcoming = (1..5).map { sampleTrack(it) }
-
-        // 1. Weak unstable cellular -> schedules 5 compact 64k survival tracks
-        val weakSnap = NetworkStabilitySnapshot(
+        val freshCellular = NetworkStabilitySnapshot(
             transportType = NetworkType.CELLULAR,
             isConnected = true,
             isMetered = true,
-            sustainedThroughputKbps = 210,
+            sustainedThroughputKbps = 3_500,
+            stabilityScore = 0.78f,
+            signalLevel = 3,
+            hasMeasuredSamples = false
+        )
+
+        // Without Mobile Data Saver cap -> starts at medium-high 192 kbps Opus
+        val defaultStart = controller.resolveInitialTierForNewTrack(
+            snapshot = freshCellular,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 256,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false,
+            isAvailableOffline = false
+        )
+        assertEquals(AudioQualityTier.HIGH_192, defaultStart)
+
+        // With Mobile Data Saver cap at 128 kbps -> respects cap
+        val cappedStart = controller.resolveInitialTierForNewTrack(
+            snapshot = freshCellular,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = true,
+            mobileDataMaxBitrateKbps = 128,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false,
+            isAvailableOffline = false
+        )
+        assertEquals(AudioQualityTier.BALANCED_128, cappedStart)
+
+        // Weak 1-bar cellular in survival mode -> starts safely in survival tier
+        val weakCell = freshCellular.copy(
+            signalLevel = 1,
+            sustainedThroughputKbps = 200,
+            stabilityScore = 0.32f,
+            isSurvivalModeActive = true
+        )
+        val weakStart = controller.resolveInitialTierForNewTrack(
+            snapshot = weakCell,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false,
+            isAvailableOffline = false
+        )
+        assertEquals(AudioQualityTier.SURVIVAL_64, weakStart)
+    }
+
+    @Test
+    fun fastMeasured5GJumpsDirectlyToOptimalTierOnNextTrackWithZeroMidSongGlitch() {
+        var nowMs = 5_000L
+        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
+        controller.onTrackChanged("rk_cell_1")
+
+        // Real unthrottled samples confirm fast 5G (8 Mbps) while Track 1 is playing at 192k
+        val fast5G = NetworkStabilitySnapshot(
+            transportType = NetworkType.CELLULAR,
+            isConnected = true,
+            isMetered = true,
+            sustainedThroughputKbps = 8_000,
+            stabilityScore = 0.88f,
+            signalLevel = 4,
+            hasMeasuredSamples = true
+        )
+
+        // Mid-song MUST Hold (no 192 -> 256 glitch!)
+        nowMs += 20_000L
+        val midSong = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.HIGH_192,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 30_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 18_000L,
+            snapshot = fast5G,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 320,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false
+        )
+        assertEquals(AbrSwitchDecision.Hold, midSong)
+
+        // Very next track jumps directly to ORIGINAL (8000 kbps >> 950 * 1.45 = 1377 kbps) without crawling rungs!
+        controller.onTrackChanged("rk_cell_2")
+        val nextTrackTier = controller.resolveInitialTierForNewTrack(
+            snapshot = fast5G,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 320,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false,
+            isAvailableOffline = false
+        )
+        assertEquals(AudioQualityTier.ORIGINAL, nextTrackTier)
+
+        // With Mobile Data Saver cap at 256 kbps, next track jumps directly to 256 kbps Opus
+        val cappedNextTier = controller.resolveInitialTierForNewTrack(
+            snapshot = fast5G,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = true,
+            mobileDataMaxBitrateKbps = 256,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false,
+            isAvailableOffline = false
+        )
+        assertEquals(AudioQualityTier.ULTRA_256, cappedNextTier)
+    }
+
+    @Test
+    fun healthyBufferNeverTriggersSpuriousMidSongDowngrade() {
+        var nowMs = 10_000L
+        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
+        controller.onTrackChanged("rk_healthy_buf")
+
+        // Temporary speed dip, but player still has 14 seconds buffered ahead
+        val briefDip = NetworkStabilitySnapshot(
+            transportType = NetworkType.WIFI,
+            isConnected = true,
+            isMetered = false,
+            sustainedThroughputKbps = 450,
+            stabilityScore = 0.62f,
+            recentRebufferCount = 0,
+            hasMeasuredSamples = true
+        )
+
+        val d1 = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.ORIGINAL,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 30_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 15_000L,
+            snapshot = briefDip,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false
+        )
+        nowMs += 3_000L
+        val d2 = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.ORIGINAL,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 33_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 13_500L,
+            snapshot = briefDip,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false
+        )
+        assertEquals(AbrSwitchDecision.Hold, d1)
+        assertEquals(AbrSwitchDecision.Hold, d2)
+    }
+
+    @Test
+    fun survivalModePlans3To5TrackCushionAndWifiRecoveryPromotesToFullOriginal() {
+        val controller = AdaptiveAbrLadderController()
+        val upcoming = (1..5).map { sampleTrack(it, lossless = true) }
+
+        val weakCellular = NetworkStabilitySnapshot(
+            transportType = NetworkType.CELLULAR,
+            isConnected = true,
+            isMetered = true,
+            sustainedThroughputKbps = 190,
             stabilityScore = 0.28f,
             signalLevel = 1,
             isSignalMostlyWeak = true,
@@ -307,128 +437,115 @@ class AdaptiveQualityEngineTest {
             recommendedLookaheadTracks = 5,
             hasMeasuredSamples = true
         )
+
         val survivalPlan = controller.buildQueuePrefetchPlan(
             upcomingTracks = upcoming,
             existingCachedTierByKey = emptyMap(),
             hasDirectPrefixByKey = emptyMap(),
             offlineKeys = emptySet(),
-            snapshot = weakSnap,
-            alwaysTranscodeOnMobileData = true,
+            snapshot = weakCellular,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
             bitPerfectActive = false
         )
-        assertEquals(5, survivalPlan.size)
-        assertTrue(survivalPlan.all { it.isSurvivalPass && it.targetTier == AudioQualityTier.SURVIVAL_64 && it.maxPrefetchBytes == 0L })
 
-        // 2. Later, strong Wi-Fi arrives while tracks 1..3 only have SURVIVAL_64 -> promotes them to ORIGINAL!
-        val wifiSnap = NetworkStabilitySnapshot(
+        assertEquals("Expected 5-track survival cushion", 5, survivalPlan.size)
+        assertTrue(survivalPlan.all { it.isSurvivalPass })
+        assertTrue(survivalPlan.all { it.targetTier == AudioQualityTier.SURVIVAL_64 })
+        assertTrue(survivalPlan.all { it.maxPrefetchBytes == 0L })
+
+        // Now return to fast Wi-Fi with tracks 1..3 only cached at SURVIVAL_64
+        val strongWifi = NetworkStabilitySnapshot(
             transportType = NetworkType.WIFI,
             isConnected = true,
             isMetered = false,
-            sustainedThroughputKbps = 14_000,
-            stabilityScore = 0.92f,
+            sustainedThroughputKbps = 22_000,
+            stabilityScore = 0.95f,
             signalLevel = 4,
             isSurvivalModeActive = false,
             recommendedLookaheadTracks = 3,
             hasMeasuredSamples = true
         )
-        val existingSurvival = mapOf(
+
+        val cachedMap = mapOf(
             "rk_1" to AudioQualityTier.SURVIVAL_64,
             "rk_2" to AudioQualityTier.SURVIVAL_64,
-            "rk_3" to AudioQualityTier.SURVIVAL_64
+            "rk_3" to AudioQualityTier.LOW_96
         )
+
         val promotionPlan = controller.buildQueuePrefetchPlan(
             upcomingTracks = upcoming,
-            existingCachedTierByKey = existingSurvival,
+            existingCachedTierByKey = cachedMap,
             hasDirectPrefixByKey = emptyMap(),
             offlineKeys = emptySet(),
-            snapshot = wifiSnap,
-            alwaysTranscodeOnMobileData = true,
+            snapshot = strongWifi,
+            alwaysTranscodeOnMobileData = false,
             mobileDataMaxBitrateKbps = 192,
             adaptiveStreamingEnabled = true,
             bitPerfectActive = false
         )
-        assertEquals(3, promotionPlan.size)
-        assertTrue(promotionPlan.all { it.isQualityPromotion && it.targetTier == AudioQualityTier.ORIGINAL })
+
+        assertEquals("Should promote all 3 survival-cached tracks on Wi-Fi", 3, promotionPlan.size)
+        assertTrue(promotionPlan.all { it.isQualityPromotion })
+        assertFalse(promotionPlan.any { it.isSurvivalPass })
+        assertTrue(promotionPlan.all { it.targetTier == AudioQualityTier.ORIGINAL })
+        assertTrue(
+            "Promotion on Wi-Fi should download full Original (0L) to atomically replace survival cache",
+            promotionPlan.all { it.maxPrefetchBytes == 0L }
+        )
     }
 
     @Test
-    fun fast5gCellularStartsAtOriginalAndClimbsToFlacWithoutGettingStuckAt128k() {
-        var nowMs = 1_000L
-        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
-        controller.onTrackChanged("rk_5g")
-
-        // 1. Fresh 5G+ right after Wi-Fi disconnect (hasMeasuredSamples = false, strong OS link speed + 4 bars)
-        val fresh5g = NetworkStabilitySnapshot(
+    fun bitPerfectAndOfflineNeverTriggerMidSongSwitches() {
+        val controller = AdaptiveAbrLadderController()
+        val poorNet = NetworkStabilitySnapshot(
             transportType = NetworkType.CELLULAR,
             isConnected = true,
             isMetered = true,
-            sustainedThroughputKbps = 12_000,
-            stabilityScore = 0.84f,
-            signalLevel = 4,
-            hasMeasuredSamples = false
+            sustainedThroughputKbps = 120,
+            stabilityScore = 0.2f,
+            recentRebufferCount = 3,
+            hasMeasuredSamples = true
         )
-        val initial5gTier = controller.resolveInitialTierForNewTrack(
-            snapshot = fresh5g,
-            sourceBitrateKbps = 960,
-            isLosslessSource = true,
-            alwaysTranscodeOnMobileData = false,
-            mobileDataMaxBitrateKbps = 128,
-            adaptiveStreamingEnabled = true,
-            bitPerfectActive = false,
-            isAvailableOffline = false
-        )
-        assertEquals(AudioQualityTier.ORIGINAL, initial5gTier)
 
-        // 2. If a track was playing at 128k on cellular and 5G+ proves fast & stable (uncapped), it climbs all the way to ORIGINAL
-        val measured5g = fresh5g.copy(hasMeasuredSamples = true, sustainedThroughputKbps = 9_500, stabilityScore = 0.88f)
-        var currentTier = AudioQualityTier.BALANCED_128
-        var posMs = 15_000L
-        val climbedTiers = mutableListOf<AudioQualityTier>()
-        repeat(4) {
-            // Trigger dwell start
+        assertEquals(
+            AbrSwitchDecision.Hold,
             controller.evaluateMidSongTransition(
-                activeTier = currentTier,
+                activeTier = AudioQualityTier.ORIGINAL,
                 isPlayingFromLocalCache = false,
                 isOfflineDownloaded = false,
-                positionMs = posMs,
-                durationMs = 240_000L,
-                bufferedAheadMs = 24_000L,
-                snapshot = measured5g,
-                sourceBitrateKbps = 960,
+                positionMs = 20_000L,
+                durationMs = 200_000L,
+                bufferedAheadMs = 1_500L,
+                snapshot = poorNet,
+                sourceBitrateKbps = 950,
                 isLosslessSource = true,
                 alwaysTranscodeOnMobileData = false,
-                mobileDataMaxBitrateKbps = 128,
+                mobileDataMaxBitrateKbps = 192,
                 adaptiveStreamingEnabled = true,
-                bitPerfectActive = false
+                bitPerfectActive = true,
+                isCurrentlyBuffering = true
             )
-            nowMs += AdaptiveAbrLadderController.CELLULAR_UPGRADE_DWELL_MS + 500L
-            posMs += AdaptiveAbrLadderController.CELLULAR_UPGRADE_DWELL_MS + 500L
-            val decision = controller.evaluateMidSongTransition(
-                activeTier = currentTier,
-                isPlayingFromLocalCache = false,
-                isOfflineDownloaded = false,
-                positionMs = posMs,
-                durationMs = 240_000L,
-                bufferedAheadMs = 24_000L,
-                snapshot = measured5g,
-                sourceBitrateKbps = 960,
+        )
+        assertEquals(
+            AbrSwitchDecision.Hold,
+            controller.evaluateMidSongTransition(
+                activeTier = AudioQualityTier.ORIGINAL,
+                isPlayingFromLocalCache = true,
+                isOfflineDownloaded = true,
+                positionMs = 20_000L,
+                durationMs = 200_000L,
+                bufferedAheadMs = 1_500L,
+                snapshot = poorNet,
+                sourceBitrateKbps = 950,
                 isLosslessSource = true,
                 alwaysTranscodeOnMobileData = false,
-                mobileDataMaxBitrateKbps = 128,
+                mobileDataMaxBitrateKbps = 192,
                 adaptiveStreamingEnabled = true,
-                bitPerfectActive = false
+                bitPerfectActive = false,
+                isCurrentlyBuffering = true
             )
-            if (decision is AbrSwitchDecision.Upgrade) {
-                currentTier = decision.targetTier
-                climbedTiers.add(currentTier)
-                controller.onSwitchCommitted(currentTier, measured5g)
-                nowMs += AdaptiveAbrLadderController.SWITCH_COOLDOWN_MS + 1_000L
-                posMs += AdaptiveAbrLadderController.SWITCH_COOLDOWN_MS + 1_000L
-            }
-        }
-        assertEquals(AudioQualityTier.ORIGINAL, currentTier)
-        assertTrue("Expected gradual climb through 192 -> 256 -> ORIGINAL, got $climbedTiers", climbedTiers.contains(AudioQualityTier.HIGH_192))
+        )
     }
 }

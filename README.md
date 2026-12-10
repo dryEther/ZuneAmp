@@ -12,7 +12,7 @@
 <br/>
 
 **A Zune HD–inspired audiophile music player for Plex and Plexamp.**  
-*Iconic panoramic typography, dynamic artist backdrops, bit-perfect USB DAC audio, 3D binaural atmospheres, and a built-in custom pack market.*
+*Iconic panoramic typography, touch-reactive spring-physics backdrops, The Zune Effect, 8-band Graphical PEQ, bit-perfect USB DAC audio, glitch-free adaptive streaming, and a built-in custom pack market.*
 
 [![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v62.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v62.0/ZuneAmp-v62.0.apk)
 
@@ -30,42 +30,56 @@ Remember when music players felt **alive**—when massive Swiss-inspired typogra
 
 ---
 
+## ✨ Signature Feature: The Zune Effect
+
+> ### *"You don't know what it does until you turn it off."*
+> **Zune Effect &amp; Zune Effect +** — *Mathematically crafted psychoacoustic elevation.*
+
+Some audio engines hand you a wall of sliders and ask you to chase magic. **The Zune Effect** takes the opposite philosophy: a proprietary, mathematically designed psychoacoustic enhancement to the audio signature that quietly transforms how your music breathes, opens, and lands—delivering an unmistakable **"Wow"** sensation without ever sounding artificial.
+
+- **Two Refined Modes (`Zune Effect` &amp; `Zune Effect +`)** — One tap cycles cleanly from **Off** → **Zune Effect** → **Zune Effect +** (indicated by a crisp `+` emblem) directly from the center of the Now Playing controls.
+- **Zero Guesswork, Pure Presence** — No tuning menus, no clutter, no exposed mechanics—just press it, listen for thirty seconds, and try turning it off.
+- **Precision 3-Way Audio Cluster** — Anchored directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfect** operate as a single mutually exclusive instrument group: turn on any one and the other two step aside automatically so your signal path stays uncompromised.
+
+---
+
 ## Highlights & Features
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Panoramic Zune Interface</h3>
+      <h3>Panoramic &amp; Tactile Now Playing</h3>
       <ul>
-        <li><strong>Iconic Pivot Browsing</strong> — Kinetic lowercase display headers, horizontal panoramic pivots across Artists, Albums, Songs, Playlists, and Recently Added.</li>
-        <li><strong>Cinematic Launch Intro</strong> — The golden Plex chevron slides in, flips in 3D into the lower Z while shifting to Zune colors, materializes the upper bar, and Netflix-zooms straight into your player.</li>
-        <li><strong>Dynamic Artist Backdrops</strong> — Artwork-extracted color palettes and atmospheric full-bleed imagery adapt seamlessly to every track.</li>
+        <li><strong>Touch-Reactive Spring-Physics Backdrops</strong> — Artwork-extracted floating color orbs glide with 60 fps damped spring physics, luminous touch halos, expanding ripples, and depth parallax.</li>
+        <li><strong>Edge-Swipe Panel Gestures</strong> — Swipe down from the top to minimize Now Playing; swipe up from bottom-left for <strong>Sound &amp; Atmosphere</strong>, bottom-center for <strong>Play Queue</strong>, or bottom-right for <strong>Guest DJ</strong>—and swipe down on any panel to dismiss.</li>
+        <li><strong>Dedicated Lyrics &amp; Artist Bio Sub-Tabs</strong> — Switch smoothly between live time-synced lyrics and full artist biographies, while original audio quality telemetry lives cleanly on the Backdrop stage.</li>
+        <li><strong>Cinematic Launch Intro &amp; Pivot Browsing</strong> — Kinetic lowercase display headers, horizontal panoramic pivots, and the signature Plex-to-Z 3D launch choreography.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Bit-Perfect &amp; USB DAC Signal Chain</h3>
+      <h3>Exclusive Audio Engine &amp; Bit-Perfect Signal Chain</h3>
       <ul>
-        <li><strong>1:1 Lossless Direct Streaming</strong> — Force bit-perfect direct source playback from your Plex server with <strong>0.0 dB unity gain</strong> digital bypass.</li>
-        <li><strong>External USB DAC Hardware Support</strong> — Automatic USB Audio Class DAC detection, hardware routing, Android 14+ bit-perfect mixer requests, and auto-pause on DAC unplug.</li>
-        <li><strong>Intelligent Adaptive Streaming</strong> — Automatically adapts between Wi-Fi and cellular (5G/LTE) and recovers back up to lossless quality when bandwidth rebounds.</li>
+        <li><strong>Centered 3-Mode Audio Group</strong> — <strong>PEQ</strong>, <strong>Zune Effect</strong> (centered directly beneath Play/Pause), and <strong>Bit-Perfect</strong> form a unified one-at-a-time processing cluster across both Portrait and Dock Mode.</li>
+        <li><strong>8-Band Graphical Parametric EQ</strong> — Interactive real-time frequency response sculpting with curated presets and automatic anti-clip headroom.</li>
+        <li><strong>1:1 Bit-Perfect &amp; USB DAC Routing</strong> — Direct source streaming with <strong>0.0 dB unity gain</strong> bypass, automatic USB Audio Class DAC detection, Android 14+ bit-perfect mixer requests, and auto-pause on DAC unplug.</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Resilient Plex &amp; Sonic DJ Playback</h3>
+      <h3>Glitch-Free Intelligent Adaptive Streaming</h3>
       <ul>
-        <li><strong>Native Plex Linking</strong> — Link directly to your Plex account and switch effortlessly between multiple servers and music libraries.</li>
-        <li><strong>Quick Delta Sync</strong> — Incremental Room-backed library synchronization keeps even massive collections fast and responsive.</li>
-        <li><strong>Sonic DJ Modes &amp; Gapless Queues</strong> — Resilient track pre-fetching, accurate server-side timeline seeking, and uninterrupted queue progression.</li>
+        <li><strong>Instant Optimal Start</strong> — Starts directly at <strong>Original lossless quality on Wi-Fi</strong> and a crisp <strong>192 kbps Opus</strong> default on cellular—no slow low-bitrate ramp-up.</li>
+        <li><strong>Zero Mid-Song Glitches</strong> — Continuously measures real-time buffer-fill velocity and applies quality adjustments cleanly <strong>between tracks</strong> (stepping down mid-track only if playback would otherwise stall).</li>
+        <li><strong>Smart Wi-Fi Cache Upgrades</strong> — Returning to Wi-Fi automatically streams Original studio quality and upgrades previously cached lower-bitrate cellular tracks in the background.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Atmospheres, Custom Pack Market &amp; Everywhere Control</h3>
+      <h3>Plex Native, Atmospheres &amp; Custom Pack Market</h3>
       <ul>
+        <li><strong>Multi-Server Plex &amp; Quick Delta Sync</strong> — PIN authentication, effortless switching across servers/libraries, and incremental Room-backed delta sync for massive collections.</li>
         <li><strong>3D Binaural Atmosphere Engine</strong> — Blend procedural ambient soundscapes gently underneath your music (automatically bypassed in Bit-Perfect mode).</li>
-        <li><strong>Built-In Custom Pack Market</strong> — Ships with <strong>ZuneAmp Classic</strong> out of the box and includes a built-in Customization Packs market in Settings for discovering and installing downloadable visual &amp; audio packs on demand.</li>
-        <li><strong>Lock Screen &amp; Wear OS Control</strong> — Full MediaSession integration with Notification Player, lock screen metadata, and watch Heart / Shuffle / Repeat remote actions.</li>
+        <li><strong>Built-In Custom Pack Market &amp; Wear OS</strong> — Ships with <strong>ZuneAmp Classic</strong> plus an in-app Customization Packs market, alongside full lock screen, notification player, and Wear OS remote actions.</li>
       </ul>
     </td>
   </tr>
@@ -85,23 +99,24 @@ ZuneAmp ships with **ZuneAmp Classic**—featuring deep OLED obsidian (`#0B0E15`
 app/src/main/java/com/example/
 ├── data/
 │   ├── local/        # Room database, DAOs & fast delta-sync library cache
-│   ├── player/       # Media3 ExoPlayer engine, Bit-Perfect USB DAC routing,
-│   │                 # Adaptive Transit LoadControl, 3D Binaural Atmosphere Engine
-│   ├── remote/       # Plex API client, PIN auth, lyrics & artwork fetching
-│   └── storage/      # Sealed offline track cache & Customization Pack manager
-├── model/            # Immutable UI models, DJ modes, skins & audio telemetry
+│   ├── player/       # Media3 ExoPlayer engine, Zune Effect, 8-band PEQ,
+│   │                 # Bit-Perfect USB DAC routing, Glitch-Free Adaptive Quality Engine,
+│   │                 # 3D Binaural Atmosphere Engine
+│   ├── remote/       # Plex API client, PIN auth, synced lyrics, artist bio & artwork
+│   └── storage/      # Tier-aware offline/cache manager & Customization Pack market
+├── model/            # Immutable UI models, 3-way exclusive audio settings, DJ modes & skins
 └── ui/
-    ├── animation/    # Plex-to-Z 3D flip & Netflix zoom-in launch choreography
-    ├── components/   # Zune panoramic pivots, mini-player, telemetry consoles
-    ├── screens/      # Home, Now Playing, Artists, Albums, Songs, Playlists, Settings
+    ├── animation/    # Plex-to-Z 3D flip intro & spring-physics backdrop orb engine
+    ├── components/   # Panoramic pivots, audio mode group, graphical PEQ, telemetry consoles
+    ├── screens/      # Home, Now Playing (Portrait/Dock/Car), Artists, Albums, Songs, Settings
     └── theme/        # Material 3 theming + dynamic artwork color extraction
 ```
 
 | Layer | Technology |
 | :--- | :--- |
-| **UI & Motion** | Jetpack Compose, Material 3, Custom Canvas 3D & Particle Choreography |
-| **Audio Playback** | AndroidX Media3 ExoPlayer, OkHttp DataSource, Android AudioManager USB Routing |
-| **Persistence** | Room (KSP), WorkManager background cache & sync workers |
+| **UI & Motion** | Jetpack Compose, Material 3, Custom 60 fps Spring Physics & Canvas Choreography |
+| **Audio Playback** | AndroidX Media3 ExoPlayer, Custom AudioProcessors, OkHttp DataSource, Android USB Audio Routing |
+| **Persistence** | Room (KSP), Tier-Aware Audio Cache, WorkManager background sync workers |
 | **Networking & Media** | OkHttp, Coil Compose, Coroutines & StateFlow |
 | **Testing** | JUnit 4, Robolectric, Compose UI Test |
 
@@ -143,5 +158,5 @@ cd ZuneAmp
 ---
 
 <div align="center">
-<sub>Crafted with a love for Zune typography, Plex libraries, and lossless sound.</sub>
+<sub>Crafted with a love for Zune typography, Plex libraries, and sound you feel before you understand.</sub>
 </div>

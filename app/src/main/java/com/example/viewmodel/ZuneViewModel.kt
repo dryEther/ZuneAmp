@@ -105,6 +105,11 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val currentArtistBackdropUrl: StateFlow<String?> = _currentArtistBackdropUrl.asStateFlow()
     private var backdropResolveJob: Job? = null
 
+    private val _currentArtistBio = MutableStateFlow(com.example.model.ArtistBioState())
+    val currentArtistBio: StateFlow<com.example.model.ArtistBioState> = _currentArtistBio.asStateFlow()
+    private var artistBioResolveJob: Job? = null
+    private val artistBioCache = java.util.concurrent.ConcurrentHashMap<String, com.example.model.ArtistBioState>()
+
     private val _playbackSettings = MutableStateFlow(playbackSettingsStorage.getSettings())
     val playbackSettings: StateFlow<PlaybackSettings> = _playbackSettings.asStateFlow()
 
@@ -273,6 +278,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isNowPlayingExpanded = MutableStateFlow(false)
     val isNowPlayingExpanded: StateFlow<Boolean> = _isNowPlayingExpanded.asStateFlow()
+
+    private val _isCarModeActive = MutableStateFlow(false)
+    val isCarModeActive: StateFlow<Boolean> = _isCarModeActive.asStateFlow()
 
     private val _isConnecting = MutableStateFlow(false)
     val isConnecting: StateFlow<Boolean> = _isConnecting.asStateFlow()
@@ -673,6 +681,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             resolveLyricsForTrack(startedTrack, forceOnline = false)
             resolveArtworkForTrack(startedTrack)
             resolveArtistBackdropForTrack(startedTrack)
+            resolveArtistBioForTrack(startedTrack, forceRefresh = false)
             viewModelScope.launch(Dispatchers.IO) {
                 val active = _activeAccount.value
                 offlineMetadataRepository.cacheFrequentlyAccessedTrack(
@@ -736,8 +745,10 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 .collectLatest { track ->
                     if (track == null) {
                         _currentArtistBackdropUrl.value = null
+                        _currentArtistBio.value = com.example.model.ArtistBioState()
                     } else {
                         resolveArtistBackdropForTrack(track)
+                        resolveArtistBioForTrack(track, forceRefresh = false)
                     }
                 }
         }
@@ -2639,18 +2650,49 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleRepeat() = playerManager.toggleRepeat()
     fun cycleVisualizerMode() = playerManager.cycleVisualizerMode()
     fun playTrackAtQueueIndex(index: Int) = playerManager.playTrackAtQueueIndex(index)
-    fun setNowPlayingExpanded(expanded: Boolean) { _isNowPlayingExpanded.value = expanded }
+    fun setNowPlayingExpanded(expanded: Boolean) {
+        _isNowPlayingExpanded.value = expanded
+        if (!expanded) {
+            _isCarModeActive.value = false
+        }
+    }
+    fun setCarModeActive(active: Boolean) { _isCarModeActive.value = active }
+    fun toggleCarMode() { _isCarModeActive.value = !_isCarModeActive.value }
     fun setSection(section: PivotSection) { _currentSection.value = section }
 
     fun updatePlaybackSettings(newSettings: PlaybackSettings) {
         val oldSettings = _playbackSettings.value
         val skinChanged = newSettings.activeSkinMode != oldSettings.activeSkinMode
-        val normalizedSettings = if (skinChanged) {
+        val skinNormalized = if (skinChanged) {
             newSettings.copy(
                 selectedAtmosphere = newSettings.selectedAtmosphere.mapToSkin(newSettings.activeSkinMode)
             )
         } else {
             newSettings
+        }
+        // Strict mutual exclusion between The Zune Effect (0..2) and Graphical PEQ:
+        val clampedLevel = skinNormalized.zuneEffectLevel.coerceIn(0, 2)
+        val peqJustTurnedOn = skinNormalized.parametricEq.enabled && !oldSettings.parametricEq.enabled
+        val zuneJustTurnedOn = clampedLevel > 0 && oldSettings.zuneEffectLevel == 0
+        val normalizedSettings = when {
+            zuneJustTurnedOn -> skinNormalized.copy(
+                zuneEffectLevel = clampedLevel,
+                parametricEq = skinNormalized.parametricEq.copy(enabled = false)
+            )
+            peqJustTurnedOn -> skinNormalized.copy(
+                zuneEffectLevel = 0
+            )
+            clampedLevel > 0 && skinNormalized.parametricEq.enabled -> {
+                if (clampedLevel != oldSettings.zuneEffectLevel) {
+                    skinNormalized.copy(
+                        zuneEffectLevel = clampedLevel,
+                        parametricEq = skinNormalized.parametricEq.copy(enabled = false)
+                    )
+                } else {
+                    skinNormalized.copy(zuneEffectLevel = 0)
+                }
+            }
+            else -> skinNormalized.copy(zuneEffectLevel = clampedLevel)
         }
         _playbackSettings.value = normalizedSettings
         if (skinChanged) {
@@ -2791,7 +2833,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBitPerfectStreamingEnabled(enabled: Boolean) {
-        updatePlaybackSettings(_playbackSettings.value.copy(bitPerfectStreamingEnabled = enabled))
+        updatePlaybackSettings(_playbackSettings.value.withBitPerfectStreaming(enabled))
     }
 
     fun setUsbDacSupportEnabled(enabled: Boolean) {
@@ -3195,6 +3237,103 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             val fallback = track.artistThumbUrl.ifBlank { track.thumbUrl }
             if (fallback.isNotBlank()) {
                 _currentArtistBackdropUrl.value = fallback
+            }
+        }
+    }
+
+    fun refreshCurrentArtistBio() {
+        val current = playbackState.value.currentTrack ?: return
+        resolveArtistBioForTrack(current, forceRefresh = true)
+    }
+
+    /**
+     * Resolves the biography and editorial metadata for the artist of [track]:
+     * 1. Checks in-memory artist cache (unless [forceRefresh] is true).
+     * 2. Checks loaded library artists in memory for an already-populated biography.
+     * 3. Fetches from Plex Media Server artist metadata (`summary`, `Genre`, `Country`) with
+     *    automatic Wikipedia REST API fallback when Plex has no bio summary.
+     */
+    fun resolveArtistBioForTrack(track: Track, forceRefresh: Boolean = false) {
+        val artistName = track.artist.trim()
+        if (artistName.isEmpty()) {
+            _currentArtistBio.value = com.example.model.ArtistBioState(hasAttempted = true)
+            return
+        }
+        val cacheKey = artistName.lowercase()
+
+        if (!forceRefresh) {
+            val cached = artistBioCache[cacheKey]
+            if (cached != null && (cached.hasBio || cached.hasAttempted)) {
+                _currentArtistBio.value = cached
+                return
+            }
+            val current = _currentArtistBio.value
+            if (current.artistName.equals(artistName, ignoreCase = true) && current.isLoading) {
+                return
+            }
+        }
+
+        val matchingLocalArtist = _artists.value.firstOrNull {
+            it.name.equals(artistName, ignoreCase = true) && it.bio.isNotBlank()
+        }
+        if (!forceRefresh && matchingLocalArtist != null) {
+            val localState = com.example.model.ArtistBioState(
+                artistName = artistName,
+                bio = matchingLocalArtist.bio.trim(),
+                source = "Plex Server",
+                isLoading = false,
+                hasAttempted = true
+            )
+            artistBioCache[cacheKey] = localState
+            _currentArtistBio.value = localState
+            return
+        }
+
+        artistBioResolveJob?.cancel()
+        _currentArtistBio.value = com.example.model.ArtistBioState(
+            artistName = artistName,
+            isLoading = true,
+            hasAttempted = false
+        )
+
+        artistBioResolveJob = viewModelScope.launch(Dispatchers.IO) {
+            val active = _activeAccount.value
+            val ratingKey = track.ratingKey.ifBlank { track.id }
+            val sectionId = active?.selectedSectionIds?.firstOrNull() ?: ""
+            val fetched = try {
+                plexClient.fetchArtistBio(
+                    serverUrl = active?.serverUrl.orEmpty(),
+                    token = active?.token.orEmpty(),
+                    artistName = artistName,
+                    trackRatingKey = ratingKey,
+                    sectionId = sectionId
+                )
+            } catch (e: Exception) {
+                Log.w("ZuneViewModel", "Failed to fetch artist bio for $artistName: ${e.message}")
+                null
+            }
+
+            val resolved = if (fetched != null) {
+                com.example.model.ArtistBioState(
+                    artistName = artistName,
+                    bio = fetched.bio.trim(),
+                    tagline = fetched.tagline.trim(),
+                    genres = fetched.genres,
+                    country = fetched.country.trim(),
+                    source = fetched.source,
+                    isLoading = false,
+                    hasAttempted = true
+                )
+            } else {
+                com.example.model.ArtistBioState(
+                    artistName = artistName,
+                    isLoading = false,
+                    hasAttempted = true
+                )
+            }
+            artistBioCache[cacheKey] = resolved
+            if (playbackState.value.currentTrack?.artist?.trim().equals(artistName, ignoreCase = true)) {
+                _currentArtistBio.value = resolved
             }
         }
     }
@@ -4418,6 +4557,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         artworkEnrichJob?.cancel()
         snapshotSaveJob?.cancel()
         backdropResolveJob?.cancel()
+        artistBioResolveJob?.cancel()
         OnlineArtworkClient.onArtworkPersistedListener = null
         try {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

@@ -459,6 +459,12 @@ body {
   color: var(--text-muted);
 }
 
+.tele-chip-highlight {
+  border-color: rgba(255, 0, 132, 0.48);
+  background: linear-gradient(120deg, rgba(255, 0, 132, 0.16), rgba(0, 199, 255, 0.14));
+  color: #ffffff;
+}
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
@@ -505,20 +511,44 @@ body {
   justify-content: center;
 }
 
+.player-stage-col {
+  width: 100%;
+  max-width: 382px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.np-demo-hint {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+}
+
+.np-demo-hint strong {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
 .zune-device.np-phone {
   position: relative;
   width: 100%;
   max-width: 382px;
-  height: 700px;
+  height: 734px;
   border-radius: 34px;
   overflow: hidden;
   background: #0a090d;
   border: 1.5px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 32px 90px rgba(0, 0, 0, 0.72), 0 0 64px rgba(236, 0, 140, 0.22);
   user-select: none;
+  touch-action: pan-y;
 }
 
-/* Full-bleed Dynamic Dominant-Color Gradient + Blurred Orbs + Scrim */
+/* Full-bleed Spring-Physics Interactive Orbs + Luminous Halo + Ripples + Scrim */
 .np-backdrop-layer {
   position: absolute;
   inset: 0;
@@ -530,7 +560,7 @@ body {
 .np-orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(52px);
+  filter: blur(50px);
   transition: background 0.85s ease;
   will-change: transform;
 }
@@ -538,10 +568,9 @@ body {
 .np-orb-1 {
   width: 300px;
   height: 300px;
-  top: -40px;
+  top: -36px;
   left: -30px;
   background: radial-gradient(circle, rgba(236, 0, 140, 0.62), transparent 72%);
-  animation: npOrbDrift1 14s ease-in-out infinite alternate;
 }
 
 .np-orb-2 {
@@ -550,26 +579,40 @@ body {
   bottom: 130px;
   right: -50px;
   background: radial-gradient(circle, rgba(255, 85, 0, 0.50), transparent 72%);
-  animation: npOrbDrift2 17s ease-in-out infinite alternate;
 }
 
 .np-orb-3 {
-  width: 220px;
-  height: 220px;
+  width: 224px;
+  height: 224px;
   top: 220px;
   left: 60px;
   background: radial-gradient(circle, rgba(255, 46, 170, 0.36), transparent 72%);
-  animation: npOrbDrift1 19s ease-in-out infinite alternate-reverse;
 }
 
-@keyframes npOrbDrift1 {
-  from { transform: translate3d(0, 0, 0) scale(0.95); }
-  to { transform: translate3d(32px, 28px, 0) scale(1.1); }
+.np-touch-halo {
+  position: absolute;
+  width: 190px;
+  height: 190px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.75);
+  background: radial-gradient(circle, rgba(0, 229, 255, 0.36), rgba(255, 0, 132, 0.16) 45%, transparent 72%);
+  filter: blur(22px);
+  transition: opacity 0.28s ease;
+  will-change: transform, opacity;
 }
 
-@keyframes npOrbDrift2 {
-  from { transform: translate3d(0, 0, 0) scale(1.06); }
-  to { transform: translate3d(-34px, -24px, 0) scale(0.94); }
+.np-touch-halo.active {
+  opacity: 1;
+}
+
+.np-ripple-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .np-artist-wash {
@@ -773,6 +816,30 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.np-backdrop-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.np-backdrop-quality-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  background: rgba(18, 16, 26, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #e5a00d;
+  flex-shrink: 0;
 }
 
 .np-album-chip {
@@ -1020,11 +1087,110 @@ body {
   color: rgba(255, 255, 255, 0.78);
 }
 
-/* Mode C: Lyrics & Bio */
+/* Mode C: Lyrics & Bio with Sub-Tabs */
 .np-stage-lyrics {
   flex-direction: column;
   gap: 8px;
-  padding: 6px 2px;
+  padding: 4px 2px;
+}
+
+.np-lyrics-subtabs {
+  display: inline-flex;
+  align-self: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  gap: 3px;
+}
+
+.np-subtab {
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #8b8798;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 5px 14px;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.np-subtab.active {
+  background: linear-gradient(120deg, rgba(236, 0, 140, 0.72), rgba(255, 85, 0, 0.72));
+  color: #ffffff;
+}
+
+.np-subpanel {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.np-subpanel.active {
+  display: flex;
+}
+
+.np-bio-card {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: rgba(14, 12, 20, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  scrollbar-width: none;
+}
+
+.np-bio-card::-webkit-scrollbar {
+  display: none;
+}
+
+.np-bio-kicker {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #00c7ff;
+}
+
+.np-bio-artist {
+  font-size: 18px;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.np-bio-body {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #c2bdd0;
+  font-weight: 300;
+}
+
+.np-bio-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.np-bio-tags span {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #d6d2e0;
 }
 
 .np-lyrics-head {
@@ -1052,7 +1218,7 @@ body {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding-right: 4px;
   scrollbar-width: none;
 }
@@ -1066,7 +1232,7 @@ body {
   background: transparent;
   text-align: left;
   font-family: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 1.35;
   color: rgba(255, 255, 255, 0.36);
@@ -1078,7 +1244,7 @@ body {
 
 .np-lyric-row.active {
   color: #ffffff;
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 700;
   background: rgba(236, 0, 140, 0.14);
 }
@@ -1326,6 +1492,134 @@ body {
   display: none;
 }
 
+/* 5B. Centered Exclusive 3-Mode Audio Group Right Below Play/Pause */
+.np-audio-group-row {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 3px;
+}
+
+.np-audio-dsp-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 26px;
+  background: rgba(34, 30, 44, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+  transition: border-color 0.28s ease, box-shadow 0.28s ease;
+}
+
+.np-audio-dsp-group[data-active-mode="peq"] {
+  border-color: rgba(236, 0, 140, 0.52);
+  box-shadow: 0 0 18px rgba(236, 0, 140, 0.16);
+}
+
+.np-audio-dsp-group[data-active-mode="zune1"] {
+  border-color: rgba(0, 199, 255, 0.54);
+  box-shadow: 0 0 18px rgba(0, 199, 255, 0.18);
+}
+
+.np-audio-dsp-group[data-active-mode="zune2"] {
+  border-color: rgba(236, 0, 140, 0.58);
+  box-shadow: 0 0 22px rgba(236, 0, 140, 0.22);
+}
+
+.np-audio-dsp-group[data-active-mode="bitperfect"] {
+  border-color: rgba(229, 160, 13, 0.56);
+  box-shadow: 0 0 18px rgba(229, 160, 13, 0.18);
+}
+
+.np-dsp-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #9e9aa8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, color 0.22s ease;
+}
+
+.np-dsp-btn:hover {
+  transform: scale(1.06);
+}
+
+.np-dsp-ring {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.np-dsp-btn.is-peq-active {
+  color: #ff2eaa;
+}
+
+.np-dsp-btn.is-peq-active .np-dsp-ring {
+  background: rgba(236, 0, 140, 0.22);
+  border-color: rgba(236, 0, 140, 0.85);
+}
+
+.np-dsp-btn.is-zune-on {
+  color: #00c7ff;
+}
+
+.np-dsp-btn.is-zune-on .np-dsp-ring {
+  background: linear-gradient(135deg, rgba(236, 0, 140, 0.24), rgba(0, 199, 255, 0.30));
+  border-color: rgba(0, 199, 255, 0.88);
+}
+
+.np-dsp-btn.is-zune-plus {
+  color: #ff2eaa;
+}
+
+.np-dsp-btn.is-zune-plus .np-dsp-ring {
+  background: linear-gradient(135deg, rgba(236, 0, 140, 0.38), rgba(0, 199, 255, 0.30));
+  border-color: rgba(255, 46, 170, 0.92);
+  box-shadow: 0 0 12px rgba(236, 0, 140, 0.34);
+}
+
+.np-dsp-btn.is-bp-active {
+  color: #e5a00d;
+}
+
+.np-dsp-btn.is-bp-active .np-dsp-ring {
+  background: linear-gradient(135deg, rgba(229, 160, 13, 0.28), rgba(0, 199, 255, 0.20));
+  border-color: rgba(229, 160, 13, 0.88);
+}
+
+.np-zune-plus-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ec008c;
+  border: 1.5px solid #0a090d;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.np-zune-plus-badge[hidden] {
+  display: none;
+}
+
 /* 6. Bottom Metadata Bar */
 .np-bottom-bar {
   display: flex;
@@ -1367,42 +1661,89 @@ body {
   color: #6b6775;
 }
 
-.np-audio-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 12px;
-  background: rgba(43, 38, 54, 0.65);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: #9e9aa8;
-}
-
-/* 7. Slide-Up Interactive Play Queue Drawer */
-.np-queue-drawer {
+/* 7. Slide-Up Interactive Drawers (Queue, Sound & Atmosphere, Guest DJ) */
+.np-drawer {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 66%;
+  height: 62%;
   z-index: 10;
   background: #14121a;
   border-top-left-radius: 24px;
   border-top-right-radius: 24px;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding: 16px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 10px 18px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   transform: translateY(105%);
   transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
   box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.72);
 }
 
-.np-queue-drawer.open {
+.np-drawer.open {
   transform: translateY(0);
+}
+
+.np-drawer-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.20);
+  margin: 0 auto 2px;
+  flex-shrink: 0;
+}
+
+.np-drawer-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.np-atmo-pill {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #b4b0c0;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 7px 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.np-atmo-pill.active {
+  background: linear-gradient(120deg, rgba(236, 0, 140, 0.38), rgba(0, 199, 255, 0.30));
+  border-color: rgba(236, 0, 140, 0.72);
+  color: #ffffff;
+}
+
+.np-sound-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.np-sound-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #9e9aa8;
+}
+
+.np-sound-row strong {
+  color: #00c7ff;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
 }
 
 .np-queue-header {
@@ -1472,7 +1813,274 @@ body {
 }
 
 /* ==========================================================================
-   Section 2: Zune Metro Kinetic Tile Wall
+   Section 2: Signature Premium Feature — The Zune Effect
+   ========================================================================== */
+.ze-showcase-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: clamp(28px, 4.5vw, 48px);
+  background:
+    radial-gradient(circle at 82% 28%, rgba(0, 199, 255, 0.16), transparent 46%),
+    radial-gradient(circle at 18% 82%, rgba(255, 0, 132, 0.18), transparent 50%),
+    linear-gradient(145deg, rgba(16, 18, 28, 0.94), rgba(10, 11, 18, 0.98));
+  border: 1px solid rgba(255, 0, 132, 0.36);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.56), 0 0 54px rgba(255, 0, 132, 0.12);
+  transition: border-color 0.35s ease, box-shadow 0.35s ease;
+}
+
+.ze-showcase-card[data-ze-level="0"] {
+  border-color: var(--border);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.ze-showcase-card[data-ze-level="1"] {
+  border-color: rgba(0, 199, 255, 0.48);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.56), 0 0 54px rgba(0, 199, 255, 0.16);
+}
+
+.ze-ambient-field {
+  position: absolute;
+  right: 8%;
+  top: 50%;
+  width: 340px;
+  height: 340px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  opacity: 0.9;
+  transition: opacity 0.4s ease;
+}
+
+.ze-showcase-card[data-ze-level="0"] .ze-ambient-field {
+  opacity: 0.15;
+}
+
+.ze-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 199, 255, 0.24);
+  animation: zePulseRing 5.5s ease-out infinite;
+}
+
+.ze-ring-2 {
+  border-color: rgba(255, 0, 132, 0.24);
+  animation-delay: 1.8s;
+}
+
+.ze-ring-3 {
+  border-color: rgba(255, 107, 0, 0.20);
+  animation-delay: 3.6s;
+}
+
+@keyframes zePulseRing {
+  0% { transform: scale(0.36); opacity: 0.85; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+
+.ze-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.82fr);
+  gap: clamp(28px, 4vw, 48px);
+  align-items: center;
+}
+
+.ze-premium-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: #ffffff;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 0, 132, 0.48);
+  background: linear-gradient(120deg, rgba(255, 0, 132, 0.22), rgba(0, 199, 255, 0.16));
+  margin-bottom: 18px;
+}
+
+.ze-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00c7ff;
+  box-shadow: 0 0 10px #00c7ff;
+}
+
+.ze-tagline {
+  font-size: clamp(28px, 3.8vw, 44px);
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  margin-bottom: 18px;
+  background: linear-gradient(115deg, #ffffff 15%, #ff82c4 58%, #6ee7ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ze-description {
+  font-size: 16px;
+  font-weight: 300;
+  line-height: 1.7;
+  color: var(--text-muted);
+  margin-bottom: 24px;
+}
+
+.ze-description strong {
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.ze-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ze-pillar {
+  padding: 14px 15px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ze-pillar strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.ze-pillar span {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  font-weight: 300;
+}
+
+.ze-pillar code {
+  font-family: 'JetBrains Mono', monospace;
+  color: #ff66b5;
+  font-weight: 700;
+}
+
+.ze-interactive-deck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  padding: 26px 20px;
+  border-radius: 18px;
+  background: rgba(9, 10, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(12px);
+}
+
+.ze-emblem-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.ze-emblem-orb {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ec008c, #00c7ff);
+  box-shadow: 0 0 36px rgba(236, 0, 140, 0.45), 0 0 64px rgba(0, 199, 255, 0.25);
+  transition: all 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ze-showcase-card[data-ze-level="0"] .ze-emblem-orb {
+  background: rgba(255, 255, 255, 0.06);
+  color: #787488;
+  box-shadow: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ze-showcase-card[data-ze-level="1"] .ze-emblem-orb {
+  background: linear-gradient(135deg, #00c7ff, #ec008c);
+  box-shadow: 0 0 32px rgba(0, 199, 255, 0.42);
+}
+
+.ze-emblem-plus {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #ec008c;
+  border: 2.5px solid #090a10;
+  color: #ffffff;
+  font-size: 18px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ze-emblem-plus[hidden] {
+  display: none;
+}
+
+.ze-state-caption {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #ffffff;
+}
+
+.ze-state-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ze-mode-pills {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ze-pill {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 10px 6px;
+  cursor: pointer;
+  transition: all 0.22s ease;
+}
+
+.ze-pill.active {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.36);
+  background: linear-gradient(125deg, #ec008c, #00c7ff);
+  box-shadow: 0 6px 20px rgba(236, 0, 140, 0.28);
+}
+
+/* ==========================================================================
+   Section 3: Zune Metro Kinetic Tile Wall
    ========================================================================== */
 .metro-grid {
   display: grid;
@@ -1914,6 +2522,8 @@ body {
    ========================================================================== */
 @media (max-width: 980px) {
   .hero-grid,
+  .ze-grid,
+  .ze-pillars,
   .skins-grid,
   .start-grid {
     grid-template-columns: 1fr;
