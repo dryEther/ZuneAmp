@@ -192,6 +192,7 @@ class PlexLibrarySyncWorker(
         val albumsCount: Int = 0,
         val deltaNewTracksCount: Int = 0,
         val usedFastDeltaPath: Boolean = false,
+        val hasMusicLibraries: Boolean = true,
         val completedAt: Long = 0L
     )
 
@@ -405,12 +406,53 @@ class PlexLibrarySyncWorker(
                     )
                 }
 
-                // Update available sections in both Room and SharedPreferences
+                // Update available music sections in both Room and SharedPreferences (including empty "[]" to heal stale non-music sections)
                 val availableSectionIds = connResult.musicSections.map { it.first }
-                if (connResult.musicSections.isNotEmpty()) {
+                if (connResult.success) {
                     val serialized = PlexServerEntity.serializeSections(connResult.musicSections)
                     dao.updateServerAvailableSections(serverId, serialized)
                     serverStorage.updateAvailableSections(serverId, serialized)
+                }
+
+                // If the connected server exposes NO Music libraries, stop cleanly and report this state
+                // instead of falling back to section "1" (which may be Movies or TV Shows).
+                if (connResult.success && availableSectionIds.isEmpty()) {
+                    val completedAt = System.currentTimeMillis()
+                    dao.updateServerSelectedSections(serverId, "")
+                    serverStorage.updateSelectedSections(serverId, "")
+                    dao.updateServerLastSynced(serverId, completedAt)
+                    serverStorage.updateLastSynced(serverId, completedAt)
+
+                    val serverLabel = (dao.getServerById(serverId)?.name ?: fallbackServer?.name)
+                        ?.takeIf { it.isNotBlank() && !it.equals("Plex Library", ignoreCase = true) }
+                        ?: connResult.serverName
+                            .takeIf { it.isNotBlank() && !it.equals("Plex Library", ignoreCase = true) }
+                        ?: "this Plex server"
+                    val nonMusicSummary = connResult.nonMusicSections
+                        .map { it.second }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .take(4)
+                        .joinToString(", ")
+                    val noMusicMsg = if (nonMusicSummary.isNotBlank()) {
+                        "No Music library found on $serverLabel (only non-music libraries detected: $nonMusicSummary). Add or share a Music library in Plex, or switch servers."
+                    } else {
+                        "No Music library found on $serverLabel. Add a Music library in Plex to load your music."
+                    }
+
+                    return@withContext SyncOutcome(
+                        success = true,
+                        statusMessage = noMusicMsg,
+                        serverId = serverId,
+                        indexedCount = 0,
+                        estimatedTotal = 0,
+                        artistsCount = 0,
+                        albumsCount = 0,
+                        deltaNewTracksCount = 0,
+                        usedFastDeltaPath = false,
+                        hasMusicLibraries = false,
+                        completedAt = completedAt
+                    )
                 }
 
                 // Validate selected sections against actual music sections on the server
@@ -967,7 +1009,17 @@ class PlexLibrarySyncWorker(
                     .coerceAtLeast(accumulatedArtists.size)
                     .coerceAtLeast(dao.getTotalIndexedArtistsCount())
 
-                val summaryMessage = "Sync complete: $finalTrackCount songs, $finalAlbumCount albums, $finalArtistCount artists cached in Room"
+                val serverLabel = (dao.getServerById(serverId)?.name ?: fallbackServer?.name)
+                    ?.takeIf { it.isNotBlank() && !it.equals("Plex Library", ignoreCase = true) }
+                    ?: connResult.serverName
+                        .takeIf { it.isNotBlank() && !it.equals("Plex Library", ignoreCase = true) }
+                    ?: "your Plex server"
+
+                val summaryMessage = if (finalTrackCount == 0 && finalAlbumCount == 0 && finalArtistCount == 0) {
+                    "No music found in your Music library on $serverLabel (0 songs)"
+                } else {
+                    "Sync complete: $finalTrackCount songs, $finalAlbumCount albums, $finalArtistCount artists cached in Room"
+                }
 
                 SyncOutcome(
                     success = true,
@@ -979,6 +1031,7 @@ class PlexLibrarySyncWorker(
                     albumsCount = finalAlbumCount,
                     deltaNewTracksCount = deltaNewTracksTotal,
                     usedFastDeltaPath = false,
+                    hasMusicLibraries = true,
                     completedAt = completedAt
                 )
             }

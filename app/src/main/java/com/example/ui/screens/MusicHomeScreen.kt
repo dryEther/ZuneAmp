@@ -133,6 +133,9 @@ fun MusicHomeScreen(
     onSelectAtmosphere: ((AtmosphereType) -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    appUpdateState: com.example.model.AppUpdateUiState? = null,
+    onOpenAppUpdateChangelog: () -> Unit = {},
+    onDismissAppUpdateBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDuneSkin = ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
@@ -282,6 +285,67 @@ fun MusicHomeScreen(
                 isOfflineBrowseMode = isOfflineBrowseMode,
                 onToggleOfflineBrowse = onToggleOfflineBrowse
             )
+        }
+
+        // Clear empty-state notice when connected to a Plex server that has no Music libraries
+        if (serverConfig.isConnected && !serverConfig.hasMusicLibraries && !isOfflineBrowseMode && allTracks.isEmpty() && allAlbums.isEmpty()) {
+            item(key = "home_no_music_library_card") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("home_no_music_library_card"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = ZuneSurfaceVariant
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = "No Music library found on ${serverConfig.serverName.ifBlank { "your Plex server" }}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PlexGold,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Only non-music libraries (such as Movies or TV Shows) are available on this server. Add or share a Music library in Plex, or switch servers in Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier
+                                .zuneTilt(scaleDown = 0.94f, onClick = { onNavigateSection(PivotSection.SETTINGS) })
+                                .testTag("home_no_music_open_settings_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = ZuneSurfaceHighlight
+                        ) {
+                            Text(
+                                text = "OPEN SETTINGS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PlexGold,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtle Play-Compliant App Update Banner (dismissible per release tag)
+        if (appUpdateState != null && appUpdateState.shouldShowHomeBanner) {
+            item(key = "home_subtle_app_update_banner") {
+                com.example.ui.components.SubtleAppUpdateBanner(
+                    updateState = appUpdateState,
+                    onOpenChangelog = onOpenAppUpdateChangelog,
+                    onDismissBanner = onDismissAppUpdateBanner
+                )
+            }
         }
 
         // DuneAmp: Arrakis Field Deck & Ornithopter HUD Console Banner
@@ -1577,6 +1641,7 @@ fun SubtleServerConnectionIndicator(
                     .background(
                         when {
                             isOfflineBrowseMode -> ZuneAmber.copy(alpha = 0.85f)
+                            config.isConnected && !config.hasMusicLibraries -> PlexGold.copy(alpha = 0.9f)
                             config.isConnected -> ZuneGreen.copy(alpha = 0.85f)
                             else -> ZuneTextTertiary.copy(alpha = 0.6f)
                         }
@@ -1586,6 +1651,10 @@ fun SubtleServerConnectionIndicator(
             Text(
                 text = when {
                     isOfflineBrowseMode -> "offline cache • $cachedMetadataCount songs"
+                    config.isConnected && !config.hasMusicLibraries -> {
+                        val serverLabel = config.serverName.ifBlank { "plex" }.lowercase()
+                        "connected • $serverLabel • no music library"
+                    }
                     config.isConnected -> {
                         val serverLabel = config.serverName.ifBlank { "plex" }.lowercase()
                         val libLabel = config.selectedSectionNames.takeIf { it.isNotBlank() }?.let { " • ${it.lowercase()}" }.orEmpty()

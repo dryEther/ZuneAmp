@@ -298,6 +298,162 @@ class ZuneEffectDspPipelineTest {
 
     @OptIn(UnstableApi::class)
     @Test
+    fun zuneEffect_adaptsBassScaleBySonicSignature_andPreventsHeavyBassDistortion() {
+        val sr = 48_000
+        val controller = ParametricEqDspController()
+        controller.update(
+            config = ParametricEqConfig(enabled = false),
+            bypassedByBitPerfect = false,
+            zuneEffectLevel = 2,
+            outputProfile = com.example.data.player.AudioOutputAcousticProfile.HEADPHONES_OR_DAC
+        )
+        val zune = controller.createZuneEffectAudioProcessor()
+        val format = AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT)
+        zune.configure(format)
+        zune.flush()
+
+        // 1. Lean / acoustic sonic signature -> adaptive bass scale stays high (full Zune warmth)
+        val blockFrames = 1024
+        var sampleIdx = 0L
+        repeat(70) { // ~1.5 seconds
+            val buf = ByteBuffer.allocateDirect(blockFrames * 8).order(ByteOrder.nativeOrder())
+            for (i in 0 until blockFrames) {
+                val t = (sampleIdx++).toDouble() / sr
+                val vL = 0.08 * sin(2.0 * PI * 60.0 * t) + 0.34 * sin(2.0 * PI * 800.0 * t) + 0.10 * sin(2.0 * PI * 6000.0 * t)
+                val vR = 0.08 * sin(2.0 * PI * 60.0 * t) + 0.34 * sin(2.0 * PI * 920.0 * t) + 0.10 * sin(2.0 * PI * 6400.0 * t)
+                buf.putFloat(vL.toFloat())
+                buf.putFloat(vR.toFloat())
+            }
+            buf.flip()
+            zune.queueInput(buf)
+            val out = zune.output
+            out.position(out.limit())
+        }
+        val leanBassScale = zune.currentAdaptiveBassScaleForTest
+        assertTrue(
+            "Lean tracks should retain high adaptive bass warmth (got $leanBassScale)",
+            leanBassScale > 0.85
+        )
+
+        // 2. Hot, bass-heavy modern master -> adaptive bass scale automatically pulls back
+        zune.flush()
+        sampleIdx = 0L
+        var steadyMaxPeak = 0.0
+        val capturedL = DoubleArray(sr / 2) // Capture final 0.5s for spectral THD check
+        var capturePos = 0
+
+        repeat(96) { block -> // ~2.0 seconds of hot 60 Hz sub-bass (-1.7 dBFS)
+            val buf = ByteBuffer.allocateDirect(blockFrames * 8).order(ByteOrder.nativeOrder())
+            for (i in 0 until blockFrames) {
+                val t = (sampleIdx++).toDouble() / sr
+                val sub = 0.82 * sin(2.0 * PI * 60.0 * t)
+                buf.putFloat(sub.toFloat())
+                buf.putFloat(sub.toFloat())
+            }
+            buf.flip()
+            zune.queueInput(buf)
+            val out = zune.output
+            for (i in 0 until blockFrames) {
+                val oL = out.float.toDouble()
+                val oR = out.float.toDouble()
+                if (block >= 48) {
+                    steadyMaxPeak = maxOf(steadyMaxPeak, abs(oL), abs(oR))
+                    if (capturePos < capturedL.size) {
+                        capturedL[capturePos++] = oL
+                    }
+                }
+            }
+        }
+
+        val heavyBassScale = zune.currentAdaptiveBassScaleForTest
+        assertTrue(
+            "Bass-heavy hot master must dial back adaptive bass scale (got $heavyBassScale)",
+            heavyBassScale < 0.25
+        )
+        assertTrue(
+            "Output peak must stay strictly below clipping ceiling (got $steadyMaxPeak)",
+            steadyMaxPeak <= 0.96
+        )
+
+        // Compute DFT harmonic distortion on steady-state 60 Hz sine (fundamental vs 2nd..5th harmonics)
+        val n = capturePos
+        fun dftMag(freqHz: Double): Double {
+            var re = 0.0
+            var im = 0.0
+            val step = 2.0 * PI * freqHz / sr
+            for (k in 0 until n) {
+                val angle = step * k
+                re += capturedL[k] * kotlin.math.cos(angle)
+                im -= capturedL[k] * sin(angle)
+            }
+            return sqrt(re * re + im * im)
+        }
+        val f1 = dftMag(60.0)
+        val harmonicsRms = sqrt(
+            dftMag(120.0).let { it * it } +
+                dftMag(180.0).let { it * it } +
+                dftMag(240.0).let { it * it } +
+                dftMag(300.0).let { it * it }
+        )
+        val thdRatio = if (f1 > 1e-6) harmonicsRms / f1 else 1.0
+        assertTrue(
+            "Hot 60 Hz sub-bass on Zune Effect + must remain clean and undistorted (THD=${"%.2f".format(thdRatio * 100)}%)",
+            thdRatio < 0.035
+        )
+
+        // 3. Built-in phone speaker profile protects tiny drivers even on lean signals
+        controller.update(
+            config = ParametricEqConfig(enabled = false),
+            bypassedByBitPerfect = false,
+            zuneEffectLevel = 2,
+            outputProfile = com.example.data.player.AudioOutputAcousticProfile.BUILTIN_SPEAKER
+        )
+        zune.flush()
+        sampleIdx = 0L
+        repeat(70) {
+            val buf = ByteBuffer.allocateDirect(blockFrames * 8).order(ByteOrder.nativeOrder())
+            for (i in 0 until blockFrames) {
+                val t = (sampleIdx++).toDouble() / sr
+                val v = 0.08 * sin(2.0 * PI * 60.0 * t) + 0.34 * sin(2.0 * PI * 800.0 * t)
+                buf.putFloat(v.toFloat())
+                buf.putFloat(v.toFloat())
+            }
+            buf.flip()
+            zune.queueInput(buf)
+            val out = zune.output
+            out.position(out.limit())
+        }
+        val speakerBassScale = zune.currentAdaptiveBassScaleForTest
+        assertTrue(
+            "Built-in speaker output profile should cap sub-bass lift (got $speakerBassScale vs headphone $leanBassScale)",
+            speakerBassScale < 0.45 && speakerBassScale < leanBassScale
+        )
+
+        assertEquals(
+            com.example.data.player.AudioOutputAcousticProfile.BUILTIN_SPEAKER,
+            com.example.data.player.UsbDacAudioRouter.mapOutputAcousticProfile(
+                android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            )
+        )
+        assertEquals(
+            com.example.data.player.AudioOutputAcousticProfile.EXTERNAL_SPEAKER_OR_CAR,
+            com.example.data.player.UsbDacAudioRouter.mapOutputAcousticProfile(
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                "Honda Car Audio"
+            )
+        )
+        assertEquals(
+            com.example.data.player.AudioOutputAcousticProfile.HEADPHONES_OR_DAC,
+            com.example.data.player.UsbDacAudioRouter.mapOutputAcousticProfile(
+                android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+                "FiiO KA13"
+            )
+        )
+        zune.reset()
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
     fun defaultAudioSink_withCustomProcessors_handlesAllPcmFormatsAndStreaming() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val controller = ParametricEqDspController()

@@ -76,16 +76,23 @@ data class PlexServerEntity(
             }
         } catch (_: Exception) {}
 
+        val explicitlyNoMusicLibraries = availableSectionsJson.trim() == "[]" && selected.isEmpty()
+
         return PlexServerConfig(
             serverId = id,
             serverUrl = serverUrl,
             token = token,
             serverName = name,
             selectedSectionIds = selected,
-            selectedSectionNames = if (names.isEmpty()) "All Libraries" else names.joinToString(", "),
+            selectedSectionNames = when {
+                names.isNotEmpty() -> names.joinToString(", ")
+                explicitlyNoMusicLibraries -> "No Music Library"
+                else -> "All Libraries"
+            },
             isConnected = serverUrl.isNotBlank() && token.isNotBlank(),
             backgroundSyncEnabled = backgroundSyncEnabled,
-            lastSyncedAt = lastSyncedAt
+            lastSyncedAt = lastSyncedAt,
+            hasMusicLibraries = !explicitlyNoMusicLibraries
         )
     }
 

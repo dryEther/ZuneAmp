@@ -744,7 +744,8 @@ class MusicPlayerManager(private val context: Context) {
             parametricEqDspController.update(
                 config = currentSettings.parametricEq,
                 bypassedByBitPerfect = snap.isEffectiveBitPerfect,
-                zuneEffectLevel = currentSettings.zuneEffectLevel
+                zuneEffectLevel = currentSettings.zuneEffectLevel,
+                outputProfile = snap.activeOutputAcousticProfile
             )
             if (snap.isEffectiveBitPerfect) {
                 atmosphereEngine.stop()
@@ -1153,11 +1154,13 @@ class MusicPlayerManager(private val context: Context) {
         val prevAlwaysMobileTranscode = currentSettings.alwaysTranscodeOnMobileData
         val prevMobileBitrate = currentSettings.mobileDataMaxBitrateKbps
         currentSettings = settings
-        val bitPerfectActive = settings.isEffectiveBitPerfect(usbDacRouter.signalSnapshot.value.isUsbDacConnected)
+        val dacSnap = usbDacRouter.signalSnapshot.value
+        val bitPerfectActive = settings.isEffectiveBitPerfect(dacSnap.isUsbDacConnected)
         parametricEqDspController.update(
             config = settings.parametricEq,
             bypassedByBitPerfect = bitPerfectActive,
-            zuneEffectLevel = settings.zuneEffectLevel
+            zuneEffectLevel = settings.zuneEffectLevel,
+            outputProfile = dacSnap.activeOutputAcousticProfile
         )
         val activeTrack = _playbackState.value.currentTrack
         val recBitrate = resolveTargetBitrateForTrack(activeTrack)

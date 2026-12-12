@@ -34,7 +34,7 @@ Remember when music players felt **alive**—when massive Swiss-inspired typogra
 
 > *"You don't know what it does until you turn it off."*
 
-A mathematically designed psychoacoustic enhancement to the audio signature that adds a subtle, unmistakable wow effect—available in two modes (**Zune Effect** and **Zune Effect +**).
+A mathematically designed psychoacoustic enhancement to the audio signature that adapts in real time to each track's sonic balance and your connected output device (headphones/DAC, car or external speakers, or built-in phone speakers)—keeping bass-heavy masters clean and tight while giving leaner recordings subtle warmth and space. Available in two modes (**Zune Effect** and **Zune Effect +**).
 
 Centered directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfect** form one mutually exclusive audio group across Portrait and Dock Mode: enabling any one automatically turns off the other two.
 
@@ -72,9 +72,10 @@ Centered directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfec
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Plex Native, Atmospheres &amp; Custom Pack Market</h3>
+      <h3>Plex Native, Updates &amp; Custom Pack Market</h3>
       <ul>
-        <li><strong>Multi-Server Plex &amp; Quick Delta Sync</strong> — PIN authentication, effortless switching across servers and libraries, and incremental Room-backed delta sync.</li>
+        <li><strong>Multi-Server Plex &amp; Smart Music Detection</strong> — PIN authentication that prioritizes music-bearing servers, strictly detects Music libraries (skipping Movies/TV Shows), clearly reports empty libraries, and syncs incrementally via Room delta sync.</li>
+        <li><strong>In-App Release Update Alerts</strong> — Automatically checks GitHub Releases daily (or on demand in Settings) with a subtle Home banner, full release changelog sheet, and trusted browser download link.</li>
         <li><strong>3D Binaural Atmosphere Engine</strong> — Blend procedural ambient soundscapes gently underneath your music (automatically bypassed in Bit-Perfect mode).</li>
         <li><strong>Built-In Custom Pack Market &amp; Wear OS</strong> — Ships with <strong>ZuneAmp Classic</strong> plus an in-app Customization Packs market, alongside lock screen, notification player, and Wear OS remote actions.</li>
       </ul>
@@ -99,7 +100,8 @@ app/src/main/java/com/example/
 │   ├── player/       # Media3 ExoPlayer engine, Zune Effect, 8-band PEQ,
 │   │                 # Bit-Perfect USB DAC routing, Adaptive Quality Engine,
 │   │                 # 3D Binaural Atmosphere Engine
-│   ├── remote/       # Plex API client, PIN auth, synced lyrics, artist bio & artwork
+│   ├── remote/       # Plex API client, PIN auth, GitHub release update client, lyrics & artwork
+│   ├── repository/   # App update repository, music library & offline metadata repositories
 │   └── storage/      # Tier-aware offline/cache manager & Customization Pack market
 ├── model/            # Immutable UI models, 3-way exclusive audio settings, DJ modes & skins
 └── ui/
@@ -128,6 +130,7 @@ Don't want to compile the project yourself? Download the pre-built Android APK d
 1. Tap the link above on your Android phone, tablet, or DAP to download **`ZuneAmp-v74.0.apk`**.
 2. Open the downloaded APK to install it (allow installation from your browser/file manager if prompted).
 3. Launch **ZuneAmp**, sign in with your Plex account, and enjoy your music library.
+4. Stay current automatically — ZuneAmp checks GitHub Releases once a day (and anytime from **Settings → App Updates**) to preview release notes and open new downloads in your browser.
 
 ---
 

@@ -235,6 +235,7 @@ fun ZuneApp(
     val isRefreshingPage by viewModel.isRefreshingPage.collectAsStateWithLifecycle()
     val requestedSettingsCategory by viewModel.requestedSettingsCategory.collectAsStateWithLifecycle()
     val customizationPacksSnapshot by viewModel.customizationPacksSnapshot.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     var showPlaybackSettings by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
@@ -549,7 +550,10 @@ fun ZuneApp(
                                             )
                                         },
                                         isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.MUSIC) }
+                                        onRefresh = { viewModel.refreshPageContent(PivotSection.MUSIC) },
+                                        appUpdateState = appUpdateState,
+                                        onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() },
+                                        onDismissAppUpdateBanner = { viewModel.dismissAppUpdateBannerForCurrentVersion() }
                                     )
                                 }
                                 PivotSection.RECENTLY_ADDED -> {
@@ -744,7 +748,10 @@ fun ZuneApp(
                                         isRefreshing = isRefreshingPage,
                                         onRefresh = { viewModel.refreshPageContent(PivotSection.SETTINGS) },
                                         requestedCategory = requestedSettingsCategory,
-                                        onConsumeRequestedCategory = { viewModel.consumeRequestedSettingsCategory() }
+                                        onConsumeRequestedCategory = { viewModel.consumeRequestedSettingsCategory() },
+                                        appUpdateState = appUpdateState,
+                                        onCheckForAppUpdates = { viewModel.checkForAppUpdates(force = true) },
+                                        onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() }
                                     )
                                 }
                             }
@@ -792,6 +799,16 @@ fun ZuneApp(
                     onCollectAtmospherePacks = { viewModel.collectAtmosphereSoundPacks(forceRefresh = true) },
                     onDownloadAndEnableSkinPack = { packId -> viewModel.downloadCustomizationPack(packId, autoEnable = true) },
                     onDismiss = { showPlaybackSettings = false }
+                )
+            }
+
+            val changelogRelease = appUpdateState.availableRelease
+            if (appUpdateState.isChangelogSheetVisible && changelogRelease != null) {
+                com.example.ui.components.AppUpdateChangelogSheet(
+                    installedVersion = appUpdateState.installedVersion,
+                    release = changelogRelease,
+                    onDismiss = { viewModel.dismissAppUpdateChangelog() },
+                    onSkipVersion = { viewModel.dismissAppUpdateBannerForCurrentVersion() }
                 )
             }
         }

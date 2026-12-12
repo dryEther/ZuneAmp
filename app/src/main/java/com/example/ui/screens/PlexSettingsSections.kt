@@ -197,17 +197,30 @@ internal fun SettingsMusicLibrarySection(
                                         .background(if (isIndexing) PlexGold else ZuneGreen)
                                 )
                             }
+                            val hasNoMusicLibrary = !isIndexing &&
+                                activeAccount.availableSections.isEmpty() &&
+                                activeAccount.lastSyncedAt > 0L
+                            val hasEmptyMusicLibrary = !isIndexing &&
+                                indexedCount == 0 &&
+                                activeAccount.availableSections.isNotEmpty() &&
+                                activeAccount.lastSyncedAt > 0L
+
                             val songsLabel = when {
                                 isIndexing && estimatedTotalTracks > 0 -> "Syncing $indexedCount / $estimatedTotalTracks songs…"
                                 isIndexing -> "Syncing library ($indexedCount songs)…"
+                                hasNoMusicLibrary -> "No Music library found"
+                                hasEmptyMusicLibrary -> "0 songs • Music library empty"
                                 indexedCount > 0 -> "$indexedCount songs"
                                 else -> "Connected"
                             }
-                            val syncLabel = if (!isIndexing && formattedLastSync != null) " • Updated $formattedLastSync" else ""
+                            val syncLabel = if (!isIndexing && !hasNoMusicLibrary && formattedLastSync != null) " • Updated $formattedLastSync" else ""
                             Text(
                                 text = "$songsLabel$syncLabel",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isIndexing) PlexGold else ZuneTextSecondary
+                                color = when {
+                                    isIndexing || hasNoMusicLibrary -> PlexGold
+                                    else -> ZuneTextSecondary
+                                }
                             )
                         }
 
@@ -240,7 +253,28 @@ internal fun SettingsMusicLibrarySection(
                         }
                     }
 
-                    if (activeAccount.availableSections.size > 1) {
+                    if (!isIndexing && activeAccount.availableSections.isEmpty() && activeAccount.lastSyncedAt > 0L) {
+                        AppleDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("no_music_library_notice")
+                        ) {
+                            Text(
+                                text = "No Music library detected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = PlexGold,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "This Plex server only exposed non-music libraries (such as Movies or TV Shows) or has no Music library shared with your account. Add or share a Music library in Plex, or switch servers below, then tap Update.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary
+                            )
+                        }
+                    } else if (activeAccount.availableSections.size > 1) {
                         AppleDivider()
                         Column(
                             modifier = Modifier

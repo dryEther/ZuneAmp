@@ -58,6 +58,7 @@ import com.example.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +91,11 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val playlistStorage = PlaylistStorage(application)
     val playerManager = MusicPlayerManager(application)
     val customizationPackManager = com.example.data.skins.CustomizationPackManager(application)
+    private val appUpdateRepository = com.example.data.repository.AppUpdateRepository(
+        installedVersion = com.example.BuildConfig.VERSION_NAME,
+        client = com.example.data.remote.GitHubReleaseUpdateClient(),
+        store = com.example.data.local.SharedPreferencesAppUpdateStore(application)
+    )
 
     val playbackState: StateFlow<PlaybackState> = playerManager.playbackState
     val mediaSessionSnapshot: StateFlow<SystemMediaSessionSnapshot> = playerManager.mediaSessionSnapshot
@@ -100,6 +106,10 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val activeDownloads: StateFlow<Map<String, ActiveDownloadTask>> = playerManager.storageManager.activeDownloads
     val customizationPacksSnapshot: StateFlow<com.example.data.skins.CustomizationPackRegistrySnapshot> =
         customizationPackManager.registrySnapshot
+
+    private val _appUpdateState = MutableStateFlow(appUpdateRepository.loadInitialState())
+    val appUpdateState: StateFlow<com.example.model.AppUpdateUiState> = _appUpdateState.asStateFlow()
+    private var appUpdateCheckJob: Job? = null
 
     private val _currentArtistBackdropUrl = MutableStateFlow<String?>(null)
     val currentArtistBackdropUrl: StateFlow<String?> = _currentArtistBackdropUrl.asStateFlow()
@@ -311,6 +321,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private var activeSyncJob: Job? = null
     private var lastSyncStartedAtMs: Long = 0L
     private var hasTriggeredInitialDeltaSync: Boolean = false
+    private val autoSyncedServerIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private var hasTriggeredArtworkEnrich: Boolean = false
     private var lyricsResolveJob: Job? = null
     private var lyricsPrefetchJob: Job? = null
@@ -344,21 +355,19 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             roomEntity: PlexServerEntity?
         ): PlexServerEntity {
             if (roomEntity == null) return storageEntity
-            val mergedSectionsJson = if (
-                roomEntity.availableSectionsJson.isNotBlank() &&
-                roomEntity.availableSectionsJson != "[]"
-            ) {
-                roomEntity.availableSectionsJson
-            } else {
-                storageEntity.availableSectionsJson
+            val preferRoom = roomEntity.lastSyncedAt >= storageEntity.lastSyncedAt && roomEntity.lastSyncedAt > 0L
+            val mergedSectionsJson = when {
+                preferRoom && roomEntity.availableSectionsJson.isNotBlank() -> roomEntity.availableSectionsJson
+                roomEntity.availableSectionsJson.isNotBlank() && roomEntity.availableSectionsJson != "[]" -> roomEntity.availableSectionsJson
+                storageEntity.availableSectionsJson.isNotBlank() -> storageEntity.availableSectionsJson
+                else -> roomEntity.availableSectionsJson
             }
-            val mergedSelectedSections = if (
-                roomEntity.selectedSectionIds.isNotBlank() &&
-                roomEntity.selectedSectionIds != "1"
-            ) {
-                roomEntity.selectedSectionIds
-            } else {
-                storageEntity.selectedSectionIds.ifBlank { roomEntity.selectedSectionIds }
+            val explicitlyNoMusicSections = mergedSectionsJson.trim() == "[]"
+            val mergedSelectedSections = when {
+                explicitlyNoMusicSections -> ""
+                preferRoom -> roomEntity.selectedSectionIds
+                roomEntity.selectedSectionIds.isNotBlank() && roomEntity.selectedSectionIds != "1" -> roomEntity.selectedSectionIds
+                else -> storageEntity.selectedSectionIds.ifBlank { roomEntity.selectedSectionIds }
             }
             return storageEntity.copy(
                 name = roomEntity.name.ifBlank { storageEntity.name },
@@ -366,10 +375,43 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     storageEntity.serverUrl.ifBlank { roomEntity.serverUrl }
                 ),
                 token = storageEntity.token.ifBlank { roomEntity.token },
-                selectedSectionIds = mergedSelectedSections.ifBlank { "1" },
+                selectedSectionIds = if (explicitlyNoMusicSections) "" else mergedSelectedSections.ifBlank { "1" },
                 availableSectionsJson = mergedSectionsJson,
                 lastSyncedAt = maxOf(storageEntity.lastSyncedAt, roomEntity.lastSyncedAt)
             )
+        }
+
+        internal fun resolveBestServerName(reportedName: String, fallbackName: String): String {
+            val isGeneric = { value: String ->
+                value.isBlank() ||
+                    value.equals("Plex Library", ignoreCase = true) ||
+                    value.equals("Plex Media Server", ignoreCase = true)
+            }
+            return when {
+                !isGeneric(reportedName) -> reportedName.trim()
+                !isGeneric(fallbackName) -> fallbackName.trim()
+                reportedName.isNotBlank() -> reportedName.trim()
+                fallbackName.isNotBlank() -> fallbackName.trim()
+                else -> "Plex Media Server"
+            }
+        }
+
+        internal fun buildNoMusicLibraryMessage(
+            serverName: String,
+            nonMusicSections: List<Pair<String, String>> = emptyList()
+        ): String {
+            val cleanName = serverName.ifBlank { "this Plex server" }
+            val nonMusicSummary = nonMusicSections
+                .map { it.second.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(4)
+                .joinToString(", ")
+            return if (nonMusicSummary.isNotBlank()) {
+                "No Music library found on $cleanName (only non-music libraries detected: $nonMusicSummary). Add or share a Music library in Plex, or switch servers."
+            } else {
+                "No Music library found on $cleanName. Add a Music library in Plex to load your music."
+            }
         }
 
         /**
@@ -575,6 +617,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Run throttled once-daily GitHub release update check in the background
+        checkForAppUpdates(force = false)
+
         // Restore saved server connection from persistent App Data and Room SQLite on Dispatchers.IO.
         // Immediately loads the last connected server's whole cached library into memory with 0ms delay.
         viewModelScope.launch(Dispatchers.IO) {
@@ -620,21 +665,27 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 OnlineArtworkClient.updateActivePlexCredentials(refreshed.serverUrl, refreshed.token)
                 val effectiveCount = if (directTrackCount > 0) directTrackCount else totalIndexedCount
                 val acc = refreshed.toAccount(effectiveCount)
+                val refreshedConfig = refreshed.toConfig()
                 _activeAccount.value = acc
-                _serverConfig.value = refreshed.toConfig()
+                _serverConfig.value = refreshedConfig
                 _availableMusicSections.value = acc.availableSections
-                _connectionStatusMessage.value = "Connected to ${refreshed.name}"
+                _connectionStatusMessage.value = if (!refreshedConfig.hasMusicLibraries) {
+                    buildNoMusicLibraryMessage(refreshed.name)
+                } else {
+                    "Connected to ${refreshed.name}"
+                }
                 lastObservedActiveServerId = refreshed.id
                 lastObservedSections = acc.selectedSectionIds
 
                 // IMMEDIATELY load cached tracks, albums, and artists into memory from Room SQLite
                 reloadActiveServerDelta(refreshed.id, acc.selectedSectionIds)
 
-                // If this server has 0 indexed tracks in Room, automatically cache the whole library immediately;
+                // If this server has 0 indexed tracks in Room, check it ONCE per app session (never looping);
                 // otherwise only run automatic background delta sync during night hours (12 AM - 6 AM)
-                if (effectiveCount == 0 && refreshed.serverUrl.isNotBlank()) {
+                if (effectiveCount == 0 && refreshed.serverUrl.isNotBlank() && autoSyncedServerIds.add(refreshed.id)) {
                     rescanAndIndexActiveServer(clearPreviousIndex = false, deltaOnly = false, manualUserRequest = false)
                 } else if (
+                    effectiveCount > 0 &&
                     _isNetworkAvailable.value &&
                     PlexSyncScheduler.isWithinNightSyncWindow() &&
                     (refreshed.lastSyncedAt == 0L || System.currentTimeMillis() - refreshed.lastSyncedAt >= 15 * 60 * 1000L)
@@ -1116,8 +1167,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     lastObservedSections = activeAcc.selectedSectionIds
 
                     // Avoid cancelling an in-flight or already completed deltaLoadJob unless the server/sections actually changed
-                    // or the catalog is currently empty and no deltaLoadJob is active
-                    if (serverOrSectionsChanged || (_tracks.value.isEmpty() && deltaLoadJob?.isActive != true && activeSyncJob?.isActive != true)) {
+                    // or Room actually has indexed tracks that are not yet loaded in memory
+                    if (serverOrSectionsChanged || (serverTrackCount > 0 && _tracks.value.isEmpty() && deltaLoadJob?.isActive != true && activeSyncJob?.isActive != true)) {
                         reloadActiveServerDelta(mergedEntity.id, activeAcc.selectedSectionIds)
                     }
                 } else if (serverEntities.isNotEmpty()) {
@@ -1425,13 +1476,15 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // If active server has 0 indexed tracks and is connected, trigger full sync automatically;
-            // if presynced tracks already exist, only run automatic background delta sync during night hours (12 AM - 6 AM).
-            if (_serverConfig.value.isConnected && _isNetworkAvailable.value && !_isIndexing.value) {
+            // If active server has never been synced yet and has 0 indexed tracks, trigger ONE initial full sync;
+            // never re-trigger automatically after a sync already completed with 0 tracks (prevents empty-library loops).
+            if (!isFromLiveSyncProgress && _serverConfig.value.isConnected && _isNetworkAvailable.value && !_isIndexing.value) {
                 val lastSyncMs = _activeAccount.value?.lastSyncedAt ?: 0L
                 if (totalTracks == 0) {
-                    hasTriggeredInitialDeltaSync = true
-                    rescanAndIndexActiveServer(clearPreviousIndex = false, deltaOnly = false)
+                    if (lastSyncMs == 0L && _serverConfig.value.hasMusicLibraries && autoSyncedServerIds.add(serverId)) {
+                        hasTriggeredInitialDeltaSync = true
+                        rescanAndIndexActiveServer(clearPreviousIndex = false, deltaOnly = false)
+                    }
                 } else if (
                     !hasTriggeredInitialDeltaSync &&
                     PlexSyncScheduler.isWithinNightSyncWindow() &&
@@ -1707,18 +1760,23 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 OnlineArtworkClient.updateActivePlexCredentials(srv.serverUrl, srv.token)
                 val srvTrackCount = dao.getTrackCountForServer(srv.id)
                 val acc = srv.toAccount(srvTrackCount)
+                val srvConfig = srv.toConfig()
                 _activeAccount.value = acc
-                _serverConfig.value = srv.toConfig()
+                _serverConfig.value = srvConfig
                 _availableMusicSections.value = acc.availableSections
-                _connectionStatusMessage.value = "Switched to ${srv.name}"
+                _connectionStatusMessage.value = if (!srvConfig.hasMusicLibraries) {
+                    buildNoMusicLibraryMessage(srv.name)
+                } else {
+                    "Switched to ${srv.name}"
+                }
 
                 // 1. Immediately load the new server's cached library from Room SQLite (0ms delay)
                 reloadActiveServerDelta(srv.id, acc.selectedSectionIds)
 
-                // 2. If new server has 0 tracks cached, automatically start caching its whole library!
-                if (srvTrackCount == 0 && srv.serverUrl.isNotBlank()) {
+                // 2. If new server has 0 tracks cached, check it at most once automatically (never looping)
+                if (srvTrackCount == 0 && srv.serverUrl.isNotBlank() && autoSyncedServerIds.add(srv.id)) {
                     rescanAndIndexActiveServer(clearPreviousIndex = false, deltaOnly = false, manualUserRequest = false)
-                } else if (_isNetworkAvailable.value && PlexSyncScheduler.isWithinNightSyncWindow()) {
+                } else if (srvTrackCount > 0 && _isNetworkAvailable.value && PlexSyncScheduler.isWithinNightSyncWindow()) {
                     // 3. Otherwise run a quiet background delta check only during night hours
                     triggerQuickDeltaSync(manualUserRequest = false)
                 }
@@ -1822,23 +1880,34 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             val serverId = matchingExisting?.id
                 ?: "srv_${resolvedUrl.replace(Regex("[^a-zA-Z0-9]"), "_")}"
             val sections = result.musicSections
-            val selectedSecId = initialSectionId
-                ?.takeIf { it.isNotBlank() && (sections.isEmpty() || sections.any { s -> s.first == it }) }
-                ?: matchingExisting?.selectedSectionIds?.takeIf { it.isNotBlank() && it != "1" }
-                ?: sections.firstOrNull()?.first
-                ?: "1"
+            val hasMusicLibraries = sections.isNotEmpty()
+            val validExistingSections = matchingExisting?.selectedSectionIds
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { secId -> secId.isNotEmpty() && sections.any { it.first == secId } }
+                ?.joinToString(",")
+                ?.takeIf { it.isNotBlank() }
+            val selectedSecId = if (hasMusicLibraries) {
+                initialSectionId
+                    ?.takeIf { it.isNotBlank() && sections.any { s -> s.first == it } }
+                    ?: validExistingSections
+                    ?: sections.first().first
+            } else {
+                ""
+            }
             val sectionsJson = PlexServerEntity.serializeSections(sections)
+            val displayServerName = resolveBestServerName(result.serverName, matchingExisting?.name.orEmpty())
 
             val newEntity = PlexServerEntity(
                 id = serverId,
-                name = result.serverName.ifEmpty { matchingExisting?.name ?: "Plex Media Server" },
+                name = displayServerName,
                 serverUrl = resolvedUrl,
                 token = cleanToken,
                 selectedSectionIds = selectedSecId,
                 availableSectionsJson = sectionsJson,
                 isActive = true,
                 backgroundSyncEnabled = matchingExisting?.backgroundSyncEnabled ?: true,
-                lastSyncedAt = matchingExisting?.lastSyncedAt ?: 0L
+                lastSyncedAt = if (hasMusicLibraries) (matchingExisting?.lastSyncedAt ?: 0L) else System.currentTimeMillis()
             )
 
             // Save immediately in persistent App Data (SharedPreferences) and Room
@@ -1856,12 +1925,20 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             _activeAccount.value = newAcc
             _serverConfig.value = newEntity.toConfig()
             _availableMusicSections.value = newAcc.availableSections
+            autoSyncedServerIds.add(serverId)
 
             _isConnecting.value = false
-            _connectionStatusMessage.value = "Connected to ${newEntity.name}! Syncing music library..."
-
-            rescanAndIndexActiveServer(clearPreviousIndex = false)
-            PlexSyncScheduler.schedulePeriodicBackgroundSync(getApplication())
+            if (hasMusicLibraries) {
+                _connectionStatusMessage.value = "Connected to ${newEntity.name}! Syncing music library..."
+                rescanAndIndexActiveServer(clearPreviousIndex = false)
+                PlexSyncScheduler.schedulePeriodicBackgroundSync(getApplication())
+            } else {
+                _isIndexing.value = false
+                _indexedCount.value = 0
+                _estimatedTotalTracks.value = 0
+                _connectionStatusMessage.value = buildNoMusicLibraryMessage(newEntity.name, result.nonMusicSections)
+                reloadActiveServerDelta(serverId, emptySet(), isFromLiveSyncProgress = false)
+            }
         }
     }
 
@@ -1913,6 +1990,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 applyOfflineCachedCatalog()
                 return@launch
             }
+
+            autoSyncedServerIds.add(activeEntity.id)
 
             if (_activeAccount.value == null) {
                 val count = dao.getTrackCountForServer(activeEntity.id)
@@ -2005,10 +2084,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _isIndexing.value = false
-            if (outcome.indexedCount > 0) {
-                _indexedCount.value = outcome.indexedCount
-                _estimatedTotalTracks.value = outcome.estimatedTotal.coerceAtLeast(outcome.indexedCount)
-            }
+            _indexedCount.value = outcome.indexedCount
+            _estimatedTotalTracks.value = outcome.estimatedTotal.coerceAtLeast(outcome.indexedCount)
             if (outcome.statusMessage.isNotBlank()) {
                 _connectionStatusMessage.value = outcome.statusMessage
             }
@@ -2381,59 +2458,97 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        var connectedAny = false
-        for (server in servers) {
-            val probed = plexClient.probeCandidateUrls(server.candidateUris, server.accessToken)
-            if (probed != null && probed.second.success) {
-                val cleanCandidateUri = probed.first
-                val result = probed.second
-                val serverId = server.clientIdentifier.ifEmpty { "srv_${cleanCandidateUri.replace(Regex("[^a-zA-Z0-9]"), "_")}" }
-                val sections = result.musicSections
-                val selectedSecId = sections.firstOrNull()?.first ?: "1"
-                val sectionsJson = PlexServerEntity.serializeSections(sections)
-                val becomeActive = !connectedAny
+        data class ProbedServerCandidate(
+            val resource: PlexApiClient.PlexServerResource,
+            val uri: String,
+            val result: PlexApiClient.ConnectionResult
+        )
 
-                val entity = PlexServerEntity(
-                    id = serverId,
-                    name = result.serverName.ifEmpty { server.name },
-                    serverUrl = cleanCandidateUri,
-                    token = server.accessToken.trim(),
-                    selectedSectionIds = selectedSecId,
-                    availableSectionsJson = sectionsJson,
-                    isActive = becomeActive,
-                    backgroundSyncEnabled = true,
-                    lastSyncedAt = 0L
-                )
-                withContext(Dispatchers.IO) {
-                    if (becomeActive) {
-                        dao.deactivateAllServers()
-                    }
-                    serverStorage.saveServer(entity)
-                    dao.upsertServer(entity)
-                    if (becomeActive) {
-                        dao.consolidateOrphanedLibraryToServer(entity.id)
+        val reachableServers = coroutineScope {
+            servers.map { server ->
+                async(Dispatchers.IO) {
+                    val probed = plexClient.probeCandidateUrls(server.candidateUris, server.accessToken)
+                    if (probed != null && probed.second.success) {
+                        ProbedServerCandidate(server, probed.first, probed.second)
+                    } else {
+                        null
                     }
                 }
-                connectedAny = true
+            }.awaitAll().filterNotNull()
+        }
 
+        if (reachableServers.isEmpty()) {
+            _isConnecting.value = false
+            _connectionStatusMessage.value = "Could not reach discovered servers directly. Enter your Server Address below."
+            return
+        }
+
+        // Prioritize servers that actually contain at least one Music library so a movie/TV-only server
+        // never gets activated ahead of a music-bearing Plex server on the same account.
+        val orderedReachable = reachableServers.sortedByDescending { it.result.musicSections.isNotEmpty() }
+        var activeEntityResult: Pair<PlexServerEntity, PlexApiClient.ConnectionResult>? = null
+
+        orderedReachable.forEachIndexed { index, candidate ->
+            val server = candidate.resource
+            val cleanCandidateUri = candidate.uri
+            val result = candidate.result
+            val serverId = server.clientIdentifier.ifEmpty { "srv_${cleanCandidateUri.replace(Regex("[^a-zA-Z0-9]"), "_")}" }
+            val sections = result.musicSections
+            val hasMusicLibraries = sections.isNotEmpty()
+            val selectedSecId = if (hasMusicLibraries) sections.first().first else ""
+            val sectionsJson = PlexServerEntity.serializeSections(sections)
+            val becomeActive = index == 0
+            val displayName = resolveBestServerName(result.serverName, server.name)
+
+            val entity = PlexServerEntity(
+                id = serverId,
+                name = displayName,
+                serverUrl = cleanCandidateUri,
+                token = server.accessToken.trim(),
+                selectedSectionIds = selectedSecId,
+                availableSectionsJson = sectionsJson,
+                isActive = becomeActive,
+                backgroundSyncEnabled = true,
+                lastSyncedAt = if (hasMusicLibraries) 0L else System.currentTimeMillis()
+            )
+            withContext(Dispatchers.IO) {
                 if (becomeActive) {
-                    serverStorage.setActiveServerId(entity.id)
-                    val existingCount = withContext(Dispatchers.IO) { dao.getTrackCountForServer(entity.id) }
-                    val acc = entity.toAccount(existingCount)
-                    _activeAccount.value = acc
-                    _serverConfig.value = entity.toConfig()
-                    _availableMusicSections.value = acc.availableSections
-                    rescanAndIndexActiveServer(clearPreviousIndex = false)
+                    dao.deactivateAllServers()
                 }
+                serverStorage.saveServer(entity)
+                dao.upsertServer(entity)
+                if (becomeActive) {
+                    dao.consolidateOrphanedLibraryToServer(entity.id)
+                }
+            }
+
+            if (becomeActive) {
+                activeEntityResult = entity to result
+                serverStorage.setActiveServerId(entity.id)
+                autoSyncedServerIds.add(entity.id)
+                val existingCount = withContext(Dispatchers.IO) { dao.getTrackCountForServer(entity.id) }
+                val acc = entity.toAccount(existingCount)
+                _activeAccount.value = acc
+                _serverConfig.value = entity.toConfig()
+                _availableMusicSections.value = acc.availableSections
             }
         }
 
         _isConnecting.value = false
-        if (connectedAny) {
-            _connectionStatusMessage.value = "Discovered and connected Plex server! Syncing music library..."
-            PlexSyncScheduler.schedulePeriodicBackgroundSync(getApplication())
-        } else {
-            _connectionStatusMessage.value = "Could not reach discovered servers directly. Enter your Server Address below."
+        val activePair = activeEntityResult
+        if (activePair != null) {
+            val (activeEntity, activeResult) = activePair
+            if (activeResult.musicSections.isNotEmpty()) {
+                _connectionStatusMessage.value = "Discovered and connected ${activeEntity.name}! Syncing music library..."
+                rescanAndIndexActiveServer(clearPreviousIndex = false)
+                PlexSyncScheduler.schedulePeriodicBackgroundSync(getApplication())
+            } else {
+                _isIndexing.value = false
+                _indexedCount.value = 0
+                _estimatedTotalTracks.value = 0
+                _connectionStatusMessage.value = buildNoMusicLibraryMessage(activeEntity.name, activeResult.nonMusicSections)
+                reloadActiveServerDelta(activeEntity.id, emptySet(), isFromLiveSyncProgress = false)
+            }
         }
     }
 
@@ -2529,6 +2644,49 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             validateAndWarmServerConnection()
             playerManager.preBufferOnAppFocus()
+        }
+        checkForAppUpdates(force = false)
+    }
+
+    fun checkForAppUpdates(force: Boolean = false) {
+        if (!force && !appUpdateRepository.shouldRunAutomaticCheck()) {
+            return
+        }
+        if (appUpdateCheckJob?.isActive == true && !force) {
+            return
+        }
+        appUpdateCheckJob?.cancel()
+        appUpdateCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            if (force) {
+                _appUpdateState.update {
+                    it.copy(status = com.example.model.AppUpdateStatus.Checking)
+                }
+            }
+            val updated = appUpdateRepository.checkForUpdates(force = force)
+            _appUpdateState.update { current ->
+                updated.copy(isChangelogSheetVisible = current.isChangelogSheetVisible)
+            }
+        }
+    }
+
+    fun openAppUpdateChangelog() {
+        if (_appUpdateState.value.availableRelease != null) {
+            _appUpdateState.update { it.copy(isChangelogSheetVisible = true) }
+        }
+    }
+
+    fun dismissAppUpdateChangelog() {
+        _appUpdateState.update { it.copy(isChangelogSheetVisible = false) }
+    }
+
+    fun dismissAppUpdateBannerForCurrentVersion() {
+        val tag = _appUpdateState.value.availableRelease?.tagName ?: return
+        appUpdateRepository.dismissBannerForVersion(tag)
+        _appUpdateState.update {
+            it.copy(
+                dismissedVersionTag = tag,
+                isChangelogSheetVisible = false
+            )
         }
     }
 

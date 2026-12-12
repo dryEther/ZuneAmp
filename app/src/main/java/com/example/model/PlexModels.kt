@@ -98,7 +98,8 @@ data class PlexServerConfig(
     val selectedSectionNames: String = "",
     val isConnected: Boolean = false,
     val backgroundSyncEnabled: Boolean = true,
-    val lastSyncedAt: Long = 0L
+    val lastSyncedAt: Long = 0L,
+    val hasMusicLibraries: Boolean = true
 )
 
 @Immutable

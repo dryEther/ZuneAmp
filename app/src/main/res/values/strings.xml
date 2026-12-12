@@ -71,5 +71,26 @@
     <string name="artist_bio_empty">No artist biography found yet.</string>
     <string name="artist_bio_refresh_cd">Refresh artist biography</string>
     <string name="artist_bio_retry_button">Fetch Artist Bio</string>
+    <string name="app_update_section_title">APP UPDATES</string>
+    <string name="app_update_section_subtitle">Checks GitHub Releases once daily and opens verified links in your browser</string>
+    <string name="app_update_installed_version">Installed version: v%1$s</string>
+    <string name="app_update_banner_title">Update available • %1$s</string>
+    <string name="app_update_banner_subtitle">Tap to view changelog &amp; download in browser</string>
+    <string name="app_update_banner_dismiss_cd">Dismiss update banner</string>
+    <string name="app_update_check_button">Check for Updates</string>
+    <string name="app_update_checking">Checking GitHub Releases…</string>
+    <string name="app_update_up_to_date">You\'re on the latest version (v%1$s)</string>
+    <string name="app_update_available_summary">Version %1$s is available on GitHub</string>
+    <string name="app_update_whats_new_button">What\'s New</string>
+    <string name="app_update_download_apk_button">Download APK in Browser</string>
+    <string name="app_update_view_github_button">View on GitHub</string>
+    <string name="app_update_skip_version_button">Skip Version</string>
+    <string name="app_update_sheet_title">update available</string>
+    <string name="app_update_sheet_notes_heading">RELEASE NOTES</string>
+    <string name="app_update_sheet_empty_notes">New improvements and fixes are available in this release. Open GitHub for full details.</string>
+    <string name="app_update_browser_unavailable">No web browser found to open the release link.</string>
+    <string name="app_update_never_checked">Not checked yet</string>
+    <string name="app_update_last_checked">Last checked: %1$s</string>
 </resources>
+
 

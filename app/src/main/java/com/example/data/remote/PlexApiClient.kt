@@ -159,10 +159,14 @@ open class PlexApiClient {
     data class ConnectionResult(
         val success: Boolean,
         val serverName: String = "",
-        val musicSections: List<Pair<String, String>> = emptyList(), // id to title
+        val musicSections: List<Pair<String, String>> = emptyList(), // id to title (strictly music libraries only)
+        val nonMusicSections: List<Pair<String, String>> = emptyList(), // id to title (movies, TV, photos, etc.)
         val errorMessage: String? = null,
         val resolvedUrl: String = ""
-    )
+    ) {
+        val hasMusicLibraries: Boolean
+            get() = musicSections.isNotEmpty()
+    }
 
     data class PlexPin(
         val id: Long,
@@ -276,47 +280,7 @@ open class PlexApiClient {
                     return parseSectionsXml(body, cleanUrl)
                 }
 
-                val json = JSONObject(body)
-                val mediaContainer = json.optJSONObject("MediaContainer")
-                val serverName = mediaContainer?.optString("friendlyName")
-                    ?.ifEmpty { mediaContainer.optString("title1") }
-                    ?.ifEmpty { "Plex Media Server" }
-                    ?: "Plex Media Server"
-
-                val sections = mutableListOf<Pair<String, String>>()
-                val fallbackSections = mutableListOf<Pair<String, String>>()
-                val directoryArray = mediaContainer?.optJSONArray("Directory")
-                if (directoryArray != null) {
-                    for (i in 0 until directoryArray.length()) {
-                        val dir = directoryArray.getJSONObject(i)
-                        val type = dir.optString("type")
-                        val scanner = dir.optString("scanner")
-                        val agent = dir.optString("agent")
-                        val key = dir.optString("key")
-                        val title = dir.optString("title", "Music")
-                        val isMusicSection = type.equals("artist", ignoreCase = true) ||
-                            type.equals("music", ignoreCase = true) ||
-                            type.equals("audio", ignoreCase = true) ||
-                            scanner.contains("Music", ignoreCase = true) ||
-                            agent.contains("music", ignoreCase = true) ||
-                            title.contains("music", ignoreCase = true) ||
-                            title.contains("audio", ignoreCase = true)
-                        if (key.isNotEmpty()) {
-                            if (isMusicSection) {
-                                sections.add(key to title)
-                            } else {
-                                fallbackSections.add(key to title)
-                            }
-                        }
-                    }
-                }
-
-                return ConnectionResult(
-                    success = true,
-                    serverName = serverName,
-                    musicSections = sections.ifEmpty { fallbackSections },
-                    resolvedUrl = cleanUrl
-                )
+                return parseSectionsJson(body, cleanUrl)
             }
         } catch (e: Exception) {
             return ConnectionResult(
@@ -327,12 +291,79 @@ open class PlexApiClient {
         }
     }
 
-    private fun parseSectionsXml(xmlBody: String, cleanUrl: String): ConnectionResult {
+    internal fun isMusicLibraryDirectory(
+        type: String,
+        scanner: String,
+        agent: String,
+        title: String
+    ): Boolean {
+        val normalizedType = type.trim().lowercase()
+        // Explicitly reject non-music Plex library types (Movies, TV Shows, Photos, Video Clips)
+        if (
+            normalizedType == "movie" ||
+            normalizedType == "show" ||
+            normalizedType == "photo" ||
+            normalizedType == "clip"
+        ) {
+            return false
+        }
+        // Standard Plex Music libraries always report type="artist" regardless of server locale
+        if (normalizedType == "artist" || normalizedType == "music" || normalizedType == "audio") {
+            return true
+        }
+        if (scanner.contains("Music", ignoreCase = true) || agent.contains("music", ignoreCase = true)) {
+            return true
+        }
+        return normalizedType.isBlank() && (
+            title.contains("music", ignoreCase = true) ||
+                title.contains("audio", ignoreCase = true)
+            )
+    }
+
+    internal fun parseSectionsJson(body: String, cleanUrl: String): ConnectionResult {
+        val json = JSONObject(body)
+        val mediaContainer = json.optJSONObject("MediaContainer")
+        val serverName = mediaContainer?.optString("friendlyName")
+            ?.ifEmpty { mediaContainer.optString("title1") }
+            ?.ifEmpty { "Plex Media Server" }
+            ?: "Plex Media Server"
+
+        val musicSections = mutableListOf<Pair<String, String>>()
+        val nonMusicSections = mutableListOf<Pair<String, String>>()
+        val directoryArray = mediaContainer?.optJSONArray("Directory")
+        if (directoryArray != null) {
+            for (i in 0 until directoryArray.length()) {
+                val dir = directoryArray.getJSONObject(i)
+                val type = dir.optString("type")
+                val scanner = dir.optString("scanner")
+                val agent = dir.optString("agent")
+                val key = dir.optString("key")
+                val title = dir.optString("title").ifBlank { "Library $key" }
+                if (key.isNotEmpty()) {
+                    if (isMusicLibraryDirectory(type, scanner, agent, title)) {
+                        musicSections.add(key to title)
+                    } else {
+                        nonMusicSections.add(key to title)
+                    }
+                }
+            }
+        }
+
+        return ConnectionResult(
+            success = true,
+            serverName = serverName,
+            musicSections = musicSections,
+            nonMusicSections = nonMusicSections,
+            resolvedUrl = cleanUrl
+        )
+    }
+
+    internal fun parseSectionsXml(xmlBody: String, cleanUrl: String): ConnectionResult {
         val friendlyName = Regex("""friendlyName="([^"]+)"""").find(xmlBody)?.groupValues?.getOrNull(1)
             ?: Regex("""title1="([^"]+)"""").find(xmlBody)?.groupValues?.getOrNull(1)
             ?: "Plex Media Server"
-        val sections = mutableListOf<Pair<String, String>>()
-        val fallbackSections = mutableListOf<Pair<String, String>>()
+        val musicSections = mutableListOf<Pair<String, String>>()
+        val nonMusicSections = mutableListOf<Pair<String, String>>()
         val dirRegex = Regex("""<Directory\b([^>]+)/?>""")
         val attrRegex = Regex("""(\w+)="([^"]*)"""")
         for (match in dirRegex.findAll(xmlBody)) {
@@ -341,28 +372,23 @@ open class PlexApiClient {
                 attrs[attr.groupValues[1]] = attr.groupValues[2]
             }
             val key = attrs["key"].orEmpty()
-            val title = attrs["title"]?.ifBlank { "Music" } ?: "Music"
+            val title = attrs["title"]?.ifBlank { "Library $key" } ?: "Library $key"
             val type = attrs["type"].orEmpty()
             val scanner = attrs["scanner"].orEmpty()
             val agent = attrs["agent"].orEmpty()
             if (key.isNotEmpty()) {
-                val isMusic = type.equals("artist", ignoreCase = true) ||
-                    type.equals("music", ignoreCase = true) ||
-                    type.equals("audio", ignoreCase = true) ||
-                    scanner.contains("Music", ignoreCase = true) ||
-                    agent.contains("music", ignoreCase = true) ||
-                    title.contains("music", ignoreCase = true)
-                if (isMusic) {
-                    sections.add(key to title)
+                if (isMusicLibraryDirectory(type, scanner, agent, title)) {
+                    musicSections.add(key to title)
                 } else {
-                    fallbackSections.add(key to title)
+                    nonMusicSections.add(key to title)
                 }
             }
         }
         return ConnectionResult(
             success = true,
             serverName = friendlyName,
-            musicSections = sections.ifEmpty { fallbackSections },
+            musicSections = musicSections,
+            nonMusicSections = nonMusicSections,
             resolvedUrl = cleanUrl
         )
     }

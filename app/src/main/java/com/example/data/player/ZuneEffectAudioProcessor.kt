@@ -13,32 +13,38 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Real-time 64-bit floating-point psychoacoustic DSP processor implementing **The Zune Effect**
- * across two clean, distortion-free modes (`1 = Zune Effect`, `2 = Zune Effect +`) inspired by
- * Cowon JetEffect's *Feel the Wind*.
+ * Real-time 64-bit floating-point **sonic-signature-dependent** psychoacoustic DSP processor
+ * implementing **The Zune Effect** across two clean, distortion-free modes (`1 = Zune Effect`,
+ * `2 = Zune Effect +`).
  *
- * Strictly mutually exclusive with the 8-band Graphical PEQ so 100% of dynamic headroom is
- * dedicated to a clean, spacious 5-stage psychoacoustic transformation:
+ * Strictly mutually exclusive with the 8-band Graphical PEQ and Bit-Perfect mode, adapting
+ * continuously to each recording's real-time spectral balance, dynamic headroom, and active
+ * audio output device:
  *
- * 1. **Stage 1 — Mach3Bass Resonant Sub-Harmonic Punch (`58 Hz` Peak + `95 Hz` Shelf + `250 Hz` De-Mud)**:
- *    Mono-locks deep sub-bass (< 120 Hz) so kick drums and sub-drops hit dead-center with zero
- *    phase cancellation, adds clean Mach3Bass warmth (`+2.8 dB` on Zune Effect, `+4.4 dB` on
- *    Zune Effect +), and carves out `250 Hz` low-mid boxiness so vocals stay crystal-clear.
- * 2. **Stage 2 — BBE-Style Phase-Aligned Presence & High-Air Exciter (`3.4 kHz` & `10.5 kHz`)**:
- *    Upper-mid instrument focus (`+1.2 dB` / `+2.0 dB` at `3.4 kHz`) and high-shelf air shimmer
- *    (`+2.4 dB` / `+3.8 dB` at `10.5 kHz`) paired with a fast-attack dynamic micro-transient exciter.
- * 3. **Stage 3 — Haas Inter-Aural Side-Channel 3D Stereo Expander (`0.65 ms – 0.90 ms`)**:
- *    Inter-aural Haas micro-delay line on the Side channel with Mid/Side stage expansion (`1.55x`
- *    on Zune Effect, `1.85x` on Zune Effect + in the air band).
- * 4. **Stage 4 — Open-Air Amphitheater Early Reflections**:
- *    Band-limited (`300 Hz..8.2 kHz`), prime-spaced cross-channel early reflections diffused through
- *    dual asymmetric Schroeder all-pass filters.
- * 5. **Stage 5 — Unity Presence Energy Contour & Transparent `-0.18 dBFS` Soft-Knee Ceiling**:
- *    Delivers subtle perceived fullness protected by a smooth hyperbolic tangent soft-knee limiter.
+ * 1. **Real-Time 3-Band Spectral Signature & Headroom Analyzer**:
+ *    Tracks smoothed RMS energy across Low (< 120 Hz), Mid (120 Hz..3.2 kHz), and Air (> 3.2 kHz)
+ *    plus fast peak envelopes. Automatically grants full warm low-end lift to lean/vintage tracks
+ *    while smoothly scaling back bass boost on already bass-heavy or loud modern masters—eliminating
+ *    sub-bass boom and clipping via zipper-free parallel boost-delta modulation.
+ * 2. **Per-Band Adaptive Low Anchor & Independent Bass Envelope Limiter**:
+ *    Mono-locks deep sub-bass (< 120 Hz), applies adaptive warmth scaled by spectral headroom and
+ *    output acoustic profile (full on headphones/DACs, moderated on speakers/car, protected on
+ *    built-in phone speakers), and guards low excursions with an independent envelope limiter so
+ *    heavy bass never intermodulates or ducks vocals.
+ * 3. **Content-Adaptive Presence, Silky Air & Output-Aware 3D Spatial Stage**:
+ *    Adapts high-shelf sparkle so bright/sibilant tracks stay silky, pairs micro-transient clarity
+ *    with inter-aural Haas side decorrelation and open-air early reflections diffused through dual
+ *    asymmetric Schroeder all-pass filters.
+ * 4. **Stereo-Linked True Envelope Master Limiter + Safety Ceiling**:
+ *    Uses an attack/release stereo-linked gain limiter (0.4 ms attack, 95 ms release) before a
+ *    gentle emergency `-0.13 dBFS` ceiling, preserving pure sine waveforms and locked stereo imaging.
  */
 @OptIn(UnstableApi::class)
 class ZuneEffectAudioProcessor(
@@ -66,35 +72,69 @@ class ZuneEffectAudioProcessor(
     private var sampleRateHz: Double = 48_000.0
     private var pcmEncoding: Int = C.ENCODING_PCM_16BIT
     private var activeLevel: Int = 0
+    private var activeOutputProfile: AudioOutputAcousticProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC
 
-    // Clickless wet/dry crossfade state (0.0 = bit-exact bypass, 1.0 = active Feel the Wind level)
+    // Clickless wet/dry crossfade state (0.0 = bit-exact bypass, 1.0 = active Zune Effect level)
     private var currentWet: Double = 0.0
     private var targetWet: Double = 0.0
     private var wetRampStep: Double = 1.0 / 720.0
 
-    // Smoothed level parameters so cycling 1 -> 2 -> 3 -> 4 morphs seamlessly
-    private var curMidWidth: Double = 1.45
-    private var tgtMidWidth: Double = 1.45
-    private var curAirWidth: Double = 1.65
-    private var tgtAirWidth: Double = 1.65
-    private var curHaasBlend: Double = 0.38
-    private var tgtHaasBlend: Double = 0.38
+    // Smoothed level & output-device parameters so switching modes or outputs never clicks
+    private var curMidWidth: Double = 1.38
+    private var tgtMidWidth: Double = 1.38
+    private var curAirWidth: Double = 1.55
+    private var tgtAirWidth: Double = 1.55
+    private var curHaasBlend: Double = 0.30
+    private var tgtHaasBlend: Double = 0.30
     private var curReflectionGain: Double = 0.15
     private var tgtReflectionGain: Double = 0.15
-    private var curTransientDrive: Double = 0.55
-    private var tgtTransientDrive: Double = 0.55
-    private var curBassHarmonicDrive: Double = 0.06
-    private var tgtBassHarmonicDrive: Double = 0.06
-    private var curOutputGain: Double = 1.02
-    private var tgtOutputGain: Double = 1.02
+    private var curTransientDrive: Double = 0.50
+    private var tgtTransientDrive: Double = 0.50
+    private var curBassHarmonicDrive: Double = 0.025
+    private var tgtBassHarmonicDrive: Double = 0.025
+    private var curOutputGain: Double = 1.00
+    private var tgtOutputGain: Double = 1.00
+    private var curOutputBassScale: Double = 1.0
+    private var tgtOutputBassScale: Double = 1.0
+    private var curOutputSpatialScale: Double = 1.0
+    private var tgtOutputSpatialScale: Double = 1.0
 
-    // Complementary 1-pole phase-coherent crossover coefficients
+    // Complementary 1-pole phase-coherent crossover & envelope coefficients
     private var alphaLow: Double = 0.016
     private var alphaAir: Double = 0.376
     private var alphaRefHp: Double = 0.041
     private var alphaRefLp: Double = 0.640
     private var alphaEnvFast: Double = 0.014
     private var alphaEnvSlow: Double = 0.00075
+
+    // Sonic-signature adaptive analysis & envelope limiter coefficients
+    private var alphaSpectralRms: Double = 0.000046
+    private var alphaPeakAttack: Double = 0.0042
+    private var alphaPeakRelease: Double = 0.000104
+    private var alphaAdaptiveDown: Double = 0.00060
+    private var alphaAdaptiveUp: Double = 0.000017
+    private var alphaLowLimAttack: Double = 0.014
+    private var alphaLowLimRelease: Double = 0.00023
+    private var alphaMasterLimAttack: Double = 0.050
+    private var alphaMasterLimRelease: Double = 0.00022
+
+    // Real-time spectral energy & dynamic headroom states
+    private var rmsLowSq: Double = 0.0
+    private var rmsMidSq: Double = 0.0
+    private var rmsAirSq: Double = 0.0
+    private var fastLowPeak: Double = 0.0
+    private var fastFullPeak: Double = 0.0
+    private var curAdaptiveBassScale: Double = 1.0
+    private var curAdaptiveAirScale: Double = 1.0
+    private var lowBandLimiterGain: Double = 1.0
+    private var masterLimiterGain: Double = 1.0
+
+    /** Exposed internally for deterministic DSP unit tests. */
+    internal val currentAdaptiveBassScaleForTest: Double
+        get() = curAdaptiveBassScale
+
+    internal val currentAdaptiveAirScaleForTest: Double
+        get() = curAdaptiveAirScale
 
     // 1-pole crossover memory (Left / Right)
     private var lpLowL = 0.0
@@ -108,7 +148,7 @@ class ZuneEffectAudioProcessor(
     private var refLpStateL = 0.0
     private var refLpStateR = 0.0
 
-    // Mach3Bass & BBE biquad cascade coefficients
+    // Low-end & presence biquad cascade coefficients
     private var subPeakCoeff: BiquadCoefficients = BiquadCoefficients.IDENTITY
     private var lowShelfCoeff: BiquadCoefficients = BiquadCoefficients.IDENTITY
     private var deMudCoeff: BiquadCoefficients = BiquadCoefficients.IDENTITY
@@ -147,7 +187,7 @@ class ZuneEffectAudioProcessor(
     private var envFastR = 0.0
     private var envSlowR = 0.0
 
-    // Haas Side-Channel Inter-Aural Micro-Delay ring buffer (0.65 ms .. 1.45 ms)
+    // Haas Side-Channel Inter-Aural Micro-Delay ring buffer
     private var haasBuf = DoubleArray(1024)
     private var haasMask = 1023
     private var haasWritePos = 0
@@ -196,6 +236,8 @@ class ZuneEffectAudioProcessor(
                 0
             }
             activeLevel = initialLevel
+            activeOutputProfile = snap.outputProfile
+            applyOutputProfile(snap.outputProfile, snapImmediately = true)
             applyLevelProfile(initialLevel.coerceAtLeast(1), snapImmediately = true)
             targetWet = if (initialLevel > 0) 1.0 else 0.0
             currentWet = targetWet
@@ -224,15 +266,33 @@ class ZuneEffectAudioProcessor(
     private fun configureBaseRates(sr: Double) {
         wetRampStep = 1.0 / (0.015 * sr).coerceAtLeast(64.0)
 
-        // Exact exponential 1-pole coefficients: alpha = 1 - exp(-2*pi*fc/sr)
+        // Exact exponential 1-pole crossover coefficients: alpha = 1 - exp(-2*pi*fc/sr)
         alphaLow = 1.0 - exp(-2.0 * PI * 120.0 / sr)
         alphaAir = 1.0 - exp(-2.0 * PI * 3200.0 / sr)
         alphaRefHp = 1.0 - exp(-2.0 * PI * 300.0 / sr)
         alphaRefLp = 1.0 - exp(-2.0 * PI * 8200.0 / sr)
 
-        // Transient envelope followers: ~1.2 ms fast attack vs ~26 ms baseline
+        // Micro-transient envelope followers: ~1.2 ms fast attack vs ~26 ms baseline
         alphaEnvFast = 1.0 - exp(-1.0 / (0.0012 * sr).coerceAtLeast(1.0))
         alphaEnvSlow = 1.0 - exp(-1.0 / (0.026 * sr).coerceAtLeast(1.0))
+
+        // Sonic-signature adaptive spectral RMS (~450 ms) and peak (~5 ms attack / ~200 ms release)
+        alphaSpectralRms = 1.0 - exp(-1.0 / (0.45 * sr).coerceAtLeast(1.0))
+        alphaPeakAttack = 1.0 - exp(-1.0 / (0.005 * sr).coerceAtLeast(1.0))
+        alphaPeakRelease = 1.0 - exp(-1.0 / (0.200 * sr).coerceAtLeast(1.0))
+
+        // Asymmetric adaptive smoothing: fast pull-back (~35 ms) catches heavy bass hits cleanly;
+        // slow recovery (~1.2 s) keeps perceived loudness rock-steady with zero pumping.
+        alphaAdaptiveDown = 1.0 - exp(-1.0 / (0.035 * sr).coerceAtLeast(1.0))
+        alphaAdaptiveUp = 1.0 - exp(-1.0 / (1.20 * sr).coerceAtLeast(1.0))
+
+        // Per-band low envelope limiter (~1.5 ms attack / ~90 ms release)
+        alphaLowLimAttack = 1.0 - exp(-1.0 / (0.0015 * sr).coerceAtLeast(1.0))
+        alphaLowLimRelease = 1.0 - exp(-1.0 / (0.090 * sr).coerceAtLeast(1.0))
+
+        // Stereo-linked true envelope master limiter (~0.4 ms attack / ~95 ms release)
+        alphaMasterLimAttack = 1.0 - exp(-1.0 / (0.0004 * sr).coerceAtLeast(1.0))
+        alphaMasterLimRelease = 1.0 - exp(-1.0 / (0.095 * sr).coerceAtLeast(1.0))
 
         // Prime-spaced early reflection taps (7.9 ms, 12.3 ms, 16.7 ms, 21.1 ms)
         tap1Samples = (0.0079 * sr).roundToInt().coerceAtLeast(16)
@@ -268,11 +328,32 @@ class ZuneEffectAudioProcessor(
         if (apBufR.size != apLenR) apBufR = DoubleArray(apLenR)
     }
 
+    private fun applyOutputProfile(profile: AudioOutputAcousticProfile, snapImmediately: Boolean) {
+        when (profile) {
+            AudioOutputAcousticProfile.HEADPHONES_OR_DAC -> {
+                tgtOutputBassScale = 1.0
+                tgtOutputSpatialScale = 1.0
+            }
+            AudioOutputAcousticProfile.EXTERNAL_SPEAKER_OR_CAR -> {
+                tgtOutputBassScale = 0.82
+                tgtOutputSpatialScale = 0.62
+            }
+            AudioOutputAcousticProfile.BUILTIN_SPEAKER -> {
+                tgtOutputBassScale = 0.35
+                tgtOutputSpatialScale = 0.78
+            }
+        }
+        if (snapImmediately) {
+            curOutputBassScale = tgtOutputBassScale
+            curOutputSpatialScale = tgtOutputSpatialScale
+        }
+    }
+
     private fun applyLevelProfile(level: Int, snapImmediately: Boolean) {
         val profile = LEVEL_PROFILES[(level - 1).coerceIn(0, LEVEL_PROFILES.lastIndex)]
         val sr = sampleRateHz
 
-        // 1. Mach3Bass resonant sub-punch at 58 Hz + warm low shelf at 95 Hz
+        // 1. Resonant sub-punch at 58 Hz + warm low shelf at 95 Hz (modulated via adaptive delta)
         subPeakCoeff = PeqMath.computeCoefficients(
             band = PeqBand(0, 58f, profile.subPeakGainDb, 0.90f, PeqFilterType.PEAKING, true),
             sampleRateHz = sr
@@ -281,12 +362,12 @@ class ZuneEffectAudioProcessor(
             band = PeqBand(1, 95f, profile.lowShelfGainDb, 0.75f, PeqFilterType.LOW_SHELF, true),
             sampleRateHz = sr
         )
-        // 2. Low-mid de-mud carve at 250 Hz for instrument separation
+        // 2. Low-mid de-mud carve at 250 Hz for vocal & instrument separation
         deMudCoeff = PeqMath.computeCoefficients(
             band = PeqBand(2, 250f, profile.deMudCutDb, 1.15f, PeqFilterType.PEAKING, true),
             sampleRateHz = sr
         )
-        // 3. BBE upper-mid vocal/instrument focus (3.4 kHz) + high-frequency air shelf (10.5 kHz)
+        // 3. Upper-mid presence focus (3.4 kHz) + high-frequency air shelf (10.5 kHz)
         presenceCoeff = PeqMath.computeCoefficients(
             band = PeqBand(3, 3400f, profile.presenceGainDb, 1.25f, PeqFilterType.PEAKING, true),
             sampleRateHz = sr
@@ -350,6 +431,15 @@ class ZuneEffectAudioProcessor(
         envSlowL = 0.0
         envFastR = 0.0
         envSlowR = 0.0
+        rmsLowSq = 0.0
+        rmsMidSq = 0.0
+        rmsAirSq = 0.0
+        fastLowPeak = 0.0
+        fastFullPeak = 0.0
+        curAdaptiveBassScale = curOutputBassScale.coerceIn(0.10, 1.0)
+        curAdaptiveAirScale = 1.0
+        lowBandLimiterGain = 1.0
+        masterLimiterGain = 1.0
         haasBuf.fill(0.0)
         haasWritePos = 0
         delayBufL.fill(0.0)
@@ -386,6 +476,11 @@ class ZuneEffectAudioProcessor(
             snap.zuneEffectLevel.coerceIn(0, 2)
         } else {
             0
+        }
+
+        if (snap.outputProfile != activeOutputProfile) {
+            activeOutputProfile = snap.outputProfile
+            applyOutputProfile(snap.outputProfile, snapImmediately = currentWet == 0.0)
         }
 
         if (desiredLevel > 0 && desiredLevel != activeLevel) {
@@ -498,7 +593,7 @@ class ZuneEffectAudioProcessor(
         } else if (currentWet > targetWet) {
             currentWet = (currentWet - wetRampStep).coerceAtLeast(targetWet)
         }
-        // Smoothly interpolate level parameters over ~15 ms on level switch
+        // Smoothly interpolate level & output parameters over ~15 ms
         val s = wetRampStep
         curMidWidth += (tgtMidWidth - curMidWidth) * s
         curAirWidth += (tgtAirWidth - curAirWidth) * s
@@ -507,6 +602,8 @@ class ZuneEffectAudioProcessor(
         curTransientDrive += (tgtTransientDrive - curTransientDrive) * s
         curBassHarmonicDrive += (tgtBassHarmonicDrive - curBassHarmonicDrive) * s
         curOutputGain += (tgtOutputGain - curOutputGain) * s
+        curOutputBassScale += (tgtOutputBassScale - curOutputBassScale) * s
+        curOutputSpatialScale += (tgtOutputSpatialScale - curOutputSpatialScale) * s
         return currentWet
     }
 
@@ -532,42 +629,106 @@ class ZuneEffectAudioProcessor(
         val airR = upperR - midR
 
         // -----------------------------------------------------------------
-        // STAGE 2: Mach3Bass Mono-Locked Sub Anchor (< 120 Hz) + Sub Harmonic
+        // STAGE 1B: Real-Time Sonic-Signature & Headroom Analyzer
+        // -----------------------------------------------------------------
+        val lowEnergy = 0.5 * (lpLowL * lpLowL + lpLowR * lpLowR)
+        val midEnergy = 0.5 * (midL * midL + midR * midR)
+        val airEnergy = 0.5 * (airL * airL + airR * airR)
+        rmsLowSq = flushDenormal(rmsLowSq + alphaSpectralRms * (lowEnergy - rmsLowSq))
+        rmsMidSq = flushDenormal(rmsMidSq + alphaSpectralRms * (midEnergy - rmsMidSq))
+        rmsAirSq = flushDenormal(rmsAirSq + alphaSpectralRms * (airEnergy - rmsAirSq))
+
+        val instLowPeak = max(abs(lpLowL), abs(lpLowR))
+        val lowPeakAlpha = if (instLowPeak > fastLowPeak) alphaPeakAttack else alphaPeakRelease
+        fastLowPeak = flushDenormal(fastLowPeak + lowPeakAlpha * (instLowPeak - fastLowPeak))
+
+        val instFullPeak = max(abs(inL), abs(inR))
+        val fullPeakAlpha = if (instFullPeak > fastFullPeak) alphaPeakAttack else alphaPeakRelease
+        fastFullPeak = flushDenormal(fastFullPeak + fullPeakAlpha * (instFullPeak - fastFullPeak))
+
+        val rmsLow = sqrt(rmsLowSq)
+        val rmsMid = sqrt(rmsMidSq)
+        val rmsAir = sqrt(rmsAirSq)
+
+        // Spectral Bass Dominance: lean/vintage tracks (ratio <= 0.85) get 1.0x warm boost;
+        // already bass-heavy modern masters (ratio > 0.85..2.05) gracefully dial down to 0.18x.
+        val bassRatio = rmsLow / (rmsMid + 0.03)
+        val excessBass = ((bassRatio - 0.85) / 1.20).coerceIn(0.0, 1.0)
+        val spectralBassScale = 1.0 - 0.82 * excessBass
+
+        // Headroom Guard: protects hot masters & deep sub drops before they can ever clip.
+        val lowHot = ((fastLowPeak - 0.34) / 0.44).coerceIn(0.0, 1.0)
+        val lowHeadroomScale = 1.0 - 0.88 * lowHot
+        val fullHot = ((fastFullPeak - 0.68) / 0.27).coerceIn(0.0, 1.0)
+        val fullHeadroomScale = 1.0 - 0.75 * fullHot
+        val headroomBassScale = min(lowHeadroomScale, fullHeadroomScale)
+
+        val targetBassScale = (spectralBassScale * headroomBassScale * curOutputBassScale)
+            .coerceIn(0.08, 1.0)
+        val bassSmoothAlpha = if (targetBassScale < curAdaptiveBassScale) alphaAdaptiveDown else alphaAdaptiveUp
+        curAdaptiveBassScale += bassSmoothAlpha * (targetBassScale - curAdaptiveBassScale)
+
+        // Spectral Air Guard: keeps bright/sibilant recordings silky instead of harsh.
+        val airRatio = rmsAir / (rmsMid + 0.03)
+        val excessAir = ((airRatio - 0.60) / 0.80).coerceIn(0.0, 1.0)
+        val targetAirScale = (1.0 - 0.50 * excessAir).coerceIn(0.50, 1.0)
+        val airSmoothAlpha = if (targetAirScale < curAdaptiveAirScale) alphaAdaptiveDown else alphaAdaptiveUp
+        curAdaptiveAirScale += airSmoothAlpha * (targetAirScale - curAdaptiveAirScale)
+
+        // -----------------------------------------------------------------
+        // STAGE 2: Adaptive Mono-Locked Sub Anchor (< 120 Hz) + Per-Band Limiter
         // -----------------------------------------------------------------
         val lowMid = 0.5 * (lpLowL + lpLowR)
         val lowSide = 0.5 * (lpLowL - lpLowR)
-        var bassL = lowMid + lowSide * 0.12
-        var bassR = lowMid - lowSide * 0.12
+        val unityLowL = lowMid + lowSide * 0.12
+        val unityLowR = lowMid - lowSide * 0.12
 
-        // 58 Hz Mach3Bass Peak Biquad
+        // Fixed biquad cascade runs continuously for zero zipper noise; only its boost delta is modulated
         val sp = subPeakCoeff
-        val spOutL = sp.b0 * bassL + subZ1L
-        subZ1L = flushDenormal(sp.b1 * bassL - sp.a1 * spOutL + subZ2L)
-        subZ2L = flushDenormal(sp.b2 * bassL - sp.a2 * spOutL)
-        bassL = spOutL
+        val spOutL = sp.b0 * unityLowL + subZ1L
+        subZ1L = flushDenormal(sp.b1 * unityLowL - sp.a1 * spOutL + subZ2L)
+        subZ2L = flushDenormal(sp.b2 * unityLowL - sp.a2 * spOutL)
 
-        val spOutR = sp.b0 * bassR + subZ1R
-        subZ1R = flushDenormal(sp.b1 * bassR - sp.a1 * spOutR + subZ2R)
-        subZ2R = flushDenormal(sp.b2 * bassR - sp.a2 * spOutR)
-        bassR = spOutR
+        val spOutR = sp.b0 * unityLowR + subZ1R
+        subZ1R = flushDenormal(sp.b1 * unityLowR - sp.a1 * spOutR + subZ2R)
+        subZ2R = flushDenormal(sp.b2 * unityLowR - sp.a2 * spOutR)
 
-        // 95 Hz Low-Shelf Warmth Biquad
         val ls = lowShelfCoeff
-        val lsOutL = ls.b0 * bassL + lsZ1L
-        lsZ1L = flushDenormal(ls.b1 * bassL - ls.a1 * lsOutL + lsZ2L)
-        lsZ2L = flushDenormal(ls.b2 * bassL - ls.a2 * lsOutL)
+        val lsOutL = ls.b0 * spOutL + lsZ1L
+        lsZ1L = flushDenormal(ls.b1 * spOutL - ls.a1 * lsOutL + lsZ2L)
+        lsZ2L = flushDenormal(ls.b2 * spOutL - ls.a2 * lsOutL)
 
-        val lsOutR = ls.b0 * bassR + lsZ1R
-        lsZ1R = flushDenormal(ls.b1 * bassR - ls.a1 * lsOutR + lsZ2R)
-        lsZ2R = flushDenormal(ls.b2 * bassR - ls.a2 * lsOutR)
+        val lsOutR = ls.b0 * spOutR + lsZ1R
+        lsZ1R = flushDenormal(ls.b1 * spOutR - ls.a1 * lsOutR + lsZ2R)
+        lsZ2R = flushDenormal(ls.b2 * spOutR - ls.a2 * lsOutR)
 
-        // Subtle warm 2nd-harmonic Mach3Bass overtone saturation so small earphones feel physical punch
-        val bh = curBassHarmonicDrive
-        val anchoredLowL = lsOutL + bh * lsOutL * abs(lsOutL)
-        val anchoredLowR = lsOutR + bh * lsOutR * abs(lsOutR)
+        val bassDeltaL = lsOutL - unityLowL
+        val bassDeltaR = lsOutR - unityLowR
+
+        // Bounded subtle warmth that scales down quadratically on hot bass so pure sub-bass stays clean
+        val adaptiveHarmonic = curBassHarmonicDrive * curAdaptiveBassScale * curAdaptiveBassScale
+        val warmOvertoneL = adaptiveHarmonic * (unityLowL * abs(unityLowL)) / (1.0 + 3.0 * abs(unityLowL))
+        val warmOvertoneR = adaptiveHarmonic * (unityLowR * abs(unityLowR)) / (1.0 + 3.0 * abs(unityLowR))
+
+        val shapedLowL = unityLowL + bassDeltaL * curAdaptiveBassScale + warmOvertoneL
+        val shapedLowR = unityLowR + bassDeltaR * curAdaptiveBassScale + warmOvertoneR
+
+        // Independent per-band low envelope limiter: prevents sub excursions from ever clipping
+        // or intermodulating vocals/mids, while keeping sine waveforms pure.
+        val lowPeak = max(abs(shapedLowL), abs(shapedLowR))
+        val desiredLowGain = if (lowPeak > LOW_BAND_LIMITER_THRESHOLD) {
+            LOW_BAND_LIMITER_THRESHOLD / lowPeak
+        } else {
+            1.0
+        }
+        val lowLimAlpha = if (desiredLowGain < lowBandLimiterGain) alphaLowLimAttack else alphaLowLimRelease
+        lowBandLimiterGain += lowLimAlpha * (desiredLowGain - lowBandLimiterGain)
+
+        val anchoredLowL = shapedLowL * lowBandLimiterGain
+        val anchoredLowR = shapedLowR * lowBandLimiterGain
 
         // -----------------------------------------------------------------
-        // STAGE 3: 250 Hz De-Mud Carve + 3.4 kHz BBE Presence + Haas 3D Stage
+        // STAGE 3: 250 Hz De-Mud Carve + Adaptive Presence & Air + 3D Stage
         // -----------------------------------------------------------------
         val dm = deMudCoeff
         val dmOutL = dm.b0 * midL + mudZ1L
@@ -587,7 +748,7 @@ class ZuneEffectAudioProcessor(
         presZ1R = flushDenormal(pr.b1 * dmOutR - pr.a1 * cleanMidR + presZ2R)
         presZ2R = flushDenormal(pr.b2 * dmOutR - pr.a2 * cleanMidR)
 
-        // BBE 10.5 kHz High-Shelf Air Lift + Dynamic Micro-Transient Articulation
+        // Content-adaptive 10.5 kHz High-Shelf Air Lift (parallel delta avoids zipper noise)
         val airB = airShelfCoeff
         val shelfAirL = airB.b0 * airL + airZ1L
         airZ1L = flushDenormal(airB.b1 * airL - airB.a1 * shelfAirL + airZ2L)
@@ -597,39 +758,47 @@ class ZuneEffectAudioProcessor(
         airZ1R = flushDenormal(airB.b1 * airR - airB.a1 * shelfAirR + airZ2R)
         airZ2R = flushDenormal(airB.b2 * airR - airB.a2 * shelfAirR)
 
-        val absAirL = abs(shelfAirL)
-        val absAirR = abs(shelfAirR)
+        val adaptedAirL = airL + (shelfAirL - airL) * curAdaptiveAirScale
+        val adaptedAirR = airR + (shelfAirR - airR) * curAdaptiveAirScale
+
+        val absAirL = abs(adaptedAirL)
+        val absAirR = abs(adaptedAirR)
         envFastL = flushDenormal(envFastL + alphaEnvFast * (absAirL - envFastL))
         envSlowL = flushDenormal(envSlowL + alphaEnvSlow * (absAirL - envSlowL))
         envFastR = flushDenormal(envFastR + alphaEnvFast * (absAirR - envFastR))
         envSlowR = flushDenormal(envSlowR + alphaEnvSlow * (absAirR - envSlowR))
 
-        val transL = (envFastL - envSlowL).coerceIn(0.0, 0.35)
-        val transR = (envFastR - envSlowR).coerceIn(0.0, 0.35)
-        val tDrive = curTransientDrive
-        val artAirL = shelfAirL * (1.0 + transL * tDrive) + (0.025 * tDrive) * shelfAirL * absAirL
-        val artAirR = shelfAirR * (1.0 + transR * tDrive) + (0.025 * tDrive) * shelfAirR * absAirR
+        val transL = (envFastL - envSlowL).coerceIn(0.0, 0.30)
+        val transR = (envFastR - envSlowR).coerceIn(0.0, 0.30)
+        val tDrive = curTransientDrive * curAdaptiveAirScale
+        val artAirL = adaptedAirL * (1.0 + transL * tDrive) +
+            (0.018 * tDrive) * (adaptedAirL * absAirL) / (1.0 + 2.5 * absAirL)
+        val artAirR = adaptedAirR * (1.0 + transR * tDrive) +
+            (0.018 * tDrive) * (adaptedAirR * absAirR) / (1.0 + 2.5 * absAirR)
 
-        // Mid/Side Decomposition + Haas Inter-Aural Side Decorrelation (Feel the Wind 3D Width)
+        // Mid/Side Decomposition + Output-Device-Aware Haas 3D Stage
         val mMid = 0.5 * (cleanMidL + cleanMidR)
         val sMid = 0.5 * (cleanMidL - cleanMidR)
         val mAir = 0.5 * (artAirL + artAirR)
         val sAir = 0.5 * (artAirL - artAirR)
 
-        // Feed combined upper stereo side + subtle mid presence into Haas micro-delay ring buffer
+        val effMidWidth = 1.0 + (curMidWidth - 1.0) * curOutputSpatialScale
+        val effAirWidth = 1.0 + (curAirWidth - 1.0) * curOutputSpatialScale
+        val effHaasBlend = curHaasBlend * curOutputSpatialScale
+
         val hw = haasWritePos
         haasBuf[hw] = (sMid + sAir) + 0.18 * (mMid + mAir)
         haasWritePos = (hw + 1) and haasMask
-        val haasDelayed = haasBuf[(hw - haasDelaySamples) and haasMask] * curHaasBlend
+        val haasDelayed = haasBuf[(hw - haasDelaySamples) and haasMask] * effHaasBlend
 
-        val wideMidL = mMid + sMid * curMidWidth + haasDelayed * 0.55
-        val wideMidR = mMid - sMid * curMidWidth - haasDelayed * 0.55
+        val wideMidL = mMid + sMid * effMidWidth + haasDelayed * 0.55
+        val wideMidR = mMid - sMid * effMidWidth - haasDelayed * 0.55
 
-        val wideAirL = mAir * 1.10 + sAir * curAirWidth + haasDelayed * 0.75
-        val wideAirR = mAir * 1.10 - sAir * curAirWidth - haasDelayed * 0.75
+        val wideAirL = mAir * 1.06 + sAir * effAirWidth + haasDelayed * 0.72
+        val wideAirR = mAir * 1.06 - sAir * effAirWidth - haasDelayed * 0.72
 
         // -----------------------------------------------------------------
-        // STAGE 4: Open-Air Amphitheater Early Reflections ("Feel the Wind")
+        // STAGE 4: Open-Air Amphitheater Early Reflections
         // -----------------------------------------------------------------
         val refRawL = cleanMidL + artAirL * 0.85
         val refRawR = cleanMidR + artAirR * 0.85
@@ -646,7 +815,7 @@ class ZuneEffectAudioProcessor(
         delayBufR[wPos] = refLpStateR
         delayWritePos = (wPos + 1) and delayMask
 
-        val refGain = curReflectionGain
+        val refGain = curReflectionGain * curOutputSpatialScale
         val rTapL = (
             delayBufR[(wPos - tap1Samples) and delayMask] * 0.46 -
             delayBufL[(wPos - tap2Samples) and delayMask] * 0.34 +
@@ -673,7 +842,7 @@ class ZuneEffectAudioProcessor(
         apIdxR = if (apIdxR + 1 >= apLenR) 0 else apIdxR + 1
 
         // -----------------------------------------------------------------
-        // STAGE 5: Recombine at Full Dynamic Presence & Soft-Knee Ceiling
+        // STAGE 5: Recombine + Stereo-Linked True Envelope Limiter
         // -----------------------------------------------------------------
         val wetL = (anchoredLowL + wideMidL + wideAirL + apOutL) * curOutputGain
         val wetR = (anchoredLowR + wideMidR + wideAirR + apOutR) * curOutputGain
@@ -685,13 +854,27 @@ class ZuneEffectAudioProcessor(
         if (!mixedL.isFinite() || !mixedR.isFinite()) {
             // Self-heal immediately if any non-finite value ever enters the feedback network
             resetDspMemory()
-            stereoScratch[0] = softKneeLimit(inL)
-            stereoScratch[1] = softKneeLimit(inR)
+            stereoScratch[0] = safetyCeiling(inL)
+            stereoScratch[1] = safetyCeiling(inR)
             return stereoScratch
         }
 
-        stereoScratch[0] = softKneeLimit(mixedL)
-        stereoScratch[1] = softKneeLimit(mixedR)
+        // Stereo-linked attack/release envelope limiter preserves pure waveform shape & stereo center
+        val masterPeak = max(abs(mixedL), abs(mixedR))
+        val desiredMasterGain = if (masterPeak > MASTER_LIMITER_THRESHOLD) {
+            MASTER_LIMITER_THRESHOLD / masterPeak
+        } else {
+            1.0
+        }
+        val masterLimAlpha = if (desiredMasterGain < masterLimiterGain) {
+            alphaMasterLimAttack
+        } else {
+            alphaMasterLimRelease
+        }
+        masterLimiterGain += masterLimAlpha * (desiredMasterGain - masterLimiterGain)
+
+        stereoScratch[0] = safetyCeiling(mixedL * masterLimiterGain)
+        stereoScratch[1] = safetyCeiling(mixedR * masterLimiterGain)
         return stereoScratch
     }
 
@@ -701,61 +884,63 @@ class ZuneEffectAudioProcessor(
     }
 
     /**
-     * Transparent soft-knee anti-clipping limiter starting at `-0.9 dBFS` (`0.90`) and smoothly
-     * saturating toward `-0.18 dBFS` (`0.98`) so even Level 4 Mach3 Gale hits hard without digital
-     * clipping.
+     * Gentle emergency ceiling starting at `-0.53 dBFS` (`0.94`) and smoothly asymptoting at
+     * `-0.13 dBFS` (`0.985`). Because the true envelope limiters above hold sustained signals
+     * cleanly below `0.89`, this guardrail only catches single-sample sub-millisecond overshoots.
      */
-    private fun softKneeLimit(x: Double): Double {
+    private fun safetyCeiling(x: Double): Double {
         if (!x.isFinite()) return 0.0
         val ax = abs(x)
-        if (ax <= LIMITER_THRESHOLD) return x
-        val excess = (ax - LIMITER_THRESHOLD) / LIMITER_HEADROOM
-        val limited = LIMITER_THRESHOLD + LIMITER_HEADROOM * tanh(excess)
+        if (ax <= SAFETY_CEILING_THRESHOLD) return x
+        val excess = (ax - SAFETY_CEILING_THRESHOLD) / SAFETY_CEILING_HEADROOM
+        val limited = SAFETY_CEILING_THRESHOLD + SAFETY_CEILING_HEADROOM * tanh(excess)
         return if (x >= 0.0) limited else -limited
     }
 
     companion object {
         private const val TAG = "ZuneEffectDSP"
-        private const val LIMITER_THRESHOLD = 0.90
-        private const val LIMITER_HEADROOM = 0.08 // Asymptotic ceiling at 0.98 (-0.18 dBFS)
+        private const val LOW_BAND_LIMITER_THRESHOLD = 0.72
+        private const val MASTER_LIMITER_THRESHOLD = 0.89
+        private const val SAFETY_CEILING_THRESHOLD = 0.94
+        private const val SAFETY_CEILING_HEADROOM = 0.045 // Asymptotic ceiling at 0.985 (-0.13 dBFS)
 
         /**
-         * Two clean, distortion-free "Feel the Wind" profiles:
-         * - Level 1 (Zune Effect): Crisp open-air lift, natural stereo expansion, tight Mach3Bass punch
-         * - Level 2 (Zune Effect +): Deeper open-air 3D width, fuller clean sub-bass & BBE air shimmer
+         * Two clean, distortion-free adaptive profiles:
+         * - Level 1 (Zune Effect): Crisp open-air lift, natural stereo expansion, adaptive warm bass
+         * - Level 2 (Zune Effect +): Deeper 3D width, fuller adaptive sub-bass & silky air shimmer
          */
         private val LEVEL_PROFILES = listOf(
             LevelDspProfile(
                 level = 1,
-                subPeakGainDb = 2.8f,
-                lowShelfGainDb = 1.4f,
-                deMudCutDb = -1.0f,
+                subPeakGainDb = 2.6f,
+                lowShelfGainDb = 1.2f,
+                deMudCutDb = -1.1f,
                 presenceGainDb = 1.2f,
-                airShelfGainDb = 2.4f,
+                airShelfGainDb = 2.2f,
                 midStereoWidth = 1.38,
                 airStereoWidth = 1.55,
                 haasSideDelayMs = 0.65,
                 haasBlend = 0.30,
                 reflectionGain = 0.15,
-                transientDrive = 0.50,
-                bassHarmonicDrive = 0.045,
-                outputMakeupGain = 1.02
+                transientDrive = 0.46,
+                bassHarmonicDrive = 0.025,
+                outputMakeupGain = 1.00
             ),
             LevelDspProfile(
                 level = 2,
-                subPeakGainDb = 4.4f,
-                lowShelfGainDb = 2.2f,
-                deMudCutDb = -1.6f,
-                presenceGainDb = 2.0f,
-                airShelfGainDb = 3.8f,
-                midStereoWidth = 1.62,
-                airStereoWidth = 1.85,
-                haasSideDelayMs = 0.90,
-                haasBlend = 0.44,
-                reflectionGain = 0.22,
-                transientDrive = 0.72,
-                bassHarmonicDrive = 0.075,
-                outputMakeupGain = 1.04
+                subPeakGainDb = 4.0f,
+                lowShelfGainDb = 1.9f,
+                deMudCutDb = -1.7f,
+                presenceGainDb = 1.9f,
+                airShelfGainDb = 3.4f,
+                midStereoWidth = 1.60,
+                airStereoWidth = 1.82,
+                haasSideDelayMs = 0.88,
+                haasBlend = 0.42,
+                reflectionGain = 0.21,
+                transientDrive = 0.65,
+                bassHarmonicDrive = 0.040,
+                outputMakeupGain = 1.01
             )
         )
     }

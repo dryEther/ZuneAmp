@@ -81,7 +81,8 @@ data class UsbDacSignalSnapshot(
     val signalPathSummary: String = "Plex Stream → Android AudioFlinger → System Output",
     val usbHardwareInterfaceSummary: String = "No external USB Audio Class device detected",
     val availableOutputs: List<AudioOutputDeviceDescriptor> = emptyList(),
-    val selectedPreferredDeviceId: Int? = null
+    val selectedPreferredDeviceId: Int? = null,
+    val activeOutputAcousticProfile: AudioOutputAcousticProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC
 )
 
 /**
@@ -442,7 +443,11 @@ class UsbDacAudioRouter(
             signalPathSummary = signalSummary,
             usbHardwareInterfaceSummary = usbBusSummary,
             availableOutputs = descriptors,
-            selectedPreferredDeviceId = selectedPreferredDeviceId
+            selectedPreferredDeviceId = selectedPreferredDeviceId,
+            activeOutputAcousticProfile = mapOutputAcousticProfile(
+                deviceType = activeDescriptor?.deviceType,
+                productName = deviceName
+            )
         )
         _signalSnapshot.value = snapshot
         return snapshot
@@ -630,6 +635,32 @@ class UsbDacAudioRouter(
                 AudioFormat.ENCODING_DSD -> "Native DSD"
                 AudioFormat.ENCODING_IEC61937 -> "IEC61937 Bitstream"
                 else -> null
+            }
+        }
+        fun mapOutputAcousticProfile(
+            deviceType: Int?,
+            productName: String = ""
+        ): AudioOutputAcousticProfile {
+            val type = deviceType ?: return AudioOutputAcousticProfile.HEADPHONES_OR_DAC
+            val lowerName = productName.lowercase(Locale.US)
+            val looksLikeSpeakerOrCar = lowerName.contains("car") ||
+                lowerName.contains("auto") ||
+                lowerName.contains("speaker") ||
+                lowerName.contains("soundbar") ||
+                lowerName.contains("homepod") ||
+                lowerName.contains("sonos") ||
+                lowerName.contains("jbl")
+            return when {
+                type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                    type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ->
+                    AudioOutputAcousticProfile.BUILTIN_SPEAKER
+                type == AudioDeviceInfo.TYPE_HDMI ||
+                    type == AudioDeviceInfo.TYPE_HDMI_ARC ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_SPEAKER) ->
+                    AudioOutputAcousticProfile.EXTERNAL_SPEAKER_OR_CAR
+                isBluetoothAudioDeviceType(type) && looksLikeSpeakerOrCar ->
+                    AudioOutputAcousticProfile.EXTERNAL_SPEAKER_OR_CAR
+                else -> AudioOutputAcousticProfile.HEADPHONES_OR_DAC
             }
         }
     }

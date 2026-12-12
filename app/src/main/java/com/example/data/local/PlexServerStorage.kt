@@ -128,7 +128,7 @@ class PlexServerStorage(context: Context) {
                     name = obj.optString("name", "Plex Media Server"),
                     serverUrl = obj.optString("serverUrl", ""),
                     token = obj.optString("token", ""),
-                    selectedSectionIds = obj.optString("selectedSectionIds", "1"),
+                    selectedSectionIds = if (obj.has("selectedSectionIds")) obj.optString("selectedSectionIds", "") else "1",
                     availableSectionsJson = obj.optString("availableSectionsJson", "[]"),
                     isActive = if (!activeId.isNullOrBlank()) id == activeId else obj.optBoolean("isActive", false),
                     backgroundSyncEnabled = obj.optBoolean("backgroundSyncEnabled", true),

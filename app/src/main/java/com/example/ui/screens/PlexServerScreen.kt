@@ -151,6 +151,9 @@ fun PlexServerScreen(
     onRefresh: (() -> Unit)? = null,
     requestedCategory: SettingsCategory? = null,
     onConsumeRequestedCategory: () -> Unit = {},
+    appUpdateState: com.example.model.AppUpdateUiState? = null,
+    onCheckForAppUpdates: () -> Unit = {},
+    onOpenAppUpdateChangelog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -189,6 +192,11 @@ fun PlexServerScreen(
             msg.contains("unreachable", ignoreCase = true) ||
             msg.contains("Could not", ignoreCase = true) ||
             msg.contains("Unauthorized", ignoreCase = true)
+    }
+    val isWarningStatus = remember(statusMessage) {
+        val msg = statusMessage.orEmpty()
+        msg.contains("no music library", ignoreCase = true) ||
+            msg.contains("no music found", ignoreCase = true)
     }
 
     ZunePullToRefreshBox(
@@ -381,10 +389,10 @@ fun PlexServerScreen(
                             .fillMaxWidth()
                             .testTag("settings_status_banner"),
                         shape = RoundedCornerShape(16.dp),
-                        color = if (isErrorStatus && !isConnecting && !isIndexing) {
-                            ZunePink.copy(alpha = 0.16f)
-                        } else {
-                            ZuneSurfaceVariant
+                        color = when {
+                            isErrorStatus && !isConnecting && !isIndexing -> ZunePink.copy(alpha = 0.16f)
+                            isWarningStatus && !isConnecting && !isIndexing -> PlexGold.copy(alpha = 0.16f)
+                            else -> ZuneSurfaceVariant
                         }
                     ) {
                         Column(
@@ -405,8 +413,12 @@ fun PlexServerScreen(
                                     text = statusMessage?.takeIf { it.isNotBlank() }
                                         ?: if (isConnecting) "Connecting to Plex server…" else "Updating your music library…",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = if (isErrorStatus && !isConnecting && !isIndexing) ZunePink else ZuneTextPrimary,
-                                    fontWeight = if (isErrorStatus) FontWeight.Medium else FontWeight.Normal
+                                    color = when {
+                                        isErrorStatus && !isConnecting && !isIndexing -> ZunePink
+                                        isWarningStatus && !isConnecting && !isIndexing -> PlexGold
+                                        else -> ZuneTextPrimary
+                                    },
+                                    fontWeight = if (isErrorStatus || isWarningStatus) FontWeight.Medium else FontWeight.Normal
                                 )
                             }
                             if (isIndexing && estimatedTotalTracks > 0 && indexedCount > 0) {
@@ -509,7 +521,7 @@ fun PlexServerScreen(
             }
 
             // =====================================================================
-            // LOCK SCREEN & CONTROLS
+            // LOCK SCREEN & CONTROLS + APP UPDATES
             // =====================================================================
             if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.CONTROLS) {
                 item(key = "section_lock_screen_and_controls") {
@@ -522,6 +534,16 @@ fun PlexServerScreen(
                             } catch (_: Exception) {}
                         }
                     )
+                }
+
+                if (appUpdateState != null) {
+                    item(key = "section_app_updates") {
+                        com.example.ui.components.SettingsAppUpdatesCard(
+                            updateState = appUpdateState,
+                            onCheckForUpdates = onCheckForAppUpdates,
+                            onOpenChangelog = onOpenAppUpdateChangelog
+                        )
+                    }
                 }
             }
         }

@@ -17,7 +17,18 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 /**
- * Shared lock-free coordinator holding the active [ParametricEqConfig] and Bit-Perfect bypass state.
+ * Acoustic category of the currently active audio output sink used to adapt Zune Effect
+ * low-end extension and spatial width cleanly without distorting tiny speakers or car cabins.
+ */
+enum class AudioOutputAcousticProfile {
+    HEADPHONES_OR_DAC,
+    EXTERNAL_SPEAKER_OR_CAR,
+    BUILTIN_SPEAKER
+}
+
+/**
+ * Shared lock-free coordinator holding the active [ParametricEqConfig], Bit-Perfect bypass state,
+ * and active [AudioOutputAcousticProfile].
  *
  * Each ExoPlayer deck (primary player and seamless ABR standby deck) creates its own isolated
  * [ParametricEqAudioProcessor] instance bound to this controller so per-stream biquad delay lines
@@ -30,7 +41,8 @@ class ParametricEqDspController {
         val revision: Long,
         val config: ParametricEqConfig,
         val zuneEffectLevel: Int,
-        val bypassedByBitPerfect: Boolean
+        val bypassedByBitPerfect: Boolean,
+        val outputProfile: AudioOutputAcousticProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC
     ) {
         val zuneEffectEnabled: Boolean
             get() = zuneEffectLevel > 0
@@ -41,7 +53,8 @@ class ParametricEqDspController {
         revision = 0L,
         config = ParametricEqConfig(),
         zuneEffectLevel = 0,
-        bypassedByBitPerfect = false
+        bypassedByBitPerfect = false,
+        outputProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC
     )
         private set
 
@@ -49,7 +62,8 @@ class ParametricEqDspController {
     fun update(
         config: ParametricEqConfig,
         bypassedByBitPerfect: Boolean,
-        zuneEffectLevel: Int = currentSnapshot.zuneEffectLevel
+        zuneEffectLevel: Int = currentSnapshot.zuneEffectLevel,
+        outputProfile: AudioOutputAcousticProfile = currentSnapshot.outputProfile
     ) {
         val clampedLevel = zuneEffectLevel.coerceIn(0, 2)
         val nextRev = currentSnapshot.revision + 1L
@@ -57,7 +71,8 @@ class ParametricEqDspController {
             revision = nextRev,
             config = if (clampedLevel > 0 && config.enabled) config.copy(enabled = false) else config,
             zuneEffectLevel = clampedLevel,
-            bypassedByBitPerfect = bypassedByBitPerfect
+            bypassedByBitPerfect = bypassedByBitPerfect,
+            outputProfile = outputProfile
         )
     }
 
