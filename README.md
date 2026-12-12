@@ -14,9 +14,9 @@
 **A Zune HD–inspired audiophile music player for Plex and Plexamp.**  
 *Iconic panoramic typography, touch-reactive backdrops, bit-perfect USB DAC audio, 8-band Graphical PEQ, The Zune Effect, glitch-free adaptive streaming, and a built-in custom pack market.*
 
-[![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v74.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v74.0/ZuneAmp-v74.0.apk)
+[![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v75.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk)
 
-[**Direct APK Download (v74.0)**](https://github.com/dryEther/ZuneAmp/releases/download/v74.0/ZuneAmp-v74.0.apk) &nbsp;•&nbsp; [**All Releases**](https://github.com/dryEther/ZuneAmp/releases) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
+[**Direct APK Download (v75.0)**](https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk) &nbsp;•&nbsp; [**All Releases**](https://github.com/dryEther/ZuneAmp/releases) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
 
 </div>
 
@@ -125,9 +125,9 @@ app/src/main/java/com/example/
 
 Don't want to compile the project yourself? Download the pre-built Android APK directly:
 
-- [**Download `ZuneAmp-v74.0.apk`**](https://github.com/dryEther/ZuneAmp/releases/download/v74.0/ZuneAmp-v74.0.apk) *(Android 7.0+)*
+- [**Download `ZuneAmp-v75.0.apk`**](https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk) *(Android 7.0+)*
 
-1. Tap the link above on your Android phone, tablet, or DAP to download **`ZuneAmp-v74.0.apk`**.
+1. Tap the link above on your Android phone, tablet, or DAP to download **`ZuneAmp-v75.0.apk`**.
 2. Open the downloaded APK to install it (allow installation from your browser/file manager if prompted).
 3. Launch **ZuneAmp**, sign in with your Plex account, and enjoy your music library.
 4. Stay current automatically — ZuneAmp checks GitHub Releases once a day (and anytime from **Settings → App Updates**) to preview release notes and open new downloads in your browser.
