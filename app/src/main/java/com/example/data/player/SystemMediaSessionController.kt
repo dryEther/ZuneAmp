@@ -94,7 +94,8 @@ class SystemMediaSessionController(
     private val onStopPlayback: () -> Unit,
     private val onSkipToQueueIndex: ((Int) -> Unit)? = null,
     private val onDuckVolume: ((Boolean) -> Unit)? = null,
-    private val onPlayTrackFromSearch: ((String) -> Boolean)? = null
+    private val onPlayTrackFromSearch: ((String) -> Boolean)? = null,
+    private val onPlayAutoResolution: ((AutoPlayResolution) -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val notificationManager =
@@ -111,8 +112,15 @@ class SystemMediaSessionController(
     private var localHasAudioFocus: Boolean = false
     private var localIsDucked: Boolean = false
     private var localResumeOnFocusGain: Boolean = false
+    @Volatile
+    private var isHandingOffAudioFocusToService: Boolean = false
+    @Volatile
+    private var activeFocusOwnerIsService: Boolean = false
 
     private val fallbackAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        // Once ZuneMediaSessionService owns audio focus (or during handoff), ignore any stale
+        // AUDIOFOCUS_LOSS delivered to the superseded fallback listener so first-tap playback never auto-pauses.
+        if (isHandingOffAudioFocusToService || activeFocusOwnerIsService) return@OnAudioFocusChangeListener
         handleDirectAudioFocusChange(focusChange)
     }
 
@@ -146,6 +154,21 @@ class SystemMediaSessionController(
     private var lastMetadataSignature: String = ""
     private var lastExtrasSignature: String = ""
     private var cachedSessionExtras: Bundle = Bundle()
+    @Volatile
+    private var autoBrowseSnapshot: AutoBrowseSnapshot = AutoBrowseSnapshot()
+
+    fun updateAutoBrowseSnapshot(snapshot: AutoBrowseSnapshot) {
+        autoBrowseSnapshot = snapshot
+        attachedService?.notifyLibraryBrowseTreeUpdated()
+    }
+
+    private fun mergedAutoBrowseSnapshot(): AutoBrowseSnapshot {
+        val state = lastPlaybackState
+        return autoBrowseSnapshot.copy(
+            currentTrack = state.currentTrack ?: autoBrowseSnapshot.currentTrack,
+            queue = state.queue.ifEmpty { autoBrowseSnapshot.queue }
+        )
+    }
 
     val sessionCallback = object : MediaSession.Callback() {
         override fun onPlay() {
@@ -209,6 +232,13 @@ class SystemMediaSessionController(
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
             if (mediaId.isNullOrBlank()) return
             requestAudioFocus()
+            val merged = mergedAutoBrowseSnapshot()
+            val autoResolution = AndroidAutoBrowseTree.resolvePlayRequest(mediaId, merged)
+            if (autoResolution != null && onPlayAutoResolution != null) {
+                recordRemoteCommand(autoResolution.label)
+                onPlayAutoResolution.invoke(autoResolution)
+                return
+            }
             val queue = lastPlaybackState.queue
             val matchedIndex = queue.indexOfFirst {
                 it.ratingKey == mediaId || it.id == mediaId
@@ -708,17 +738,20 @@ class SystemMediaSessionController(
 
     /**
      * Builds the browseable `MediaBrowser.MediaItem` list for `ZuneMediaSessionService.onLoadChildren`
-     * so Wear OS devices and Android system media browsers can inspect and play tracks in the queue.
+     * so Android Auto, Wear OS, and Android system media browsers can browse Recently Added,
+     * Quick Mixes, Playlists, Artists, and the live Play Queue.
      */
     fun buildBrowserMediaItems(parentId: String): List<MediaBrowser.MediaItem> {
+        val merged = mergedAutoBrowseSnapshot()
+        val nodes = AndroidAutoBrowseTree.buildChildren(parentId, merged)
+        if (nodes.isNotEmpty()) {
+            return nodes.map { node -> ZuneMediaSessionService.buildAutoMediaItem(node) }
+        }
         val state = lastPlaybackState
         val tracksToExpose = when (parentId) {
-            ZuneMediaSessionService.MEDIA_RECENT_ROOT_ID -> {
-                listOfNotNull(state.currentTrack)
-            }
-            else -> {
-                state.queue.ifEmpty { listOfNotNull(state.currentTrack) }
-            }
+            ZuneMediaSessionService.MEDIA_RECENT_ROOT_ID -> listOfNotNull(state.currentTrack)
+            ZuneMediaSessionService.MEDIA_QUEUE_ROOT_ID -> state.queue.ifEmpty { listOfNotNull(state.currentTrack) }
+            else -> emptyList()
         }
         return tracksToExpose.take(MAX_SESSION_QUEUE_ITEMS).mapIndexed { index, trk ->
             ZuneMediaSessionService.buildMediaItem(
@@ -866,13 +899,13 @@ class SystemMediaSessionController(
     private fun resolveOrGenerateArtwork(track: Track): Bitmap {
         val thumbUrl = track.thumbUrl.trim()
         if (thumbUrl.isNotEmpty()) {
-            artworkCache.get(thumbUrl)?.let { return it }
+            artworkCache.get(thumbUrl)?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { return it }
             if (thumbUrl.startsWith("http://") || thumbUrl.startsWith("https://")) {
                 fetchRemoteArtworkAsync(thumbUrl)
             }
         }
         val fallbackKey = "zune_fallback:${track.album.ifBlank { track.title }}:${track.artist}"
-        artworkCache.get(fallbackKey)?.let { return it }
+        artworkCache.get(fallbackKey)?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { return it }
         val generated = generateZuneMetroArtworkBitmap(track.title, track.artist, track.album)
         artworkCache.put(fallbackKey, generated)
         return generated
@@ -880,19 +913,28 @@ class SystemMediaSessionController(
 
     private fun fetchRemoteArtworkAsync(thumbUrl: String) {
         if (artworkLoadJob?.isActive == true) return
+        val cleanUrl = thumbUrl.trim()
+        if (cleanUrl.isBlank()) return
         artworkLoadJob = scope.launch(Dispatchers.IO) {
             try {
-                val request = Request.Builder().url(thumbUrl).build()
+                val request = Request.Builder().url(cleanUrl).build()
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use
-                    val bytes = response.body?.bytes() ?: return@use
+                    val body = response.body ?: return@use
+                    val contentLen = body.contentLength()
+                    if (contentLen > 16L * 1024L * 1024L) return@use
+                    val bytes = body.bytes()
+                    if (bytes.isEmpty() || bytes.size > 16 * 1024 * 1024) return@use
                     val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+                    val outW = boundsOpts.outWidth
+                    val outH = boundsOpts.outHeight
+                    if (outW <= 0 || outH <= 0 || outW > 16384 || outH > 16384) return@use
                     var sampleSize = 1
                     val targetDim = 256
-                    if (boundsOpts.outHeight > targetDim || boundsOpts.outWidth > targetDim) {
-                        val halfHeight = boundsOpts.outHeight / 2
-                        val halfWidth = boundsOpts.outWidth / 2
+                    if (outH > targetDim || outW > targetDim) {
+                        val halfHeight = outH / 2
+                        val halfWidth = outW / 2
                         while ((halfHeight / sampleSize) >= targetDim && (halfWidth / sampleSize) >= targetDim) {
                             sampleSize *= 2
                         }
@@ -901,14 +943,16 @@ class SystemMediaSessionController(
                         inSampleSize = sampleSize
                         inPreferredConfig = Bitmap.Config.RGB_565
                     }
-                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return@use
-                    artworkCache.put(thumbUrl, decoded)
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                        ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                        ?: return@use
+                    artworkCache.put(cleanUrl, decoded)
                     launch(Dispatchers.Main) {
                         lastNotifiedSignature = ""
                         syncState(lastPlaybackState, lastSettings)
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 
@@ -956,7 +1000,30 @@ class SystemMediaSessionController(
     fun requestAudioFocus(): Boolean {
         val service = attachedService
         if (service != null) {
-            val granted = service.requestPlaybackAudioFocus()
+            // If we previously acquired focus via the local fallback AudioFocusRequest before
+            // ZuneMediaSessionService finished attaching, abandon that local request FIRST while
+            // suppressing fallbackAudioFocusChangeListener so Android AudioManager does NOT fire
+            // a self-inflicted AUDIOFOCUS_LOSS that pauses the very track we just started!
+            val am = audioManager
+            val hadLocalRequest = localAudioFocusRequest != null || (!activeFocusOwnerIsService && localHasAudioFocus)
+            isHandingOffAudioFocusToService = true
+            activeFocusOwnerIsService = true
+            if (hadLocalRequest && am != null) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        localAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        am.abandonAudioFocus(fallbackAudioFocusChangeListener)
+                    }
+                } catch (_: Exception) {}
+                localAudioFocusRequest = null
+            }
+            val granted = try {
+                service.requestPlaybackAudioFocus()
+            } finally {
+                isHandingOffAudioFocusToService = false
+            }
             localHasAudioFocus = granted
             localIsDucked = false
             localResumeOnFocusGain = false
@@ -971,6 +1038,7 @@ class SystemMediaSessionController(
 
         val am = audioManager
         if (am == null) {
+            activeFocusOwnerIsService = false
             localHasAudioFocus = true
             _sessionSnapshot.value = _sessionSnapshot.value.copy(
                 hasAudioFocus = true,
@@ -981,7 +1049,13 @@ class SystemMediaSessionController(
             return true
         }
 
+        // Short-circuit if we already hold local audio focus on this fallback listener
+        if (!activeFocusOwnerIsService && localHasAudioFocus && localAudioFocusRequest != null) {
+            return true
+        }
+
         return try {
+            activeFocusOwnerIsService = false
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = localAudioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(playbackAudioAttributes)
@@ -1025,6 +1099,8 @@ class SystemMediaSessionController(
         localHasAudioFocus = false
         localIsDucked = false
         localResumeOnFocusGain = false
+        activeFocusOwnerIsService = false
+        isHandingOffAudioFocusToService = false
         onDuckVolume?.invoke(false)
         attachedService?.abandonPlaybackAudioFocus()
         val am = audioManager
@@ -1032,6 +1108,7 @@ class SystemMediaSessionController(
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     localAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                    localAudioFocusRequest = null
                 } else {
                     @Suppress("DEPRECATION")
                     am.abandonAudioFocus(fallbackAudioFocusChangeListener)

@@ -6,17 +6,31 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,8 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.Album
+import com.example.model.Artist
 import com.example.model.PivotSection
 import com.example.model.PlaybackSettings
 import com.example.model.Track
@@ -42,6 +63,8 @@ import com.example.ui.animation.resolveZuneScreenDestination
 import com.example.ui.animation.zuneScreenNavigationTransition
 import com.example.ui.components.AtmosphereVisualOverlay
 import com.example.ui.components.PlaybackSettingsSheet
+import com.example.ui.components.ZuneAdaptiveLayoutInfo
+import com.example.ui.components.ZuneAdaptiveNavigationRail
 import com.example.ui.components.ZuneMiniPlayer
 import com.example.ui.components.ZuneSwipeablePivot
 import com.example.ui.screens.AlbumDetailScreen
@@ -56,6 +79,9 @@ import com.example.ui.screens.RecentlyAddedScreen
 import com.example.ui.screens.SongsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ZuneDarkBackground
+import com.example.ui.theme.ZunePink
+import com.example.ui.theme.ZuneSurface
+import com.example.ui.theme.ZuneWhite
 import com.example.viewmodel.ZuneViewModel
 
 import android.view.View
@@ -95,22 +121,17 @@ fun ComponentActivity.getComposeUiCompositionStrategy(): ComposeUiCompositionStr
 }
 
 private fun applyOptimizedCompositionStrategyRecursively(view: View) {
+    if (view is android.webkit.WebView) return
     if (view is AbstractComposeView) {
         view.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         view.setLayerType(View.LAYER_TYPE_NONE, null)
+        // Do not recurse into Compose's internal AndroidComposeView / AndroidViewHolder / WebView hierarchy
+        return
     }
     if (view is ViewGroup) {
-        view.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
-            override fun onChildViewAdded(parent: View?, child: View?) {
-                if (child != null) {
-                    applyOptimizedCompositionStrategyRecursively(child)
-                }
-            }
-
-            override fun onChildViewRemoved(parent: View?, child: View?) {}
-        })
         for (i in 0 until view.childCount) {
-            applyOptimizedCompositionStrategyRecursively(view.getChildAt(i))
+            val child = view.getChildAt(i) ?: continue
+            applyOptimizedCompositionStrategyRecursively(child)
         }
     }
 }
@@ -199,6 +220,11 @@ fun ZuneApp(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val libraryDistributionDigest by viewModel.libraryDistributionDigest.collectAsStateWithLifecycle()
     val lastGeneratedAiPlaylist by viewModel.lastGeneratedAiPlaylist.collectAsStateWithLifecycle()
+    val lastSonicSageBundle by viewModel.lastSonicSageBundle.collectAsStateWithLifecycle()
+    val smartPlaylists by viewModel.smartPlaylists.collectAsStateWithLifecycle()
+    val isRefreshingSmartPlaylists by viewModel.isRefreshingSmartPlaylists.collectAsStateWithLifecycle()
+    val sonicAdventureResult by viewModel.sonicAdventureResult.collectAsStateWithLifecycle()
+    val isBuildingSonicAdventure by viewModel.isBuildingSonicAdventure.collectAsStateWithLifecycle()
     val isGeneratingAiPlaylist by viewModel.isGeneratingAiPlaylist.collectAsStateWithLifecycle()
     val isTestingAiProvider by viewModel.isTestingAiProvider.collectAsStateWithLifecycle()
     val aiProviderTestStatus by viewModel.aiProviderTestStatus.collectAsStateWithLifecycle()
@@ -219,6 +245,7 @@ fun ZuneApp(
     val plexPinCode by viewModel.plexPinCode.collectAsStateWithLifecycle()
     val availableMusicSections by viewModel.availableMusicSections.collectAsStateWithLifecycle()
     val playbackSettings by viewModel.playbackSettings.collectAsStateWithLifecycle()
+    val savedDeviceAudioProfiles by viewModel.savedDeviceAudioProfiles.collectAsStateWithLifecycle()
     val mediaSessionSnapshot by viewModel.mediaSessionSnapshot.collectAsStateWithLifecycle()
     val usbDacSnapshot by viewModel.usbDacSnapshot.collectAsStateWithLifecycle()
     val atmosphereSnapshot by viewModel.atmosphereSnapshot.collectAsStateWithLifecycle()
@@ -236,6 +263,9 @@ fun ZuneApp(
     val requestedSettingsCategory by viewModel.requestedSettingsCategory.collectAsStateWithLifecycle()
     val customizationPacksSnapshot by viewModel.customizationPacksSnapshot.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val queueActionFeedback by viewModel.queueActionFeedback.collectAsStateWithLifecycle()
+    val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsStateWithLifecycle()
+    val isHealingServerRoute by viewModel.isHealingServerRoute.collectAsStateWithLifecycle()
     var showPlaybackSettings by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
@@ -391,11 +421,15 @@ fun ZuneApp(
         containerColor = ZuneDarkBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            val adaptiveLayout = remember(maxWidth, maxHeight) {
+                ZuneAdaptiveLayoutInfo.fromConstraints(maxWidth, maxHeight)
+            }
+
             val activeDestination = remember(
                 isNowPlayingExpanded,
                 rootPlayback.currentTrack?.id,
@@ -410,381 +444,550 @@ fun ZuneApp(
                 )
             }
 
-            AnimatedContent(
-                targetState = activeDestination,
-                contentKey = { it.screenKey },
-                transitionSpec = { zuneScreenNavigationTransition(this) },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(),
-                label = "zune_screen_navigation"
-            ) { destination ->
-                when (destination) {
-                    is ZuneScreenDestination.NowPlaying -> {
-                        IsolatedNowPlayingDestination(
-                            fallbackTrack = destination.track,
-                            viewModel = viewModel,
-                            playlists = playlists,
-                            currentArtistBackdropUrl = currentArtistBackdropUrl,
-                            playbackSettings = playbackSettings,
-                            usbDacSnapshot = usbDacSnapshot,
-                            atmosphereSnapshot = atmosphereSnapshot,
-                            activeDownloads = activeDownloads
+            val renderAlbumDetail: @Composable (Album) -> Unit = { activeAlbum ->
+                AlbumDetailScreen(
+                    album = activeAlbum,
+                    allTracks = effectiveAllTracks,
+                    onBack = { viewModel.selectAlbum(null) },
+                    onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                    onPlayNext = { viewModel.enqueuePlayNext(it) },
+                    onAddToQueue = { viewModel.addToQueue(it) },
+                    onArtistClick = { artistName ->
+                        viewModel.navigateToArtistByName(artistName, activeAlbum.thumbUrl)
+                    },
+                    onTogglePin = {
+                        viewModel.togglePin(
+                            itemId = "album:${activeAlbum.id}",
+                            type = "ALBUM",
+                            title = activeAlbum.title,
+                            subtitle = activeAlbum.artist,
+                            thumbUrl = activeAlbum.thumbUrl,
+                            colorHex = 0xFFEC008C
                         )
-                    }
+                    },
+                    onToggleFavoriteAlbum = {
+                        viewModel.toggleFavoriteAlbum(activeAlbum)
+                    },
+                    onRateAlbum = { alb, rating ->
+                        viewModel.rateAlbum(alb, rating)
+                    },
+                    onRateTrack = { trk, rating ->
+                        viewModel.rateTrack(trk, rating)
+                    },
+                    onPrefetchAlbumLyrics = {
+                        viewModel.prefetchLyricsForAlbum(activeAlbum)
+                    },
+                    isPrefetchingLyrics = isPrefetchingLyrics,
+                    lyricsPrefetchStatusMessage = lyricsPrefetchStatusMessage,
+                    downloadedTrackIds = downloadedTracks.keys,
+                    activeDownloadIds = activeDownloads.keys,
+                    onDownloadTrack = { viewModel.downloadTrack(it) },
+                    onDownloadAlbum = { alb, trks -> viewModel.downloadAlbum(alb, trks) },
+                    onRemoveDownload = { viewModel.removeDownload(it) },
+                    isRefreshing = isRefreshingPage,
+                    onRefresh = { viewModel.refreshPageContent() },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                )
+            }
 
-                    is ZuneScreenDestination.AlbumDetail -> {
-                        val activeAlbum = selectedAlbum?.takeIf { it.id == destination.album.id } ?: destination.album
-                        AlbumDetailScreen(
-                            album = activeAlbum,
-                            allTracks = effectiveAllTracks,
-                            onBack = { viewModel.selectAlbum(null) },
-                            onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
-                            onTogglePin = {
-                                viewModel.togglePin(
-                                    itemId = "album:${activeAlbum.id}",
-                                    type = "ALBUM",
-                                    title = activeAlbum.title,
-                                    subtitle = activeAlbum.artist,
-                                    thumbUrl = activeAlbum.thumbUrl,
-                                    colorHex = 0xFFEC008C
-                                )
-                            },
-                            onToggleFavoriteAlbum = {
-                                viewModel.toggleFavoriteAlbum(activeAlbum)
-                            },
-                            onPrefetchAlbumLyrics = {
-                                viewModel.prefetchLyricsForAlbum(activeAlbum)
-                            },
-                            isPrefetchingLyrics = isPrefetchingLyrics,
-                            lyricsPrefetchStatusMessage = lyricsPrefetchStatusMessage,
-                            downloadedTrackIds = downloadedTracks.keys,
-                            activeDownloadIds = activeDownloads.keys,
-                            onDownloadTrack = { viewModel.downloadTrack(it) },
-                            onDownloadAlbum = { alb, trks -> viewModel.downloadAlbum(alb, trks) },
-                            onRemoveDownload = { viewModel.removeDownload(it) },
-                            isRefreshing = isRefreshingPage,
-                            onRefresh = { viewModel.refreshPageContent() },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
+            val renderArtistDetail: @Composable (Artist) -> Unit = { activeArtist ->
+                ArtistDetailScreen(
+                    artist = activeArtist,
+                    allAlbums = albums,
+                    allTracks = effectiveAllTracks,
+                    onBack = { viewModel.selectArtist(null) },
+                    onAlbumSelected = { viewModel.selectAlbum(it) },
+                    onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                    onPlayNext = { viewModel.enqueuePlayNext(it) },
+                    onAddToQueue = { viewModel.addToQueue(it) },
+                    onTogglePin = {
+                        viewModel.togglePin(
+                            itemId = "artist:${activeArtist.id}",
+                            type = "ARTIST",
+                            title = activeArtist.name,
+                            subtitle = "${activeArtist.albumCount} albums",
+                            thumbUrl = activeArtist.thumbUrl,
+                            colorHex = 0xFF00C7FF
                         )
-                    }
+                    },
+                    onRateArtist = { art, rating ->
+                        viewModel.rateArtist(art, rating)
+                    },
+                    onRateTrack = { trk, rating ->
+                        viewModel.rateTrack(trk, rating)
+                    },
+                    playbackSettings = playbackSettings,
+                    isTransitioning = rootPlayback.isTransitioning,
+                    isRefreshing = isRefreshingPage,
+                    onRefresh = { viewModel.refreshPageContent() },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                )
+            }
 
-                    is ZuneScreenDestination.ArtistDetail -> {
-                        val activeArtist = selectedArtist?.takeIf { it.id == destination.artist.id } ?: destination.artist
-                        ArtistDetailScreen(
-                            artist = activeArtist,
-                            allAlbums = albums,
-                            allTracks = effectiveAllTracks,
-                            onBack = { viewModel.selectArtist(null) },
-                            onAlbumSelected = { viewModel.selectAlbum(it) },
-                            onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
-                            onTogglePin = {
-                                viewModel.togglePin(
-                                    itemId = "artist:${activeArtist.id}",
-                                    type = "ARTIST",
-                                    title = activeArtist.name,
-                                    subtitle = "${activeArtist.albumCount} albums",
-                                    thumbUrl = activeArtist.thumbUrl,
-                                    colorHex = 0xFF00C7FF
-                                )
-                            },
-                            playbackSettings = playbackSettings,
-                            isTransitioning = rootPlayback.isTransitioning,
-                            isRefreshing = isRefreshingPage,
-                            onRefresh = { viewModel.refreshPageContent() },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
-                        )
-                    }
-
-                    ZuneScreenDestination.PivotHub -> {
-                        ZuneSwipeablePivot(
-                            pagerState = pagerState,
-                            onSectionSelected = { viewModel.setSection(it) },
-                            playbackSettings = playbackSettings,
-                            onOpenPlaybackSettings = { showPlaybackSettings = true },
-                            onToggleSkinMode = { viewModel.toggleSkinMode() },
-                            headerModifier = Modifier.statusBarsPadding()
-                        ) { section ->
-                            when (section) {
-                                PivotSection.MUSIC -> {
-                                    MusicHomeScreen(
-                                        serverConfig = serverConfig,
-                                        pinnedItems = pinnedItems,
-                                        quickMixes = quickMixes,
-                                        allTracks = effectiveAllTracks,
-                                        allAlbums = albums,
-                                        allArtists = artists,
-                                        playlists = playlists,
-                                        favoriteTracks = favoriteTracks,
-                                        recentlyAddedAlbums = recentlyAddedAlbums,
-                                        recentlyAddedTracks = recentlyAddedTracks,
-                                        recentlyPlayedTracks = recentlyPlayedTracks,
-                                        history = playHistory,
-                                        cachedMetadataCount = cachedMetadataCount,
-                                        isOfflineBrowseMode = isOfflineBrowseMode,
-                                        cachedRecentlyPlayedAlbums = cachedRecentlyPlayedAlbums,
-                                        cachedRecentlyPlayedArtists = cachedRecentlyPlayedArtists,
-                                        onToggleOfflineBrowse = { viewModel.toggleOfflineBrowseMode() },
-                                        onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
-                                        onNavigateSection = { viewModel.setSection(it) },
-                                        onSelectAlbum = { viewModel.selectAlbum(it) },
-                                        onSelectArtist = { viewModel.selectArtist(it) },
-                                        onUnpin = {
-                                            viewModel.togglePin(it, "", "", "", "", 0L)
-                                        },
-                                        activeDjMode = playbackSettings.djMode,
-                                        onSelectDjMode = { mode ->
-                                            viewModel.setDjMode(mode)
-                                            if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
-                                                viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
-                                            }
-                                        },
-                                        selectedAtmosphere = playbackSettings.selectedAtmosphere,
-                                        onSelectAtmosphere = { atm ->
-                                            viewModel.updatePlaybackSettings(
-                                                playbackSettings.copy(selectedAtmosphere = atm)
-                                            )
-                                        },
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.MUSIC) },
-                                        appUpdateState = appUpdateState,
-                                        onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() },
-                                        onDismissAppUpdateBanner = { viewModel.dismissAppUpdateBannerForCurrentVersion() }
+            val renderPivotHub: @Composable () -> Unit = {
+                ZuneSwipeablePivot(
+                    pagerState = pagerState,
+                    onSectionSelected = { viewModel.setSection(it) },
+                    playbackSettings = playbackSettings,
+                    onOpenPlaybackSettings = { showPlaybackSettings = true },
+                    onToggleSkinMode = { viewModel.toggleSkinMode() },
+                    headerModifier = Modifier.statusBarsPadding()
+                ) { section ->
+                    when (section) {
+                        PivotSection.MUSIC -> {
+                            MusicHomeScreen(
+                                serverConfig = serverConfig,
+                                pinnedItems = pinnedItems,
+                                quickMixes = quickMixes,
+                                allTracks = effectiveAllTracks,
+                                allAlbums = albums,
+                                allArtists = artists,
+                                playlists = playlists,
+                                favoriteTracks = favoriteTracks,
+                                recentlyAddedAlbums = recentlyAddedAlbums,
+                                recentlyAddedTracks = recentlyAddedTracks,
+                                recentlyPlayedTracks = recentlyPlayedTracks,
+                                history = playHistory,
+                                cachedMetadataCount = cachedMetadataCount,
+                                isOfflineBrowseMode = isOfflineBrowseMode,
+                                cachedRecentlyPlayedAlbums = cachedRecentlyPlayedAlbums,
+                                cachedRecentlyPlayedArtists = cachedRecentlyPlayedArtists,
+                                onToggleOfflineBrowse = { viewModel.toggleOfflineBrowseMode() },
+                                onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                                onPlayNext = { viewModel.enqueuePlayNext(it) },
+                                onAddToQueue = { viewModel.addToQueue(it) },
+                                onNavigateSection = { viewModel.setSection(it) },
+                                onSelectAlbum = { viewModel.selectAlbum(it) },
+                                onSelectArtist = { viewModel.selectArtist(it) },
+                                onUnpin = {
+                                    viewModel.togglePin(it, "", "", "", "", 0L)
+                                },
+                                activeDjMode = playbackSettings.djMode,
+                                onSelectDjMode = { mode ->
+                                    viewModel.setDjMode(mode)
+                                    if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
+                                        viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
+                                    }
+                                },
+                                selectedAtmosphere = playbackSettings.selectedAtmosphere,
+                                onSelectAtmosphere = { atm ->
+                                    viewModel.updatePlaybackSettings(
+                                        playbackSettings.copy(selectedAtmosphere = atm)
                                     )
-                                }
-                                PivotSection.RECENTLY_ADDED -> {
-                                    RecentlyAddedScreen(
-                                        recentlyAddedAlbums = recentlyAddedAlbums,
-                                        allAlbums = albums,
-                                        recentlyAddedTracks = recentlyAddedTracks,
-                                        isOfflineBrowseMode = isOfflineBrowseMode,
-                                        onAlbumSelected = { viewModel.selectAlbum(it) },
-                                        onPlayAlbum = { viewModel.playAlbum(it) },
-                                        onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
-                                        onRescanLibrary = if (serverConfig.isConnected || activeAccount != null) {
-                                            { viewModel.triggerQuickDeltaSync(manualUserRequest = true) }
-                                        } else null,
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.RECENTLY_ADDED) }
-                                    )
-                                }
-                                PivotSection.ARTISTS -> {
-                                    ArtistsScreen(
-                                        artists = artists,
-                                        albums = albums,
-                                        tracks = effectiveAllTracks,
-                                        onArtistSelected = { viewModel.selectArtist(it) },
-                                        onStartArtistRadio = { artist ->
-                                            val artistTracks = effectiveAllTracks.filter {
-                                                it.artist.contains(artist.name, ignoreCase = true)
-                                            }.shuffled().ifEmpty { effectiveAllTracks.shuffled().take(20) }
-                                            if (artistTracks.isNotEmpty()) {
-                                                viewModel.playTrack(artistTracks.first(), artistTracks)
-                                            }
-                                        },
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.ARTISTS) }
-                                    )
-                                }
-                                PivotSection.ALBUMS -> {
-                                    AlbumsScreen(
-                                        albums = albums,
-                                        recentlyAddedAlbums = recentlyAddedAlbums,
-                                        onAlbumSelected = { viewModel.selectAlbum(it) },
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.ALBUMS) }
-                                    )
-                                }
-                                PivotSection.SONGS -> {
-                                    SongsScreen(
-                                        tracks = effectiveAllTracks,
-                                        recentlyAddedTracks = recentlyAddedTracks,
-                                        recentlyPlayedTracks = recentlyPlayedTracks,
-                                        searchQuery = searchQuery,
-                                        currentTrackId = rootPlayback.currentTrack?.id,
-                                        isPlaying = rootPlayback.isPlaying,
-                                        isIndexing = isIndexing,
-                                        indexedCount = indexedCount,
-                                        estimatedTotalTracks = estimatedTotalTracks,
-                                        hasMoreTracks = hasMoreTracks,
-                                        isLoadingDelta = isLoadingDelta,
-                                        statusMessage = connectionStatusMessage,
-                                        onLoadMoreDelta = { viewModel.loadMoreTracksDelta() },
-                                        onJumpToLetter = { viewModel.jumpToLetter(it) },
-                                        onRescanLibrary = if (serverConfig.isConnected || activeAccount != null) {
-                                            { viewModel.triggerQuickDeltaSync(manualUserRequest = true) }
-                                        } else null,
-                                        onSearchQueryChange = { viewModel.setSearchQuery(it) },
-                                        onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
-                                        onSmartShuffle = { viewModel.playSmartShuffle(it) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                        activeDjMode = playbackSettings.djMode,
-                                        onSelectDjMode = { mode ->
-                                            viewModel.setDjMode(mode)
-                                            if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
-                                                viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
-                                            }
-                                        },
-                                        playlists = playlists,
-                                        onAddTrackToPlaylist = { plId, trk ->
-                                            viewModel.addTrackToPlaylist(plId, trk)
-                                        },
-                                        onRemoveTrackFromPlaylist = { plId, trkKey ->
-                                            viewModel.removeTrackFromPlaylist(plId, trkKey)
-                                        },
-                                        onCreatePlaylistWithTrack = { title, trk ->
-                                            viewModel.createCustomPlaylist(title, "", listOf(trk))
-                                        },
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.SONGS) }
-                                    )
-                                }
-                                PivotSection.PLAYLISTS -> {
-                                    PlaylistsScreen(
-                                        playlists = playlists,
-                                        favoriteTracks = favoriteTracks,
-                                        allTracks = effectiveAllTracks,
-                                        onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
-                                        libraryDistributionDigest = libraryDistributionDigest,
-                                        lastGeneratedAiPlaylist = lastGeneratedAiPlaylist,
-                                        onGenerateAiPlaylist = { query, autoPlay ->
-                                            viewModel.generateDynamicAiPlaylist(query, autoPlay)
-                                        },
-                                        onEvolvePromptDigest = { query ->
-                                            viewModel.evolveLibraryPromptDigest(query)
-                                        },
-                                        openAiProviderConfig = playbackSettings.openAiProvider,
-                                        isGeneratingAiPlaylist = isGeneratingAiPlaylist,
-                                        onEditPlaylist = { playlistId, title, description, updatedTracks ->
-                                            viewModel.updatePlaylist(playlistId, title, description, updatedTracks)
-                                        },
-                                        onDeletePlaylist = { playlistId ->
-                                            viewModel.deletePlaylist(playlistId)
-                                        },
-                                        onCreatePlaylist = { title, description, selectedTracks ->
-                                            viewModel.createCustomPlaylist(title, description, selectedTracks)
-                                        },
-                                        onAddTrackToPlaylist = { playlistId, track ->
-                                            viewModel.addTrackToPlaylist(playlistId, track)
-                                        },
-                                        onRemoveTrackFromPlaylist = { playlistId, trackKey ->
-                                            viewModel.removeTrackFromPlaylist(playlistId, trackKey)
-                                        },
-                                        onOpenAiSettings = {
-                                            viewModel.setSection(PivotSection.SETTINGS)
-                                        },
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.PLAYLISTS) }
-                                    )
-                                }
-                                PivotSection.SETTINGS -> {
-                                    PlexServerScreen(
-                                        accounts = accounts,
-                                        activeAccount = activeAccount,
-                                        serverConfig = serverConfig,
-                                        isConnecting = isConnecting,
-                                        isIndexing = isIndexing,
-                                        indexedCount = indexedCount.coerceAtLeast(effectiveAllTracks.size),
-                                        estimatedTotalTracks = estimatedTotalTracks,
-                                        statusMessage = connectionStatusMessage,
-                                        plexPinCode = plexPinCode,
-                                        onSwitchAccount = { viewModel.switchActiveAccount(it) },
-                                        onRemoveAccount = { viewModel.removeAccount(it) },
-                                        onToggleLibrarySection = { serverId, secId ->
-                                            viewModel.toggleLibrarySection(serverId, secId)
-                                        },
-                                        onConnectNewServer = { url, token, secId ->
-                                            viewModel.connectNewServer(url, token, secId)
-                                        },
-                                        onRescanLibrary = if (serverConfig.isConnected || activeAccount != null) {
-                                            {
-                                                viewModel.rescanAndIndexActiveServer(
-                                                    clearPreviousIndex = false,
-                                                    deltaOnly = false,
-                                                    forceFullScan = true,
-                                                    manualUserRequest = true
-                                                )
-                                            }
-                                        } else null,
-                                        onDeltaSyncLibrary = if (serverConfig.isConnected || activeAccount != null) {
-                                            { viewModel.triggerQuickDeltaSync(manualUserRequest = true) }
-                                        } else null,
-                                        onToggleBackgroundSync = { viewModel.toggleBackgroundSync(it) },
-                                        onOpenPlaybackSettings = { showPlaybackSettings = true },
-                                        playbackSettings = playbackSettings,
-                                        mediaSessionSnapshot = mediaSessionSnapshot,
-                                        usbDacSnapshot = usbDacSnapshot,
-                                        onUpdatePlaybackSettings = {
-                                            viewModel.clearAiProviderTestStatus()
-                                            viewModel.updatePlaybackSettings(it)
-                                        },
-                                        onRescanUsbDacOutputs = { viewModel.rescanUsbDacOutputs() },
-                                        onSelectPreferredOutputDevice = { viewModel.selectPreferredOutputDevice(it) },
-                                        onDispatchWatchCommand = { viewModel.dispatchWatchOrLockCommand(it) },
-                                        onStartPinFlow = { viewModel.startPlexTvPinFlow() },
-                                        onCancelPinFlow = { viewModel.cancelPlexPin() },
-                                        storageMetrics = storageMetrics,
-                                        onSelectStorageVolume = { viewModel.selectStorageVolume(it) },
-                                        onSetSmartCacheLimitMb = { viewModel.setSmartCacheLimitMb(it) },
-                                        onSetOfflineDownloadLimitMb = { viewModel.setOfflineDownloadLimitMb(it) },
-                                        onToggleAggressiveSmartCache = { viewModel.setAggressiveSmartCacheEnabled(it) },
-                                        onToggleDownloadOverWifiOnly = { viewModel.setDownloadOverWifiOnly(it) },
-                                        onClearSmartCache = { viewModel.clearSmartCache() },
-                                        onClearAllDownloads = { viewModel.clearAllDownloads() },
-                                        isTestingAiProvider = isTestingAiProvider,
-                                        aiProviderTestStatus = aiProviderTestStatus,
-                                        onTestAiProviderConnection = { config ->
-                                            viewModel.testOpenAiProviderConnection(config)
-                                        },
-                                        customizationPacksSnapshot = customizationPacksSnapshot,
-                                        onCheckCustomizationPacks = { viewModel.checkProjectRepoCustomizationPacks() },
-                                        onDownloadCustomizationPack = { viewModel.downloadCustomizationPack(it, autoEnable = false) },
-                                        onSelectSkinMode = { viewModel.setSkinMode(it) },
-                                        onRemoveCustomizationPack = { viewModel.removeCustomizationPack(it) },
-                                        isRefreshing = isRefreshingPage,
-                                        onRefresh = { viewModel.refreshPageContent(PivotSection.SETTINGS) },
-                                        requestedCategory = requestedSettingsCategory,
-                                        onConsumeRequestedCategory = { viewModel.consumeRequestedSettingsCategory() },
-                                        appUpdateState = appUpdateState,
-                                        onCheckForAppUpdates = { viewModel.checkForAppUpdates(force = true) },
-                                        onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() }
-                                    )
-                                }
-                            }
+                                },
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.MUSIC) },
+                                appUpdateState = appUpdateState,
+                                onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() },
+                                onDismissAppUpdateBanner = { viewModel.dismissAppUpdateBannerForCurrentVersion() },
+                                smartPlaylists = smartPlaylists,
+                                isRefreshingSmartPlaylists = isRefreshingSmartPlaylists,
+                                onRefreshSmartPlaylists = { viewModel.refreshSmartPlaylists(forceRefresh = true) },
+                                onSaveSmartPlaylist = { viewModel.saveSmartPlaylistAsPermanent(it) }
+                            )
+                        }
+                        PivotSection.RECENTLY_ADDED -> {
+                            RecentlyAddedScreen(
+                                recentlyAddedAlbums = recentlyAddedAlbums,
+                                allAlbums = albums,
+                                recentlyAddedTracks = recentlyAddedTracks,
+                                isOfflineBrowseMode = isOfflineBrowseMode,
+                                onAlbumSelected = { viewModel.selectAlbum(it) },
+                                onPlayAlbum = { viewModel.playAlbum(it) },
+                                onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                                onPlayNext = { viewModel.enqueuePlayNext(it) },
+                                onAddToQueue = { viewModel.addToQueue(it) },
+                                onRescanLibrary = if (serverConfig.isConnected || activeAccount != null) {
+                                    { viewModel.triggerQuickDeltaSync(manualUserRequest = true) }
+                                } else null,
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.RECENTLY_ADDED) }
+                            )
+                        }
+                        PivotSection.ARTISTS -> {
+                            ArtistsScreen(
+                                artists = artists,
+                                albums = albums,
+                                tracks = effectiveAllTracks,
+                                onArtistSelected = { viewModel.selectArtist(it) },
+                                onStartArtistRadio = { artist ->
+                                    val artistTracks = effectiveAllTracks.filter {
+                                        it.artist.contains(artist.name, ignoreCase = true)
+                                    }.shuffled().ifEmpty { effectiveAllTracks.shuffled().take(20) }
+                                    if (artistTracks.isNotEmpty()) {
+                                        viewModel.playTrack(artistTracks.first(), artistTracks)
+                                    }
+                                },
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.ARTISTS) }
+                            )
+                        }
+                        PivotSection.ALBUMS -> {
+                            AlbumsScreen(
+                                albums = albums,
+                                recentlyAddedAlbums = recentlyAddedAlbums,
+                                onAlbumSelected = { viewModel.selectAlbum(it) },
+                                onArtistSelected = { alb ->
+                                    viewModel.navigateToArtistByName(alb.artist, alb.thumbUrl)
+                                },
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.ALBUMS) }
+                            )
+                        }
+                        PivotSection.SONGS -> {
+                            SongsScreen(
+                                tracks = effectiveAllTracks,
+                                recentlyAddedTracks = recentlyAddedTracks,
+                                recentlyPlayedTracks = recentlyPlayedTracks,
+                                searchQuery = searchQuery,
+                                currentTrackId = rootPlayback.currentTrack?.id,
+                                isPlaying = rootPlayback.isPlaying,
+                                isIndexing = isIndexing,
+                                indexedCount = indexedCount,
+                                estimatedTotalTracks = estimatedTotalTracks,
+                                hasMoreTracks = hasMoreTracks,
+                                isLoadingDelta = isLoadingDelta,
+                                statusMessage = connectionStatusMessage,
+                                onLoadMoreDelta = { viewModel.loadMoreTracksDelta() },
+                                onJumpToLetter = { viewModel.jumpToLetter(it) },
+                                onRescanLibrary = if (serverConfig.isConnected || activeAccount != null) {
+                                    { viewModel.triggerQuickDeltaSync(manualUserRequest = true) }
+                                } else null,
+                                onSearchQueryChange = { viewModel.setSearchQuery(it) },
+                                onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                                onPlayNext = { viewModel.enqueuePlayNext(it) },
+                                onAddToQueue = { viewModel.addToQueue(it) },
+                                onOpenAlbumForTrack = { viewModel.navigateToAlbumForTrack(it) },
+                                onSmartShuffle = { viewModel.playSmartShuffle(it) },
+                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                onRateTrack = { trk, rating -> viewModel.rateTrack(trk, rating) },
+                                activeDjMode = playbackSettings.djMode,
+                                onSelectDjMode = { mode ->
+                                    viewModel.setDjMode(mode)
+                                    if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
+                                        viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
+                                    }
+                                },
+                                playlists = playlists,
+                                onAddTrackToPlaylist = { plId, trk ->
+                                    viewModel.addTrackToPlaylist(plId, trk)
+                                },
+                                onRemoveTrackFromPlaylist = { plId, trkKey ->
+                                    viewModel.removeTrackFromPlaylist(plId, trkKey)
+                                },
+                                onCreatePlaylistWithTrack = { title, trk ->
+                                    viewModel.createCustomPlaylist(title, "", listOf(trk))
+                                },
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.SONGS) }
+                            )
+                        }
+                        PivotSection.PLAYLISTS -> {
+                            PlaylistsScreen(
+                                playlists = playlists,
+                                favoriteTracks = favoriteTracks,
+                                allTracks = effectiveAllTracks,
+                                onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                                onPlayNext = { viewModel.enqueuePlayNext(it) },
+                                onAddToQueue = { viewModel.addToQueue(it) },
+                                libraryDistributionDigest = libraryDistributionDigest,
+                                lastGeneratedAiPlaylist = lastGeneratedAiPlaylist,
+                                onGenerateAiPlaylist = { query, autoPlay ->
+                                    viewModel.generateDynamicAiPlaylist(query, autoPlay)
+                                },
+                                onEvolvePromptDigest = { query ->
+                                    viewModel.evolveLibraryPromptDigest(query)
+                                },
+                                openAiProviderConfig = playbackSettings.openAiProvider,
+                                isGeneratingAiPlaylist = isGeneratingAiPlaylist,
+                                onEditPlaylist = { playlistId, title, description, updatedTracks ->
+                                    viewModel.updatePlaylist(playlistId, title, description, updatedTracks)
+                                },
+                                onDeletePlaylist = { playlistId ->
+                                    viewModel.deletePlaylist(playlistId)
+                                },
+                                onCreatePlaylist = { title, description, selectedTracks ->
+                                    viewModel.createCustomPlaylist(title, description, selectedTracks)
+                                },
+                                onAddTrackToPlaylist = { playlistId, track ->
+                                    viewModel.addTrackToPlaylist(playlistId, track)
+                                },
+                                onRemoveTrackFromPlaylist = { playlistId, trackKey ->
+                                    viewModel.removeTrackFromPlaylist(playlistId, trackKey)
+                                },
+                                onOpenAiSettings = {
+                                    viewModel.setSection(PivotSection.SETTINGS)
+                                },
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = {
+                                    viewModel.refreshPageContent(PivotSection.PLAYLISTS)
+                                    viewModel.refreshSmartPlaylists(forceRefresh = true)
+                                },
+                                smartPlaylists = smartPlaylists,
+                                isRefreshingSmartPlaylists = isRefreshingSmartPlaylists,
+                                onRefreshSmartPlaylists = { viewModel.refreshSmartPlaylists(forceRefresh = true) },
+                                onSaveSmartPlaylist = { viewModel.saveSmartPlaylistAsPermanent(it) },
+                                sonicAdventureResult = sonicAdventureResult,
+                                isBuildingSonicAdventure = isBuildingSonicAdventure,
+                                onBuildSonicAdventure = { viewModel.buildSonicAdventure(it) },
+                                onClearSonicAdventureResult = { viewModel.clearSonicAdventureResult() },
+                                lastSonicSageBundle = lastSonicSageBundle,
+                                currentTrack = rootPlayback.currentTrack
+                            )
+                        }
+                        PivotSection.SETTINGS -> {
+                            PlexServerScreen(
+                                accounts = accounts,
+                                activeAccount = activeAccount,
+                                serverConfig = serverConfig,
+                                isConnecting = isConnecting,
+                                isIndexing = isIndexing,
+                                indexedCount = indexedCount.coerceAtLeast(effectiveAllTracks.size),
+                                estimatedTotalTracks = estimatedTotalTracks,
+                                statusMessage = connectionStatusMessage,
+                                plexPinCode = plexPinCode,
+                                onSwitchAccount = { viewModel.switchActiveAccount(it) },
+                                onRemoveAccount = { viewModel.removeAccount(it) },
+                                onToggleLibrarySection = { serverId, secId ->
+                                    viewModel.toggleLibrarySection(serverId, secId)
+                                },
+                                onConnectNewServer = { url, token, secId ->
+                                    viewModel.connectNewServer(url, token, secId)
+                                },
+                                onRescanLibrary = if (serverConfig.isConnected || activeAccount != null) {
+                                    {
+                                        viewModel.rescanAndIndexActiveServer(
+                                            clearPreviousIndex = false,
+                                            deltaOnly = false,
+                                            forceFullScan = true,
+                                            manualUserRequest = true
+                                        )
+                                    }
+                                } else null,
+                                onDeltaSyncLibrary = if (serverConfig.isConnected || activeAccount != null) {
+                                    { viewModel.triggerQuickDeltaSync(manualUserRequest = true) }
+                                } else null,
+                                onToggleBackgroundSync = { viewModel.toggleBackgroundSync(it) },
+                                onOpenPlaybackSettings = { showPlaybackSettings = true },
+                                playbackSettings = playbackSettings,
+                                mediaSessionSnapshot = mediaSessionSnapshot,
+                                usbDacSnapshot = usbDacSnapshot,
+                                onUpdatePlaybackSettings = {
+                                    viewModel.clearAiProviderTestStatus()
+                                    viewModel.updatePlaybackSettings(it)
+                                },
+                                onRescanUsbDacOutputs = { viewModel.rescanUsbDacOutputs() },
+                                onSelectPreferredOutputDevice = { viewModel.selectPreferredOutputDevice(it) },
+                                onDispatchWatchCommand = { viewModel.dispatchWatchOrLockCommand(it) },
+                                onStartPinFlow = { viewModel.startPlexTvPinFlow() },
+                                onCancelPinFlow = { viewModel.cancelPlexPin() },
+                                storageMetrics = storageMetrics,
+                                onSelectStorageVolume = { viewModel.selectStorageVolume(it) },
+                                onSetSmartCacheLimitMb = { viewModel.setSmartCacheLimitMb(it) },
+                                onSetOfflineDownloadLimitMb = { viewModel.setOfflineDownloadLimitMb(it) },
+                                onToggleAggressiveSmartCache = { viewModel.setAggressiveSmartCacheEnabled(it) },
+                                onToggleDownloadOverWifiOnly = { viewModel.setDownloadOverWifiOnly(it) },
+                                onClearSmartCache = { viewModel.clearSmartCache() },
+                                onClearAllDownloads = { viewModel.clearAllDownloads() },
+                                isTestingAiProvider = isTestingAiProvider,
+                                aiProviderTestStatus = aiProviderTestStatus,
+                                onTestAiProviderConnection = { config ->
+                                    viewModel.testOpenAiProviderConnection(config)
+                                },
+                                customizationPacksSnapshot = customizationPacksSnapshot,
+                                onCheckCustomizationPacks = { viewModel.checkProjectRepoCustomizationPacks() },
+                                onDownloadCustomizationPack = { viewModel.downloadCustomizationPack(it, autoEnable = false) },
+                                onSelectSkinMode = { viewModel.setSkinMode(it) },
+                                onRemoveCustomizationPack = { viewModel.removeCustomizationPack(it) },
+                                isRefreshing = isRefreshingPage,
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.SETTINGS) },
+                                requestedCategory = requestedSettingsCategory,
+                                onConsumeRequestedCategory = { viewModel.consumeRequestedSettingsCategory() },
+                                appUpdateState = appUpdateState,
+                                onCheckForAppUpdates = { viewModel.checkForAppUpdates(force = true) },
+                                onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() },
+                                savedDeviceAudioProfiles = savedDeviceAudioProfiles,
+                                onDeleteDeviceAudioProfile = { viewModel.deleteSavedDeviceAudioProfile(it) },
+                                onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() }
+                            )
                         }
                     }
                 }
             }
 
-            // Ambient Atmosphere & Transition Visual Overlay across browse screens
-            if (!isNowPlayingExpanded) {
-                AtmosphereVisualOverlay(
-                    atmosphere = playbackSettings.selectedAtmosphere,
-                    isTransitioning = rootPlayback.isTransitioning,
-                    dynamicEffectsEnabled = playbackSettings.dynamicEffectsEnabled,
-                    crossfadeEnabled = playbackSettings.crossfadeEnabled,
-                    crossfadeDurationSeconds = playbackSettings.crossfadeDurationSeconds,
-                    crossfadeProgress = rootPlayback.crossfadeProgress,
-                    atmosphereVolume = playbackSettings.atmosphereVolume,
-                    transitionVariant = rootPlayback.transitionVariant,
-                    transitionVariationNonce = rootPlayback.transitionVariationNonce
-                )
-            }
+            val showTwoPaneListDetail =
+                adaptiveLayout.useTwoPaneListDetail &&
+                    !isNowPlayingExpanded &&
+                    (selectedAlbum != null || selectedArtist != null)
 
-            // Docked Mini Player with fluid slide-in and slide-out transitions (isolated in its own RecomposeScope)
-            val isMiniPlayerVisible = rootPlayback.currentTrack != null && !isNowPlayingExpanded
-            if (isMiniPlayerVisible || rootPlayback.currentTrack != null) {
-                IsolatedZuneMiniPlayer(
-                    viewModel = viewModel,
-                    visible = isMiniPlayerVisible,
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (adaptiveLayout.useNavigationRail && !isNowPlayingExpanded) {
+                    ZuneAdaptiveNavigationRail(
+                        selectedSection = currentSection,
+                        skinMode = playbackSettings.activeSkinMode,
+                        onSelectSection = { targetSection ->
+                            viewModel.selectAlbum(null)
+                            viewModel.selectArtist(null)
+                            viewModel.setSection(targetSection)
+                        },
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(ZuneWhite.copy(alpha = 0.08f))
+                    )
+                }
+
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    if (showTwoPaneListDetail) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("adaptive_two_pane_list_detail")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(adaptiveLayout.listPaneWeight)
+                                    .fillMaxHeight()
+                            ) {
+                                renderPivotHub()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(ZuneWhite.copy(alpha = 0.09f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(adaptiveLayout.detailPaneWeight)
+                                    .fillMaxHeight()
+                            ) {
+                                val detailAlbum = selectedAlbum
+                                val detailArtist = selectedArtist
+                                when {
+                                    detailAlbum != null -> renderAlbumDetail(detailAlbum)
+                                    detailArtist != null -> renderArtistDetail(detailArtist)
+                                }
+                            }
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = activeDestination,
+                            contentKey = { it.screenKey },
+                            transitionSpec = { zuneScreenNavigationTransition(this) },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "zune_screen_navigation"
+                        ) { destination ->
+                            when (destination) {
+                                is ZuneScreenDestination.NowPlaying -> {
+                                    IsolatedNowPlayingDestination(
+                                        fallbackTrack = destination.track,
+                                        viewModel = viewModel,
+                                        playlists = playlists,
+                                        currentArtistBackdropUrl = currentArtistBackdropUrl,
+                                        playbackSettings = playbackSettings,
+                                        usbDacSnapshot = usbDacSnapshot,
+                                        atmosphereSnapshot = atmosphereSnapshot,
+                                        activeDownloads = activeDownloads
+                                    )
+                                }
+
+                                is ZuneScreenDestination.AlbumDetail -> {
+                                    val activeAlbum = selectedAlbum?.takeIf { it.id == destination.album.id } ?: destination.album
+                                    renderAlbumDetail(activeAlbum)
+                                }
+
+                                is ZuneScreenDestination.ArtistDetail -> {
+                                    val activeArtist = selectedArtist?.takeIf { it.id == destination.artist.id } ?: destination.artist
+                                    renderArtistDetail(activeArtist)
+                                }
+
+                                ZuneScreenDestination.PivotHub -> {
+                                    renderPivotHub()
+                                }
+                            }
+                        }
+                    }
+
+                    // Ambient Atmosphere & Transition Visual Overlay across browse screens
+                    if (!isNowPlayingExpanded) {
+                        AtmosphereVisualOverlay(
+                            atmosphere = playbackSettings.selectedAtmosphere,
+                            isTransitioning = rootPlayback.isTransitioning,
+                            dynamicEffectsEnabled = playbackSettings.dynamicEffectsEnabled,
+                            crossfadeEnabled = playbackSettings.crossfadeEnabled,
+                            crossfadeDurationSeconds = playbackSettings.crossfadeDurationSeconds,
+                            crossfadeProgress = rootPlayback.crossfadeProgress,
+                            atmosphereVolume = playbackSettings.atmosphereVolume,
+                            transitionVariant = rootPlayback.transitionVariant,
+                            transitionVariationNonce = rootPlayback.transitionVariationNonce,
+                            liveWeatherIntensity = atmosphereSnapshot.activeWeatherIntensity,
+                            liveLightningFlashNonce = atmosphereSnapshot.liveLightningFlashNonce,
+                            liveLightningFlashStrength = atmosphereSnapshot.liveLightningFlashStrength,
+                            liveWaveCrestEnergy = atmosphereSnapshot.liveWaveCrestEnergy
+                        )
+                    }
+
+                    // Docked Mini Player with fluid slide-in and slide-out transitions (isolated in its own RecomposeScope)
+                    val isMiniPlayerVisible = rootPlayback.currentTrack != null && !isNowPlayingExpanded
+                    if (isMiniPlayerVisible || rootPlayback.currentTrack != null) {
+                        IsolatedZuneMiniPlayer(
+                            viewModel = viewModel,
+                            visible = isMiniPlayerVisible,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                        )
+                    }
+
+                    // Floating confirmation toast for Play Next / Add to Queue / Queue reorder feedback
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !queueActionFeedback.isNullOrBlank(),
+                        enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                        exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = if (isMiniPlayerVisible) 88.dp else 20.dp, start = 20.dp, end = 20.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ZuneSurface.copy(alpha = 0.96f),
+                            shadowElevation = 8.dp,
+                            modifier = Modifier
+                                .border(
+                                    width = 1.dp,
+                                    color = ZunePink.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .testTag("queue_action_feedback_toast")
+                        ) {
+                            Text(
+                                text = queueActionFeedback.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             if (showPlaybackSettings) {
@@ -798,6 +1001,13 @@ fun ZuneApp(
                     onPreviewSecondaryEffect = { viewModel.triggerTransitionPreview(useSecondaryVariant = true) },
                     onCollectAtmospherePacks = { viewModel.collectAtmosphereSoundPacks(forceRefresh = true) },
                     onDownloadAndEnableSkinPack = { packId -> viewModel.downloadCustomizationPack(packId, autoEnable = true) },
+                    playbackDiagnostics = playbackDiagnostics,
+                    isHealingServerRoute = isHealingServerRoute,
+                    onHealServerRoute = { viewModel.healServerRouteNow() },
+                    onClearDiagnostics = { viewModel.clearPlaybackDiagnostics() },
+                    savedDeviceAudioProfiles = savedDeviceAudioProfiles,
+                    onDeleteDeviceAudioProfile = { viewModel.deleteSavedDeviceAudioProfile(it) },
+                    onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() },
                     onDismiss = { showPlaybackSettings = false }
                 )
             }
@@ -844,6 +1054,11 @@ private fun IsolatedNowPlayingDestination(
     val lyricsTranslationState by viewModel.lyricsTranslationState.collectAsStateWithLifecycle()
     val currentArtistBio by viewModel.currentArtistBio.collectAsStateWithLifecycle()
     val isCarModeActive by viewModel.isCarModeActive.collectAsStateWithLifecycle()
+    val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsStateWithLifecycle()
+    val isHealingServerRoute by viewModel.isHealingServerRoute.collectAsStateWithLifecycle()
+    val youtubeVideoState by viewModel.youtubeVideoState.collectAsStateWithLifecycle()
+    val nowPlayingMode by viewModel.nowPlayingMode.collectAsStateWithLifecycle()
+    val savedDeviceAudioProfiles by viewModel.savedDeviceAudioProfiles.collectAsStateWithLifecycle()
     val effectivePlaybackState = if (livePlaybackState.currentTrack != null) {
         livePlaybackState
     } else {
@@ -862,8 +1077,11 @@ private fun IsolatedNowPlayingDestination(
         onToggleShuffle = { viewModel.toggleShuffle() },
         onToggleRepeat = { viewModel.toggleRepeat() },
         onToggleFavorite = { viewModel.toggleFavorite(it) },
+        onRateTrack = { trk, rating -> viewModel.rateTrack(trk, rating) },
         onCycleVisualizerMode = { viewModel.cycleVisualizerMode() },
         onSelectQueueIndex = { viewModel.playTrackAtQueueIndex(it) },
+        onMoveQueueItem = { from, to -> viewModel.moveQueueItem(from, to) },
+        onRemoveQueueItem = { index -> viewModel.removeQueueItem(index) },
         playbackSettings = playbackSettings,
         usbDacSnapshot = usbDacSnapshot,
         atmosphereSnapshot = atmosphereSnapshot,
@@ -875,6 +1093,7 @@ private fun IsolatedNowPlayingDestination(
         onRefreshLyrics = { viewModel.refreshCurrentTrackLyrics() },
         onToggleSmartShuffle = { viewModel.toggleSmartShuffleEnabled() },
         onCycleDjMode = { viewModel.cycleDjMode() },
+        onRefreshMix = { viewModel.refreshActiveMix() },
         onNavigateToArtist = { viewModel.navigateToArtistForTrack(it) },
         onNavigateToAlbum = { viewModel.navigateToAlbumForTrack(it) },
         isCurrentTrackDownloaded = effectivePlaybackState.currentTrack?.let {
@@ -901,7 +1120,32 @@ private fun IsolatedNowPlayingDestination(
             viewModel.createCustomPlaylist(title, "", listOf(trk))
         },
         isCarModeActive = isCarModeActive,
-        onToggleCarMode = { viewModel.setCarModeActive(it) }
+        onToggleCarMode = { viewModel.setCarModeActive(it) },
+        playbackDiagnostics = playbackDiagnostics,
+        isHealingServerRoute = isHealingServerRoute,
+        onHealServerRoute = { viewModel.healServerRouteNow() },
+        onClearDiagnostics = { viewModel.clearPlaybackDiagnostics() },
+        onDismissPlaybackError = { viewModel.dismissPlaybackErrorBanner() },
+        youtubeVideoState = youtubeVideoState,
+        onSearchYouTubeVideo = { query, forceRefresh ->
+            viewModel.searchYouTubeForCurrentTrack(customQuery = query, forceRefresh = forceRefresh)
+        },
+        onSelectYouTubeVideo = { videoId, saveAsDefault ->
+            viewModel.selectYouTubeVideo(videoId = videoId, saveAsDefault = saveAsDefault)
+        },
+        onPausePlexForVideo = { viewModel.pausePlexAudioForVideo() },
+        onVideoPositionSync = { viewModel.syncPlaybackPositionFromVideo(it) },
+        onResumePlexAfterVideo = { resumePositionMs, shouldPlay ->
+            viewModel.resumePlexAudioAfterVideo(
+                resumePositionMs = resumePositionMs,
+                autoPlay = shouldPlay
+            )
+        },
+        selectedMode = nowPlayingMode,
+        onSelectedModeChange = { viewModel.setNowPlayingMode(it) },
+        savedDeviceAudioProfiles = savedDeviceAudioProfiles,
+        onDeleteDeviceAudioProfile = { viewModel.deleteSavedDeviceAudioProfile(it) },
+        onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() }
     )
 }
 

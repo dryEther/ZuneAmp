@@ -474,8 +474,8 @@ fun AppUpdateChangelogSheet(
 }
 
 /**
- * Settings section card allowing users to see their installed version, run a manual
- * GitHub release check at any time, view release notes, or open the APK download in browser.
+ * Minimal Settings section card with a Check for Updates action and concise status text
+ * (green text when on the latest version, or "Update available" when a newer release exists).
  */
 @Composable
 fun SettingsAppUpdatesCard(
@@ -486,10 +486,6 @@ fun SettingsAppUpdatesCard(
 ) {
     val context = LocalContext.current
     val availableRelease = updateState.availableRelease
-    val formattedLastChecked = remember(updateState.lastCheckedAtMs) {
-        if (updateState.lastCheckedAtMs <= 0L) null
-        else SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(updateState.lastCheckedAtMs))
-    }
 
     Surface(
         modifier = modifier
@@ -505,88 +501,41 @@ fun SettingsAppUpdatesCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !updateState.isChecking, onClick = onCheckForUpdates)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("settings_check_updates_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.SystemUpdate,
-                    contentDescription = null,
-                    tint = if (availableRelease != null) ZunePink else ZuneCyan,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.app_update_section_title),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.2.sp,
-                        color = ZuneTextPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.app_update_section_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ZuneTextSecondary
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.app_update_installed_version, updateState.installedVersion),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    color = ZuneTextPrimary
-                )
-                Text(
-                    text = if (formattedLastChecked != null) {
-                        stringResource(R.string.app_update_last_checked, formattedLastChecked)
-                    } else {
-                        stringResource(R.string.app_update_never_checked)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ZuneTextTertiary
-                )
-            }
-
-            when (val status = updateState.status) {
-                is AppUpdateStatus.UpToDate -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = ZuneGreen,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.app_update_up_to_date, updateState.installedVersion),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZuneGreen
-                        )
-                    }
-                }
-                is AppUpdateStatus.Error -> {
-                    Text(
-                        text = status.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ZunePink
-                    )
-                }
-                is AppUpdateStatus.Checking -> {
-                    Text(
-                        text = stringResource(R.string.app_update_checking),
-                        style = MaterialTheme.typography.bodySmall,
+                if (updateState.isChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
                         color = ZuneCyan
                     )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = stringResource(R.string.app_update_check_button),
+                        tint = if (availableRelease != null) ZunePink else ZuneCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
-                else -> Unit
+                Text(
+                    text = if (updateState.isChecking) {
+                        stringResource(R.string.app_update_checking)
+                    } else {
+                        stringResource(R.string.app_update_check_button)
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ZuneTextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             if (availableRelease != null) {
@@ -596,93 +545,75 @@ fun SettingsAppUpdatesCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, ZunePink.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenChangelog)
+                        .testTag("settings_view_changelog_button")
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = stringResource(R.string.app_update_available_summary, availableRelease.tagName),
+                            text = stringResource(R.string.app_update_available_short),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = ZuneTextPrimary
+                            color = ZunePink
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = { openTrustedUpdateUrl(context, availableRelease.preferredDownloadUrl) },
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("settings_download_apk_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ZunePink,
+                                contentColor = ZuneWhite
+                            )
                         ) {
-                            OutlinedButton(
-                                onClick = onOpenChangelog,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("settings_view_changelog_button"),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.app_update_whats_new_button),
-                                    color = ZuneTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Button(
-                                onClick = { openTrustedUpdateUrl(context, availableRelease.preferredDownloadUrl) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("settings_download_apk_button"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ZunePink,
-                                    contentColor = ZuneWhite
-                                )
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.app_update_download_apk_button),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = stringResource(R.string.app_update_download_short),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
-            }
-
-            OutlinedButton(
-                onClick = onCheckForUpdates,
-                enabled = !updateState.isChecking,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("settings_check_updates_button"),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                if (updateState.isChecking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = ZuneCyan
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null,
-                        tint = ZuneTextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+            } else {
+                when (val status = updateState.status) {
+                    is AppUpdateStatus.UpToDate -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = ZuneGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.app_update_up_to_date_short),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = ZuneGreen
+                            )
+                        }
+                    }
+                    is AppUpdateStatus.Error -> {
+                        Text(
+                            text = status.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZunePink,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                    else -> Unit
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (updateState.isChecking) {
-                        stringResource(R.string.app_update_checking)
-                    } else {
-                        stringResource(R.string.app_update_check_button)
-                    },
-                    color = ZuneTextPrimary
-                )
             }
         }
     }

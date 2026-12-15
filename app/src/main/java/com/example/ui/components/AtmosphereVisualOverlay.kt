@@ -7,7 +7,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
 import android.graphics.RadialGradient
-import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import android.view.Choreographer
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.model.AtmosphereTransitionVariant
@@ -259,8 +256,10 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                 if (transitionVariant.atmosphere != value) {
                     transitionVariant = AtmosphereTransitionVariant.selectNextRandomVariant(value, transitionVariant)
                 }
-                updateRenderLoopState()
-                invalidate()
+                if (isAttachedToWindow) {
+                    updateRenderLoopState()
+                    invalidate()
+                }
             }
         }
 
@@ -275,8 +274,10 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                         transitionVariant = AtmosphereTransitionVariant.selectNextRandomVariant(atmosphere, transitionVariant)
                     }
                 }
-                updateRenderLoopState()
-                invalidate()
+                if (isAttachedToWindow) {
+                    updateRenderLoopState()
+                    invalidate()
+                }
             }
         }
 
@@ -284,8 +285,10 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
         set(value) {
             if (field != value) {
                 field = value
-                updateRenderLoopState()
-                invalidate()
+                if (isAttachedToWindow) {
+                    updateRenderLoopState()
+                    invalidate()
+                }
             }
         }
 
@@ -301,8 +304,28 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                 field = value
                 transitionStartMs = System.currentTimeMillis()
                 lightningSeed = transitionStartMs xor (value.toLong() * 2654435761L)
-                updateRenderLoopState()
-                invalidate()
+                if (isAttachedToWindow) {
+                    updateRenderLoopState()
+                    invalidate()
+                }
+            }
+        }
+
+    var liveWeatherIntensity: Float = 0.55f
+    var liveLightningFlashStrength: Float = 0f
+    var liveWaveCrestEnergy: Float = 0f
+    var liveLightningFlashNonce: Int = 0
+        set(value) {
+            if (field != value && value > 0) {
+                field = value
+                liveLightningStartMs = System.currentTimeMillis()
+                lightningSeed = liveLightningStartMs xor (value.toLong() * 1140071481L)
+                if (isAttachedToWindow) {
+                    updateRenderLoopState()
+                    invalidate()
+                }
+            } else {
+                field = value
             }
         }
 
@@ -311,6 +334,7 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
     private var animPhase = 0f
     private var stochasticPhaseRad = Random.nextFloat() * 6.28f
     private var transitionStartMs = 0L
+    private var liveLightningStartMs = 0L
     private var lightningSeed = 0L
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -379,21 +403,19 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
     }
 
     /**
-     * Dedicated GPU [RenderNode] whose [android.graphics.RecordingCanvas] (`HardwareCanvas`)
-     * records all particle and shader drawing instructions into a GPU display list so
-     * atmospheric animations execute on the RenderThread without CPU software rasterization.
+     * Direct GPU canvas rendering: Android's hardware-accelerated [View.onDraw] already supplies
+     * a GPU-backed `RecordingCanvas` owned by the View's native `RenderNode`. Avoiding nested
+     * `RenderNode.beginRecording()` + `Canvas.drawRenderNode()` and full-screen `LAYER_TYPE_HARDWARE`
+     * offscreen FBOs prevents fatal HWUI/RenderThread crashes inside Compose `AndroidView`.
      */
-    private val hardwareRenderNode: RenderNode? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        RenderNode("ZuneAtmosphereHardwareCanvas")
-    } else {
-        null
-    }
-
     val isGpuHardwareLayerEnabled: Boolean
-        get() = layerType == View.LAYER_TYPE_HARDWARE
+        get() = layerType != View.LAYER_TYPE_SOFTWARE
 
     val isHardwareCanvasSupported: Boolean
-        get() = hardwareRenderNode != null
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    val usesDirectHardwareCanvas: Boolean
+        get() = layerType == View.LAYER_TYPE_NONE
 
     private var cachedDeepSwellShader: LinearGradient? = null
     private var cachedDeepSwellWaveY: Int = -1
@@ -408,7 +430,7 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
 
     init {
         setWillNotDraw(false)
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        setLayerType(View.LAYER_TYPE_NONE, null)
         isClickable = false
         isFocusable = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -419,26 +441,49 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
     override fun onTouchEvent(event: MotionEvent?): Boolean = false
 
     private fun shouldAnimate(): Boolean {
-        if (!isAttachedToWindow || visibility != View.VISIBLE) return false
+        if (!isAttachedToWindow || visibility != View.VISIBLE || windowVisibility != View.VISIBLE) return false
+        if (width <= 0 || height <= 0) return false
         return atmosphere != AtmosphereType.NONE || (isTransitioning && dynamicEffectsEnabled)
     }
 
     private fun updateRenderLoopState() {
         val active = shouldAnimate()
         if (active && !loopRunning) {
+            if (android.os.Looper.myLooper() == null) return
             loopRunning = true
             lastFrameTimeNs = 0L
-            Choreographer.getInstance().postFrameCallback(this)
+            try {
+                Choreographer.getInstance().postFrameCallback(this)
+            } catch (_: Throwable) {
+                loopRunning = false
+            }
         } else if (!active && loopRunning) {
-            loopRunning = false
-            Choreographer.getInstance().removeFrameCallback(this)
-            invalidate()
+            stopRenderLoop()
+            if (isAttachedToWindow) {
+                try { invalidate() } catch (_: Throwable) {}
+            }
         }
+    }
+
+    fun stopRenderLoop() {
+        loopRunning = false
+        if (android.os.Looper.myLooper() != null) {
+            try {
+                Choreographer.getInstance().removeFrameCallback(this)
+            } catch (_: Throwable) {
+            }
+        }
+        fillPaint.shader = null
+        strokePaint.shader = null
+        cachedDeepSwellShader = null
+        cachedPrimaryWaveShader = null
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        updateRenderLoopState()
+        if (width > 0 && height > 0) {
+            updateRenderLoopState()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -451,9 +496,13 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
         updateRenderLoopState()
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateRenderLoopState()
+    }
+
     override fun onDetachedFromWindow() {
-        loopRunning = false
-        Choreographer.getInstance().removeFrameCallback(this)
+        stopRenderLoop()
         super.onDetachedFromWindow()
     }
 
@@ -467,10 +516,17 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
             lastFrameTimeNs = frameTimeNanos
             animPhase = (animPhase + 0.016f) % 1.0f
             stochasticPhaseRad = (stochasticPhaseRad + 0.021f) % (20f * PI.toFloat())
-            invalidate()
+            try {
+                invalidate()
+            } catch (_: Throwable) {
+            }
         }
         if (loopRunning && shouldAnimate()) {
-            Choreographer.getInstance().postFrameCallback(this)
+            try {
+                Choreographer.getInstance().postFrameCallback(this)
+            } catch (_: Throwable) {
+                loopRunning = false
+            }
         } else {
             loopRunning = false
         }
@@ -480,24 +536,19 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
         super.onDraw(c)
         if (atmosphere == AtmosphereType.NONE && (!isTransitioning || !dynamicEffectsEnabled)) return
 
-        val widthPx = c.width
-        val heightPx = c.height
+        val widthPx = width.takeIf { it > 0 } ?: c.width
+        val heightPx = height.takeIf { it > 0 } ?: c.height
         val w = widthPx.toFloat()
         val ht = heightPx.toFloat()
-        if (w <= 0f || ht <= 0f) return
+        if (!w.isFinite() || !ht.isFinite() || w <= 0f || ht <= 0f) return
 
-        val renderNode = hardwareRenderNode
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && c.isHardwareAccelerated && renderNode != null) {
-            renderNode.setPosition(0, 0, widthPx, heightPx)
-            val hardwareCanvas = renderNode.beginRecording(widthPx, heightPx)
-            try {
-                drawAtmosphereToCanvas(hardwareCanvas, w, ht)
-            } finally {
-                renderNode.endRecording()
-            }
-            c.drawRenderNode(renderNode)
-        } else {
+        // Draw directly onto Android's hardware-accelerated RecordingCanvas without nested
+        // RenderNode recording or full-screen offscreen hardware FBO layers.
+        try {
             drawAtmosphereToCanvas(c, w, ht)
+        } catch (_: Throwable) {
+            fillPaint.shader = null
+            strokePaint.shader = null
         }
     }
 
@@ -517,14 +568,36 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                 elapsedTransitionMs = elapsedMs,
                 stochasticPhaseRad = stochasticPhaseRad
             )
-            val flashVal = impact.flashIntensity
+            // Compute live lightning double-flicker flash envelope when the generative storm engine strikes
+            val liveLightningElapsedMs = if (liveLightningStartMs > 0L) {
+                (System.currentTimeMillis() - liveLightningStartMs).coerceAtLeast(0L)
+            } else Long.MAX_VALUE
+            val liveLightningFlash = if (atmosphere == AtmosphereType.RAINING && dynamicEffectsEnabled && liveLightningElapsedMs < 1150L) {
+                val baseStrength = liveLightningFlashStrength.coerceIn(0.55f, 1.0f)
+                val envelope = when {
+                    liveLightningElapsedMs < 85L -> 1.0f - (liveLightningElapsedMs / 85f) * 0.65f
+                    liveLightningElapsedMs < 200L -> 0.35f + ((liveLightningElapsedMs - 85L) / 115f) * 0.65f
+                    else -> {
+                        val rem = 1f - ((liveLightningElapsedMs - 200L) / 950f).coerceIn(0f, 1f)
+                        rem * rem * 0.92f
+                    }
+                }
+                (envelope * baseStrength).coerceIn(0f, 1f)
+            } else 0f
+
+            val flashVal = maxOf(impact.flashIntensity, liveLightningFlash)
 
             when (atmosphere) {
                 AtmosphereType.RAINING -> {
-                    strokePaint.strokeWidth = if (flashVal > 0.25f) 2.5f else 2.1f
-                    val windX = impact.windAngleOffsetPx
-                    val speedScale = impact.particleSpeedMultiplier
-                    for (drop in rainParticles) {
+                    val rainIntensity = liveWeatherIntensity.coerceIn(0.20f, 1.0f)
+                    strokePaint.strokeWidth = if (flashVal > 0.25f) 2.5f else (1.4f + rainIntensity * 1.1f)
+                    val windX = impact.windAngleOffsetPx * (0.55f + 0.65f * rainIntensity)
+                    val speedScale = impact.particleSpeedMultiplier * (0.62f + 0.68f * rainIntensity)
+                    val visibleDropCount = ((0.38f + 0.62f * rainIntensity) * rainParticles.size)
+                        .toInt()
+                        .coerceIn(14, rainParticles.size)
+                    for (idx in 0 until visibleDropCount) {
+                        val drop = rainParticles[idx]
                         drop.y += drop.speed * speedScale
                         drop.x = (drop.x + (windX / w) * 0.16f + 1.0f) % 1.0f
                         if (drop.y > 1.0f) {
@@ -533,9 +606,9 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                         }
                         val sx = drop.x * w
                         val sy = drop.y * ht
-                        val boostAlpha = (drop.alpha + (flashVal * 55f).toInt()).coerceIn(20, 210)
+                        val boostAlpha = ((drop.alpha * (0.65f + 0.55f * rainIntensity)).toInt() + (flashVal * 55f).toInt()).coerceIn(20, 210)
                         strokePaint.color = AndroidColor.argb(boostAlpha, 0x88, 0xC0, 0xD0)
-                        c.drawLine(sx, sy, sx + windX, sy + drop.length * (0.9f + 0.35f * flashVal), strokePaint)
+                        c.drawLine(sx, sy, sx + windX, sy + drop.length * (0.78f + 0.40f * rainIntensity + 0.30f * flashVal), strokePaint)
                     }
 
                     if (flashVal > 0.001f && dynamicEffectsEnabled) {
@@ -561,7 +634,11 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                         fillPaint.shader = null
 
                         val rand = Random(lightningSeed)
-                        for (boltIdx in 0 until impact.lightningBoltCount) {
+                        val effectiveBoltCount = maxOf(
+                            impact.lightningBoltCount,
+                            if (liveLightningFlash > 0.14f) (if (liveLightningFlashStrength > 0.78f) 2 else 1) else 0
+                        )
+                        for (boltIdx in 0 until effectiveBoltCount) {
                             var curX = w * (0.20f + boltIdx * 0.28f + rand.nextFloat() * 0.22f).coerceIn(0.12f, 0.88f)
                             var curY = 0f
                             reusablePath.reset()
@@ -577,7 +654,7 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                                 val nextX = curX + (rand.nextFloat() * 74f - 37f)
                                 reusablePath.lineTo(nextX, nextY)
                                 // Forked sub-branch on primary bolt
-                                if (s == 4 && impact.activeVariant == AtmosphereTransitionVariant.RAIN_FORKED_THUNDERBOLT) {
+                                if (s == 4 && (impact.activeVariant == AtmosphereTransitionVariant.RAIN_FORKED_THUNDERBOLT || liveLightningFlashStrength > 0.72f)) {
                                     secondaryPath.reset()
                                     secondaryPath.moveTo(nextX, nextY)
                                     secondaryPath.lineTo(nextX + 42f, nextY + ht * 0.12f)
@@ -601,8 +678,9 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                 }
 
                 AtmosphereType.BEACH_SIDE -> {
-                    val surgeOffset = impact.waveCrestSurgePx
-                    val waveBaseY = (ht * 0.88f - surgeOffset * 0.85f).coerceIn(ht * 0.64f, ht * 0.90f)
+                    val liveCrest = liveWaveCrestEnergy.coerceIn(0f, 1f)
+                    val surgeOffset = impact.waveCrestSurgePx + liveCrest * 34f
+                    val waveBaseY = (ht * 0.88f - surgeOffset * 0.85f).coerceIn(ht * 0.62f, ht * 0.90f)
 
                     // Secondary deep counter-swell wave (visible especially during crossfade transitions)
                     secondaryPath.reset()
@@ -1032,7 +1110,11 @@ fun AtmosphereVisualOverlay(
     crossfadeProgress: Float = 0f,
     atmosphereVolume: Float = 0.35f,
     transitionVariant: AtmosphereTransitionVariant = AtmosphereTransitionVariant.NONE,
-    transitionVariationNonce: Int = 0
+    transitionVariationNonce: Int = 0,
+    liveWeatherIntensity: Float = 0.55f,
+    liveLightningFlashNonce: Int = 0,
+    liveLightningFlashStrength: Float = 0f,
+    liveWaveCrestEnergy: Float = 0f
 ) {
     if (atmosphere == AtmosphereType.NONE && !isTransitioning) return
 
@@ -1047,6 +1129,10 @@ fun AtmosphereVisualOverlay(
                 this.atmosphereVolume = atmosphereVolume
                 this.transitionVariant = transitionVariant
                 this.transitionVariationNonce = transitionVariationNonce
+                this.liveWeatherIntensity = liveWeatherIntensity
+                this.liveLightningFlashStrength = liveLightningFlashStrength
+                this.liveWaveCrestEnergy = liveWaveCrestEnergy
+                this.liveLightningFlashNonce = liveLightningFlashNonce
                 this.isTransitioning = isTransitioning
             }
         },
@@ -1059,13 +1145,17 @@ fun AtmosphereVisualOverlay(
             surfaceView.atmosphereVolume = atmosphereVolume
             surfaceView.transitionVariant = transitionVariant
             surfaceView.transitionVariationNonce = transitionVariationNonce
+            surfaceView.liveWeatherIntensity = liveWeatherIntensity
+            surfaceView.liveLightningFlashStrength = liveLightningFlashStrength
+            surfaceView.liveWaveCrestEnergy = liveWaveCrestEnergy
+            surfaceView.liveLightningFlashNonce = liveLightningFlashNonce
             surfaceView.isTransitioning = isTransitioning
+        },
+        onRelease = { surfaceView ->
+            surfaceView.stopRenderLoop()
         },
         modifier = modifier
             .fillMaxSize()
-            .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Auto
-            }
             .testTag("atmosphere_hardware_surface_overlay")
     )
 }

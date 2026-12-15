@@ -112,6 +112,8 @@ fun PlaylistsScreen(
     favoriteTracks: List<FavoriteTrackEntity>,
     allTracks: List<Track>,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
     libraryDistributionDigest: LibraryDistributionDigest? = null,
     lastGeneratedAiPlaylist: GeneratedAiPlaylistResult? = null,
     onGenerateAiPlaylist: ((String, Boolean) -> Unit)? = null,
@@ -126,6 +128,16 @@ fun PlaylistsScreen(
     onOpenAiSettings: (() -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    smartPlaylists: List<com.example.model.SmartPlaylistBundle> = emptyList(),
+    isRefreshingSmartPlaylists: Boolean = false,
+    onRefreshSmartPlaylists: () -> Unit = {},
+    onSaveSmartPlaylist: (com.example.model.SmartPlaylistBundle) -> Unit = {},
+    sonicAdventureResult: com.example.model.SmartPlaylistBundle? = null,
+    isBuildingSonicAdventure: Boolean = false,
+    onBuildSonicAdventure: (List<Track>) -> Unit = {},
+    onClearSonicAdventureResult: () -> Unit = {},
+    lastSonicSageBundle: com.example.model.SmartPlaylistBundle? = null,
+    currentTrack: Track? = null,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -138,6 +150,8 @@ fun PlaylistsScreen(
     var expandedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var pendingDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var activeSmartPlaylist by remember { mutableStateOf<com.example.model.SmartPlaylistBundle?>(null) }
+    var showSonicAdventureDialog by remember { mutableStateOf(false) }
     val editingPlaylist = remember(playlists, editingPlaylistId) {
         editingPlaylistId?.let { targetId -> playlists.firstOrNull { it.id == targetId } }
     }
@@ -258,8 +272,18 @@ fun PlaylistsScreen(
                 }
             }
 
-            // AI Dynamic Playlist & Evolved Distribution Digest (CLDD/1) Card — only shown when an AI provider is connected
-            if (isAiConnected) {
+            // Sonic Adventure Multi-Anchor Bridge Builder Launcher
+            if (allTracks.size >= 2) {
+                item(key = "playlists_sonic_adventure_launcher") {
+                    com.example.ui.components.SonicAdventureLaunchCard(
+                        onLaunchBuilder = { showSonicAdventureDialog = true },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            // Hybrid Sonic Sage Studio — works always via Plex Sonic + ListenBrainz + Local Sage, enhanced with optional AI provider
+            if (allTracks.isNotEmpty()) {
                 item(key = "playlists_on_device_ai_studio_card") {
                     Card(
                         modifier = Modifier
@@ -310,13 +334,17 @@ fun PlaylistsScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
-                                        text = "AI Mix Studio",
+                                        text = "Sonic Sage Studio",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = ZuneWhite,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "${effectiveDigest.schemaVersion} rev ${effectiveDigest.revision} • ${effectiveDigest.lastTrigger.code} • ${effectiveDigest.multiArtistRatioPercent}% multi-artist",
+                                        text = if (isAiConnected) {
+                                            "Plex Sonic + ListenBrainz + ${openAiProviderConfig.providerLabel}"
+                                        } else {
+                                            "Plex Sonic + ListenBrainz • Zero-setup Hybrid Sage"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ZuneCyan
                                     )
@@ -392,9 +420,9 @@ fun PlaylistsScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = if (isRemoteAiActive) {
-                                            "AI Provider: ${openAiProviderConfig.providerLabel} • ${openAiProviderConfig.model}"
+                                            "Hybrid AI: ${openAiProviderConfig.providerLabel} • ${openAiProviderConfig.model} + Plex Sonic"
                                         } else {
-                                            "Engine: Local CLDD/1 • Tap to set OpenAI API in Settings"
+                                            "Engine: Plex Sonic + ListenBrainz • Tap to add optional AI key"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isRemoteAiActive) ZuneCyan else ZuneTextSecondary,
@@ -526,7 +554,49 @@ fun PlaylistsScreen(
                             }
                         }
 
-                        if (lastGeneratedAiPlaylist != null) {
+                        if (lastSonicSageBundle != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(ZuneSurface)
+                                    .clickable { activeSmartPlaylist = lastSonicSageBundle }
+                                    .padding(10.dp)
+                                    .testTag("last_sonic_sage_preview_card"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                com.example.ui.components.GenerativePlaylistCover(
+                                    spec = lastSonicSageBundle.coverSpec,
+                                    skinMode = com.example.ui.theme.ZuneThemeColorController.activeSkinMode,
+                                    compact = true,
+                                    modifier = Modifier.size(64.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = lastSonicSageBundle.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ZuneWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = lastSonicSageBundle.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PlexGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${lastSonicSageBundle.tracks.size} tracks • Tap to inspect",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuneTextSecondary
+                                    )
+                                }
+                            }
+                        } else if (lastGeneratedAiPlaylist != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "Last generated (${lastGeneratedAiPlaylist.providerUsedLabel}): ${lastGeneratedAiPlaylist.playlist.title} (${lastGeneratedAiPlaylist.soloTrackCount} solo + ${lastGeneratedAiPlaylist.multiArtistTrackCount} multi-artist tracks)",
@@ -746,6 +816,13 @@ fun PlaylistsScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            com.example.ui.components.TrackQueueActionMenuButton(
+                                                track = track,
+                                                onPlayNext = onPlayNext,
+                                                onAddToQueue = onAddToQueue,
+                                                buttonSize = 36.dp,
+                                                testTagPrefix = "favorites_queue_menu"
+                                            )
                                             if (onRemoveTrackFromPlaylist != null) {
                                                 IconButton(
                                                     onClick = {
@@ -1046,6 +1123,13 @@ fun PlaylistsScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            com.example.ui.components.TrackQueueActionMenuButton(
+                                                track = track,
+                                                onPlayNext = onPlayNext,
+                                                onAddToQueue = onAddToQueue,
+                                                buttonSize = 36.dp,
+                                                testTagPrefix = "playlist_queue_menu"
+                                            )
                                             IconButton(
                                                 onClick = {
                                                     if (onRemoveTrackFromPlaylist != null) {
@@ -1183,6 +1267,41 @@ fun PlaylistsScreen(
                     pendingDeletePlaylist = activeEditorPlaylist
                 }
             } else null
+        )
+    }
+
+    val openedSmartBundle = activeSmartPlaylist
+    if (openedSmartBundle != null) {
+        val freshVersion = smartPlaylists.firstOrNull { it.id == openedSmartBundle.id } ?: openedSmartBundle
+        com.example.ui.components.SmartPlaylistDetailDialog(
+            bundle = freshVersion,
+            skinMode = com.example.ui.theme.ZuneThemeColorController.activeSkinMode,
+            onDismiss = { activeSmartPlaylist = null },
+            onPlayTrack = onPlayTrack,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onSaveAsPlaylist = onSaveSmartPlaylist,
+            onRefresh = onRefreshSmartPlaylists
+        )
+    }
+
+    if (showSonicAdventureDialog) {
+        com.example.ui.components.SonicAdventureBuilderDialog(
+            allTracks = allTracks,
+            initialAnchor = currentTrack,
+            isBuilding = isBuildingSonicAdventure,
+            resultBundle = sonicAdventureResult,
+            skinMode = com.example.ui.theme.ZuneThemeColorController.activeSkinMode,
+            onBuildAdventure = onBuildSonicAdventure,
+            onClearResult = onClearSonicAdventureResult,
+            onPlayTrack = onPlayTrack,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onSaveAsPlaylist = onSaveSmartPlaylist,
+            onDismiss = {
+                onClearSonicAdventureResult()
+                showSonicAdventureDialog = false
+            }
         )
     }
 }

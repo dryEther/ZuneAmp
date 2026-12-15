@@ -4157,14 +4157,17 @@ class ExampleRobolectricTest {
       )
     }
 
-    // 3. Verify background atmospheric animations are offloaded to HardwareCanvas and GPU-accelerated layers
+    // 3. Verify background atmospheric animations render directly on the View's native hardware canvas
+    // without allocating unsafe full-screen LAYER_TYPE_HARDWARE FBO layers inside Compose AndroidView
     val atmosphereView = com.example.ui.components.AtmosphereSurfaceView(app)
-    assertEquals(android.view.View.LAYER_TYPE_HARDWARE, atmosphereView.layerType)
+    assertEquals(android.view.View.LAYER_TYPE_NONE, atmosphereView.layerType)
+    assertTrue(atmosphereView.usesDirectHardwareCanvas)
     assertTrue(atmosphereView.isGpuHardwareLayerEnabled)
     assertTrue(atmosphereView.isHardwareCanvasSupported)
 
     val backdropLightingView = com.example.ui.screens.ZuneBackdropLightingSurfaceView(app)
-    assertEquals(android.view.View.LAYER_TYPE_HARDWARE, backdropLightingView.layerType)
+    assertEquals(android.view.View.LAYER_TYPE_NONE, backdropLightingView.layerType)
+    assertTrue(backdropLightingView.usesDirectHardwareCanvas)
     assertTrue(backdropLightingView.isGpuHardwareLayerEnabled)
     assertTrue(backdropLightingView.isHardwareCanvasSupported)
 

@@ -1018,9 +1018,9 @@ internal fun SettingsAtmosphereSection(
                         )
                         Text(
                             text = if (playbackSettings.selectedAtmosphere == AtmosphereType.NONE) {
-                                "Off — Pure music playback"
+                                "Off — Live generative Rain & Beach soundscapes"
                             } else {
-                                "Active: ${playbackSettings.selectedAtmosphere.tag} (${(playbackSettings.atmosphereVolume * 100).roundToInt()}%)"
+                                "Active: ${playbackSettings.selectedAtmosphere.tag} (${(playbackSettings.atmosphereVolume * 100).roundToInt()}%) • Live generative"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = ZuneTextSecondary
@@ -1185,7 +1185,10 @@ internal fun SettingsSoundAndPlaybackSection(
     playbackSettings: PlaybackSettings,
     usbDacSnapshot: UsbDacSignalSnapshot,
     onUpdatePlaybackSettings: ((PlaybackSettings) -> Unit)?,
-    onOpenPlaybackSettings: (() -> Unit)?
+    onOpenPlaybackSettings: (() -> Unit)?,
+    savedDeviceAudioProfiles: List<com.example.model.DeviceAudioProfile> = emptyList(),
+    onDeleteDeviceAudioProfile: (String) -> Unit = {},
+    onClearAllDeviceAudioProfiles: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -1482,6 +1485,21 @@ internal fun SettingsSoundAndPlaybackSection(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        com.example.ui.components.AutoEqPerDeviceCard(
+            settings = playbackSettings,
+            usbDacSnapshot = usbDacSnapshot,
+            savedProfiles = savedDeviceAudioProfiles,
+            onToggleEnabled = { enabled ->
+                onUpdatePlaybackSettings?.invoke(
+                    playbackSettings.copy(autoEqPerDeviceEnabled = enabled)
+                )
+            },
+            onDeleteProfile = onDeleteDeviceAudioProfile,
+            onClearAllProfiles = onClearAllDeviceAudioProfiles
+        )
     }
 }
 

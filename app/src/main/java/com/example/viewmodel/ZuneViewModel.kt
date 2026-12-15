@@ -19,10 +19,14 @@ import com.example.data.local.PlexServerEntity
 import com.example.data.local.PlexServerStorage
 import com.example.data.local.TrackListeningHabitEntity
 import com.example.data.player.AtmosphereEngineSnapshot
+import com.example.data.player.AutoBrowseSnapshot
+import com.example.data.player.DiagnosticCategory
 import com.example.data.player.GeneratedAiPlaylistResult
 import com.example.data.player.LibraryDistributionDigest
 import com.example.data.player.LibraryDistributionPromptEngine
 import com.example.data.player.MusicPlayerManager
+import com.example.data.player.PlaybackDiagnosticsLog
+import com.example.data.player.PlaybackDiagnosticsSnapshot
 import com.example.data.player.SmartShuffleEngine
 import com.example.data.player.SystemMediaSessionSnapshot
 import com.example.data.player.UsbDacSignalSnapshot
@@ -86,8 +90,10 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private val plexClient = PlexApiClient()
     private val onlineLyricsClient = OnlineLyricsClient()
     private val openAiClient = OpenAiCompatibleClient()
+    private val openMusicIntelligenceClient = com.example.data.remote.OpenMusicIntelligenceClient(application)
     val serverStorage = PlexServerStorage(application)
     val playbackSettingsStorage = PlaybackSettingsStorage(application)
+    val deviceAudioProfileStore = com.example.data.local.DeviceAudioProfileStore(application)
     val playlistStorage = PlaylistStorage(application)
     val playerManager = MusicPlayerManager(application)
     val customizationPackManager = com.example.data.skins.CustomizationPackManager(application)
@@ -101,11 +107,20 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val mediaSessionSnapshot: StateFlow<SystemMediaSessionSnapshot> = playerManager.mediaSessionSnapshot
     val usbDacSnapshot: StateFlow<UsbDacSignalSnapshot> = playerManager.usbDacSnapshot
     val atmosphereSnapshot: StateFlow<AtmosphereEngineSnapshot> = playerManager.atmosphereSnapshot
+    val playbackDiagnostics: StateFlow<PlaybackDiagnosticsSnapshot> = PlaybackDiagnosticsLog.snapshot
     val storageMetrics: StateFlow<StorageMetricsSnapshot> = playerManager.storageManager.storageMetrics
     val downloadedTracks: StateFlow<Map<String, DownloadedTrackInfo>> = playerManager.storageManager.downloadedTracks
     val activeDownloads: StateFlow<Map<String, ActiveDownloadTask>> = playerManager.storageManager.activeDownloads
     val customizationPacksSnapshot: StateFlow<com.example.data.skins.CustomizationPackRegistrySnapshot> =
         customizationPackManager.registrySnapshot
+
+    private val _savedDeviceAudioProfiles = MutableStateFlow(deviceAudioProfileStore.getAllProfiles())
+    val savedDeviceAudioProfiles: StateFlow<List<com.example.model.DeviceAudioProfile>> =
+        _savedDeviceAudioProfiles.asStateFlow()
+    @Volatile
+    private var isRestoringDeviceAudioProfile: Boolean = false
+    private var lastSettledAudioDeviceKey: String? = null
+    private var deviceAudioProfileSettleJob: Job? = null
 
     private val _appUpdateState = MutableStateFlow(appUpdateRepository.loadInitialState())
     val appUpdateState: StateFlow<com.example.model.AppUpdateUiState> = _appUpdateState.asStateFlow()
@@ -119,6 +134,12 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     val currentArtistBio: StateFlow<com.example.model.ArtistBioState> = _currentArtistBio.asStateFlow()
     private var artistBioResolveJob: Job? = null
     private val artistBioCache = java.util.concurrent.ConcurrentHashMap<String, com.example.model.ArtistBioState>()
+
+    private val youtubeVideoSearchClient = com.example.data.remote.YouTubeVideoSearchClient()
+    private val youtubeVideoOverrideStore = com.example.data.local.YouTubeVideoOverrideStore(application)
+    private val _youtubeVideoState = MutableStateFlow(com.example.data.remote.YouTubeVideoSearchState())
+    val youtubeVideoState: StateFlow<com.example.data.remote.YouTubeVideoSearchState> = _youtubeVideoState.asStateFlow()
+    private var youtubeSearchJob: Job? = null
 
     private val _playbackSettings = MutableStateFlow(playbackSettingsStorage.getSettings())
     val playbackSettings: StateFlow<PlaybackSettings> = _playbackSettings.asStateFlow()
@@ -252,6 +273,30 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastGeneratedAiPlaylist = MutableStateFlow<GeneratedAiPlaylistResult?>(null)
     val lastGeneratedAiPlaylist: StateFlow<GeneratedAiPlaylistResult?> = _lastGeneratedAiPlaylist.asStateFlow()
 
+    private val _lastSonicSageBundle = MutableStateFlow<com.example.model.SmartPlaylistBundle?>(null)
+    val lastSonicSageBundle: StateFlow<com.example.model.SmartPlaylistBundle?> = _lastSonicSageBundle.asStateFlow()
+
+    private val _smartPlaylists = MutableStateFlow<List<com.example.model.SmartPlaylistBundle>>(emptyList())
+    val smartPlaylists: StateFlow<List<com.example.model.SmartPlaylistBundle>> = _smartPlaylists.asStateFlow()
+
+    private val _isRefreshingSmartPlaylists = MutableStateFlow(false)
+    val isRefreshingSmartPlaylists: StateFlow<Boolean> = _isRefreshingSmartPlaylists.asStateFlow()
+
+    private val _sonicAdventureResult = MutableStateFlow<com.example.model.SmartPlaylistBundle?>(null)
+    val sonicAdventureResult: StateFlow<com.example.model.SmartPlaylistBundle?> = _sonicAdventureResult.asStateFlow()
+
+    private val _isBuildingSonicAdventure = MutableStateFlow(false)
+    val isBuildingSonicAdventure: StateFlow<Boolean> = _isBuildingSonicAdventure.asStateFlow()
+
+    private var smartPlaylistRefreshJob: Job? = null
+    private var lastSmartPlaylistLibraryCount: Int = 0
+
+    // Plex Rating System (0..10 half-star scale, bidirectional server sync + offline retry queue)
+    private val ratingSyncQueue = com.example.data.local.PlexRatingSyncQueue(application)
+    private val _pendingRatingSyncCount = MutableStateFlow(ratingSyncQueue.count())
+    val pendingRatingSyncCount: StateFlow<Int> = _pendingRatingSyncCount.asStateFlow()
+    private var ratingFlushJob: Job? = null
+
     private val _isGeneratingAiPlaylist = MutableStateFlow(false)
     val isGeneratingAiPlaylist: StateFlow<Boolean> = _isGeneratingAiPlaylist.asStateFlow()
 
@@ -292,6 +337,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private val _isCarModeActive = MutableStateFlow(false)
     val isCarModeActive: StateFlow<Boolean> = _isCarModeActive.asStateFlow()
 
+    private val _nowPlayingMode = MutableStateFlow(com.example.ui.screens.ZuneNowPlayingMode.BACKDROP)
+    val nowPlayingMode: StateFlow<com.example.ui.screens.ZuneNowPlayingMode> = _nowPlayingMode.asStateFlow()
+
     private val _isConnecting = MutableStateFlow(false)
     val isConnecting: StateFlow<Boolean> = _isConnecting.asStateFlow()
 
@@ -327,6 +375,10 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsPrefetchJob: Job? = null
     private var artworkEnrichJob: Job? = null
     private var snapshotSaveJob: Job? = null
+    private val _isHealingServerRoute = MutableStateFlow(false)
+    val isHealingServerRoute: StateFlow<Boolean> = _isHealingServerRoute.asStateFlow()
+
+    private var routeHealJob: Job? = null
     private var lastObservedActiveServerId: String? = null
     private var lastObservedSections: Set<String> = emptySet()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -463,21 +515,13 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
             val mixes = mutableListOf<QuickMix>()
 
-            // 1. Smart Shuffle Mix (prioritizes skipped & rarely played tracks)
+            // 1. Smart Shuffle Mix (whole-library stratified discovery)
             val smartCandidatePool = if (allTracks.size > 400) {
-                val habitPriority = allTracks.asSequence()
-                    .filter { habitsMap.containsKey(it.ratingKey.ifBlank { it.id }) || it.skipCount > 0 || it.isFavorite }
-                    .take(200)
-                    .toList()
-                val stride = (allTracks.size / 200).coerceAtLeast(1)
-                val sampled = buildList {
-                    var idx = 0
-                    while (idx < allTracks.size && size < 250) {
-                        add(allTracks[idx])
-                        idx += stride
-                    }
-                }
-                (habitPriority + sampled).distinctBy { it.ratingKey.ifBlank { it.id } }
+                com.example.data.player.WholeLibrarySampler.sampleUniform(
+                    source = allTracks,
+                    maxSample = 600,
+                    random = kotlin.random.Random(System.nanoTime())
+                )
             } else {
                 effectiveAllTracks
             }
@@ -491,26 +535,19 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 QuickMix(
                     id = "plex-smart-shuffle",
                     title = "Smart Shuffle Mix",
-                    subtitle = "Room Habit AI • Prioritizes skipped & rarely played tracks",
+                    subtitle = "Whole Library Stratified • Unplayed, Favorites & Second-Chance",
                     colorPrimary = 0xFF9C27B0,
                     colorSecondary = 0xFFEC008C,
-                    tracks = smartResult.orderedQueue.take(35).ifEmpty { effectiveAllTracks.take(30) }
+                    tracks = smartResult.orderedQueue.take(45).ifEmpty { effectiveAllTracks.take(30) }
                 )
             )
 
-            // 2. Library Radio (Sonic flow across the entire library)
-            val libraryRadioTracks = if (allTracks.size > 120) {
-                val step = (allTracks.size / 35).coerceAtLeast(1)
-                val sampled = ArrayList<Track>(35)
-                var i = (System.currentTimeMillis() % step).toInt().coerceAtLeast(0)
-                while (i < allTracks.size && sampled.size < 35) {
-                    sampled.add(allTracks[i])
-                    i += step
-                }
-                sampled.shuffled().take(30).ifEmpty { effectiveAllTracks.take(30) }
-            } else {
-                effectiveAllTracks.shuffled().take(30)
-            }
+            // 2. Library Radio (Uniform whole-library sample without alphabetical bias)
+            val libraryRadioTracks = com.example.data.player.WholeLibrarySampler.sampleUniform(
+                source = effectiveAllTracks,
+                maxSample = 40,
+                random = kotlin.random.Random(System.nanoTime() xor 0x517CC1B727220A95L)
+            )
             mixes.add(
                 QuickMix(
                     id = "plex-sonic-1",
@@ -620,6 +657,68 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         // Run throttled once-daily GitHub release update check in the background
         checkForAppUpdates(force = false)
 
+        // Observe connected audio output device changes for automatic per-device EQ/DSP restore
+        viewModelScope.launch {
+            usbDacSnapshot
+                .distinctUntilChangedBy { it.activeDeviceKey }
+                .collect { snapshot ->
+                    val targetKey = snapshot.activeDeviceKey
+                    if (targetKey.isBlank()) return@collect
+                    deviceAudioProfileSettleJob?.cancel()
+                    deviceAudioProfileSettleJob = viewModelScope.launch {
+                        // Debounce brief Android audio routing transitions (e.g. Bluetooth SCO -> A2DP)
+                        delay(450L)
+                        val settled = usbDacSnapshot.value
+                        val settledKey = settled.activeDeviceKey
+                        if (settledKey.isBlank()) return@launch
+                        val isFirstObservation = lastSettledAudioDeviceKey == null
+                        val deviceChanged = settledKey != lastSettledAudioDeviceKey
+                        lastSettledAudioDeviceKey = settledKey
+                        if (!deviceChanged && !isFirstObservation) return@launch
+                        val currentSettings = _playbackSettings.value
+                        if (!currentSettings.autoEqPerDeviceEnabled) return@launch
+
+                        val savedProfile = withContext(Dispatchers.IO) {
+                            deviceAudioProfileStore.getProfile(settledKey)
+                        }
+                        if (savedProfile != null) {
+                            val restored = com.example.model.DeviceAudioProfile.applyToPlaybackSettings(
+                                current = currentSettings,
+                                profile = savedProfile
+                            )
+                            if (com.example.model.DeviceAudioProfile.hasManagedAudioSettingsChanged(currentSettings, restored)) {
+                                isRestoringDeviceAudioProfile = true
+                                try {
+                                    _playbackSettings.value = restored
+                                    playerManager.updatePlaybackSettings(restored)
+                                    withContext(Dispatchers.IO) {
+                                        playbackSettingsStorage.saveSettings(restored)
+                                    }
+                                    if (!isFirstObservation) {
+                                        postQueueFeedback("Auto EQ • ${savedProfile.displayName} (${savedProfile.toSummaryLabel()})")
+                                    }
+                                } finally {
+                                    isRestoringDeviceAudioProfile = false
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+
+        // Automatically refresh living Smart Playlists whenever the library loads or syncs new tracks
+        viewModelScope.launch {
+            combine(_wholeLibraryIndex, _tracks) { whole, page ->
+                if (whole.isNotEmpty()) whole.size else page.size
+            }
+                .distinctUntilChangedBy { it }
+                .collect { count ->
+                    if (count > 0) {
+                        refreshSmartPlaylists(forceRefresh = false)
+                    }
+                }
+        }
+
         // Restore saved server connection from persistent App Data and Room SQLite on Dispatchers.IO.
         // Immediately loads the last connected server's whole cached library into memory with 0ms delay.
         viewModelScope.launch(Dispatchers.IO) {
@@ -679,6 +778,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
                 // IMMEDIATELY load cached tracks, albums, and artists into memory from Room SQLite
                 reloadActiveServerDelta(refreshed.id, acc.selectedSectionIds)
+                flushPendingPlexRatings()
 
                 // If this server has 0 indexed tracks in Room, check it ONCE per app session (never looping);
                 // otherwise only run automatic background delta sync during night hours (12 AM - 6 AM)
@@ -717,11 +817,21 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             handleHealedServerUrl(healedUrl)
         }
 
-        // Continually synchronize live server credentials and candidate URLs with MusicPlayerManager
+        playerManager.onRequestServerRouteDiscovery = { reason ->
+            triggerServerRouteHeal(reason = reason, autoRetryTrack = true)
+        }
+
+        // Continually synchronize live server credentials and persisted/derived candidate URLs with MusicPlayerManager
         viewModelScope.launch {
             _activeAccount.collect { acc ->
                 if (acc != null && acc.serverUrl.isNotBlank()) {
-                    val candidates = PlexApiClient.buildCandidateUrls(acc.serverUrl)
+                    val savedCandidates = withContext(Dispatchers.IO) {
+                        serverStorage.getCandidateUrls(acc.id)
+                    }
+                    val candidates = (savedCandidates + PlexApiClient.buildCandidateUrls(acc.serverUrl))
+                        .map { PlexApiClient.normalizeServerUrl(it) }
+                        .filter { it.isNotBlank() }
+                        .distinct()
                     playerManager.updateActiveServer(acc.serverUrl, acc.token, candidates)
                 }
             }
@@ -830,6 +940,14 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     _isNetworkAvailable.value = true
+                    flushPendingPlexRatings()
+                    val active = _activeAccount.value
+                    if (active != null &&
+                        playerManager.networkMonitor.isOnMobileData() &&
+                        PlaybackDiagnosticsLog.isPrivateOrLanUrl(active.serverUrl)
+                    ) {
+                        triggerServerRouteHeal(reason = "cellular_network_available", autoRetryTrack = true)
+                    }
                 }
 
                 override fun onLost(network: Network) {
@@ -866,13 +984,14 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeOfflineMetadataCacheFlow() {
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching { offlineMetadataRepository.pruneUnplayedVisitedTracks() }
             offlineMetadataRepository.cachedRecentlyPlayedTracksFlow.collectLatest { cachedTracks ->
+                val localHistoryTracks = playHistoryFlow.value.take(40).map { it.toModel() }
+                val cleanRecent = (cachedTracks + localHistoryTracks)
+                    .distinctBy { it.ratingKey.ifBlank { it.id } }
+                    .take(100)
+                _recentlyPlayedTracks.value = cleanRecent
                 if (cachedTracks.isNotEmpty()) {
-                    // Merge cached recently played tracks into _recentlyPlayedTracks so the filmstrip
-                    // and offline views are always reactively updated from Room
-                    _recentlyPlayedTracks.update { current ->
-                        (cachedTracks + current).distinctBy { it.ratingKey.ifBlank { it.id } }.take(100)
-                    }
                     // Only fallback to offline catalog if manual offline browse is explicitly toggled,
                     // or if the user has no configured servers and Room has 0 indexed tracks.
                     if (_manualOfflineBrowse.value || (_activeAccount.value == null && serverStorage.getActiveServer() == null && dao.getTotalIndexedTracksCount() == 0)) {
@@ -1006,6 +1125,29 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     _quickMixes.value = synthesizedMixes
                 }
+            }
+        }
+
+        // Keep Android Auto's native MediaBrowser hierarchy synchronized with live library collections
+        viewModelScope.launch(Dispatchers.Default) {
+            combine(
+                _recentlyAddedAlbums,
+                _recentlyAddedTracks,
+                _quickMixes,
+                _playlists,
+                _artists
+            ) { recentAlbums, recentTracks, mixes, playlists, artists ->
+                AutoBrowseSnapshot(
+                    recentlyAddedAlbums = recentAlbums,
+                    recentlyAddedTracks = recentTracks,
+                    quickMixes = mixes,
+                    playlists = playlists,
+                    artists = artists
+                )
+            }.combine(_wholeLibraryIndex) { base, allTracks ->
+                base.copy(allTracks = allTracks.ifEmpty { _tracks.value })
+            }.collectLatest { snapshot ->
+                playerManager.updateAutoBrowseCatalog(snapshot)
             }
         }
     }
@@ -2516,6 +2658,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     dao.deactivateAllServers()
                 }
                 serverStorage.saveServer(entity)
+                serverStorage.saveCandidateUrls(entity.id, server.candidateUris)
                 dao.upsertServer(entity)
                 if (becomeActive) {
                     dao.consolidateOrphanedLibraryToServer(entity.id)
@@ -2560,69 +2703,60 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
     // Playback Controls
     fun playTrack(track: Track, queue: List<Track> = emptyList()) {
+        if (!_isNowPlayingExpanded.value && _nowPlayingMode.value == com.example.ui.screens.ZuneNowPlayingMode.VIDEO) {
+            _nowPlayingMode.value = com.example.ui.screens.ZuneNowPlayingMode.BACKDROP
+        }
         val effectiveQueue = if (queue.isNotEmpty()) queue else listOf(track)
+        val active = _activeAccount.value
 
+        // Fast path for normal indexed tracks: hand off immediately to MusicPlayerManager without
+        // blocking the UI thread on pre-flight network calls (MusicPlayerManager resolves direct
+        // /library/parts/ URLs asynchronously on Dispatchers.IO after showing instant buffering UI).
+        if (!track.id.startsWith("album_seed:") || track.parentRatingKey.isBlank()) {
+            playerManager.playTrack(track, effectiveQueue)
+            viewModelScope.launch(Dispatchers.IO) {
+                offlineMetadataRepository.cacheFrequentlyAccessedTrack(
+                    track = track,
+                    serverId = active?.id ?: "local",
+                    sectionId = active?.selectedSectionIds?.firstOrNull() ?: "1"
+                )
+            }
+            return
+        }
+
+        // Album-seed path (before tracks finished indexing): resolve album tracks on Dispatchers.IO
         viewModelScope.launch {
             var playableTrack = track
             var resolvedQueue = effectiveQueue
-            val active = _activeAccount.value
 
-            // If this track was synthesized from an album seed before tracks finished indexing,
-            // resolve the album's actual tracks from Room or Plex API on demand.
-            if (playableTrack.id.startsWith("album_seed:") && playableTrack.parentRatingKey.isNotBlank()) {
-                val albumTracks = withContext(Dispatchers.IO) {
-                    val dbAlbumTracks = (if (active != null) {
-                        dao.getTracksForAlbum(active.id, playableTrack.parentRatingKey, playableTrack.album)
-                    } else {
-                        emptyList()
-                    }).ifEmpty {
-                        dao.getAllTracksForAlbum(playableTrack.parentRatingKey, playableTrack.album)
-                    }.map { it.toModel() }
+            val albumTracks = withContext(Dispatchers.IO) {
+                val dbAlbumTracks = (if (active != null) {
+                    dao.getTracksForAlbum(active.id, playableTrack.parentRatingKey, playableTrack.album)
+                } else {
+                    emptyList()
+                }).ifEmpty {
+                    dao.getAllTracksForAlbum(playableTrack.parentRatingKey, playableTrack.album)
+                }.map { it.toModel() }
 
-                    if (dbAlbumTracks.isNotEmpty()) {
-                        dbAlbumTracks
-                    } else if (_isNetworkAvailable.value && active != null && active.serverUrl.isNotBlank() && active.token.isNotBlank()) {
-                        val secId = active.selectedSectionIds.firstOrNull() ?: "1"
-                        plexClient.getTracks(
-                            serverUrl = active.serverUrl,
-                            token = active.token,
-                            sectionId = secId,
-                            albumRatingKey = playableTrack.parentRatingKey
-                        )
-                    } else {
-                        emptyList()
-                    }
-                }
-                if (albumTracks.isNotEmpty()) {
-                    playableTrack = albumTracks.first()
-                    resolvedQueue = albumTracks
+                if (dbAlbumTracks.isNotEmpty()) {
+                    dbAlbumTracks
+                } else if (_isNetworkAvailable.value && active != null && active.serverUrl.isNotBlank() && active.token.isNotBlank()) {
+                    val secId = active.selectedSectionIds.firstOrNull() ?: "1"
+                    plexClient.getTracks(
+                        serverUrl = active.serverUrl,
+                        token = active.token,
+                        sectionId = secId,
+                        albumRatingKey = playableTrack.parentRatingKey
+                    )
+                } else {
+                    emptyList()
                 }
             }
-
-            // Only resolve direct /library/parts/ URLs when Bit-Perfect Lossless is active or streamUrl is blank.
-            // When Bit-Perfect is OFF, MusicPlayerManager.getPlayableUrl adapts to network speed via Plex Ogg transcoding.
-            val isBitPerfect = _playbackSettings.value.isEffectiveBitPerfect(usbDacSnapshot.value.isUsbDacConnected)
-            if (_isNetworkAvailable.value &&
-                (playableTrack.streamUrl.isBlank() || (isBitPerfect && playableTrack.streamUrl.contains("/music/:/transcode/")))
-            ) {
-                val serverUrl = active?.serverUrl.orEmpty()
-                val token = active?.token.orEmpty()
-                if (serverUrl.isNotEmpty() && token.isNotEmpty() && playableTrack.ratingKey.isNotEmpty()) {
-                    try {
-                        val resolvedUrl = withTimeoutOrNull(1200L) {
-                            plexClient.resolveDirectStreamUrl(serverUrl, token, playableTrack.ratingKey)
-                        }
-                        if (!resolvedUrl.isNullOrBlank()) {
-                            playableTrack = playableTrack.copy(streamUrl = resolvedUrl)
-                            withContext(Dispatchers.IO) {
-                                dao.updateTrackStreamUrl(playableTrack.ratingKey, resolvedUrl)
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
+            if (albumTracks.isNotEmpty()) {
+                playableTrack = albumTracks.first()
+                resolvedQueue = albumTracks
             }
 
-            // Proactively cache frequently accessed metadata and preload artwork for offline availability
             launch(Dispatchers.IO) {
                 offlineMetadataRepository.cacheFrequentlyAccessedTrack(
                     track = playableTrack,
@@ -2690,58 +2824,198 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun validateAndWarmServerConnection() {
-        val active = _activeAccount.value ?: return
-        val serverUrl = active.serverUrl
-        val token = active.token
-        if (serverUrl.isBlank() || token.isBlank()) return
+    fun healServerRouteNow() {
+        triggerServerRouteHeal(reason = "manual_user_heal", autoRetryTrack = true, force = true)
+    }
 
-        withContext(Dispatchers.IO) {
+    fun clearPlaybackDiagnostics() {
+        PlaybackDiagnosticsLog.clearAll()
+    }
+
+    fun dismissPlaybackErrorBanner() {
+        playerManager.clearPlaybackErrorBanner()
+    }
+
+    private fun triggerServerRouteHeal(
+        reason: String,
+        autoRetryTrack: Boolean = true,
+        force: Boolean = false
+    ) {
+        if (!force && routeHealJob?.isActive == true) return
+        routeHealJob?.cancel()
+        routeHealJob = viewModelScope.launch {
+            _isHealingServerRoute.value = true
             try {
-                val fastResult = plexClient.testConnection(serverUrl, token)
-                if (fastResult.success) {
-                    val resolved = fastResult.resolvedUrl.ifBlank { serverUrl }
-                    val candidates = PlexApiClient.buildCandidateUrls(resolved)
-                    playerManager.updateActiveServer(resolved, token, candidates)
-                    if (resolved != serverUrl) {
-                        handleHealedServerUrl(resolved)
-                    }
-                    return@withContext
+                val healed = validateAndWarmServerConnection(reason = reason, forceDiscovery = force)
+                if (healed && autoRetryTrack) {
+                    playerManager.retryActiveTrackAfterRouteHeal()
                 }
-
-                // If fast test failed, device may have switched Wi-Fi/LTE or server IP changed.
-                // Concurrently probe candidate URLs to heal server connection
-                Log.w("ZuneViewModel", "Active server URL ($serverUrl) unreachable on resume. Probing candidate URLs...")
-                val candidates = PlexApiClient.buildCandidateUrls(serverUrl)
-                val probed = plexClient.probeCandidateUrls(candidates, token)
-                if (probed != null && probed.second.success) {
-                    val healedUrl = probed.first
-                    Log.i("ZuneViewModel", "Successfully healed server connection on resume: $healedUrl")
-                    handleHealedServerUrl(healedUrl)
-                }
-            } catch (e: Exception) {
-                Log.w("ZuneViewModel", "Server connection validation on resume encountered an issue", e)
+            } finally {
+                _isHealingServerRoute.value = false
             }
         }
     }
 
-    fun handleHealedServerUrl(newServerUrl: String) {
+    private suspend fun validateAndWarmServerConnection(
+        reason: String = "app_resume",
+        forceDiscovery: Boolean = false
+    ): Boolean {
+        val active = _activeAccount.value ?: return false
+        val serverUrl = active.serverUrl
+        val token = active.token
+        if (serverUrl.isBlank() || token.isBlank()) return false
+
+        val isOnCellular = playerManager.networkMonitor.isOnMobileData()
+        val isCurrentLan = PlaybackDiagnosticsLog.isPrivateOrLanUrl(serverUrl)
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val savedCandidates = serverStorage.getCandidateUrls(active.id)
+                val initialMerged = (listOf(serverUrl) + savedCandidates + PlexApiClient.buildCandidateUrls(serverUrl))
+                    .map { PlexApiClient.normalizeServerUrl(it) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+
+                // On Mobile Data, don't waste time testing a dead local LAN IP first if we don't have to.
+                if (!forceDiscovery && !(isOnCellular && isCurrentLan)) {
+                    val fastResult = plexClient.testConnection(serverUrl, token)
+                    if (fastResult.success) {
+                        val resolved = fastResult.resolvedUrl.ifBlank { serverUrl }
+                        val merged = (listOf(resolved) + initialMerged).distinct()
+                        serverStorage.saveCandidateUrls(active.id, merged)
+                        playerManager.updateActiveServer(resolved, token, merged)
+                        if (!resolved.equals(serverUrl, ignoreCase = true)) {
+                            handleHealedServerUrl(resolved, merged)
+                        }
+                        return@withContext true
+                    }
+                }
+
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.ROUTE,
+                    "Healing Plex route ($reason, cellular=$isOnCellular, current=${PlaybackDiagnosticsLog.classifyServerRouteType(serverUrl)})"
+                )
+
+                // Step 1: Probe saved remote/WAN/Relay candidates before hitting plex.tv
+                val orderedSaved = if (isOnCellular) {
+                    val ext = initialMerged.filter { !PlaybackDiagnosticsLog.isPrivateOrLanUrl(it) }
+                        .sortedBy { if (PlaybackDiagnosticsLog.isPlexRelayUrl(it)) 1 else 0 }
+                    ext
+                } else {
+                    initialMerged
+                }
+                if (orderedSaved.isNotEmpty() && !forceDiscovery) {
+                    val savedProbed = plexClient.probeCandidateUrls(orderedSaved, token)
+                    if (savedProbed != null && savedProbed.second.success) {
+                        val healedUrl = savedProbed.first
+                        PlaybackDiagnosticsLog.record(
+                            DiagnosticCategory.ROUTE,
+                            "Healed via saved route: ${PlaybackDiagnosticsLog.classifyServerRouteType(healedUrl)} (${PlaybackDiagnosticsLog.extractSafeHost(healedUrl)})"
+                        )
+                        handleHealedServerUrl(healedUrl, initialMerged)
+                        return@withContext true
+                    }
+                }
+
+                // Step 2: Query plex.tv/api/v2/resources (includeHttps=1&includeRelay=1) to discover fresh
+                // Remote WAN and Plex Relay endpoints (fixes Wi-Fi-only saved LAN IP failing on Mobile Data!)
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.ROUTE,
+                    "Querying plex.tv for fresh Remote WAN & Plex Relay endpoints..."
+                )
+                val discoveredServers = plexClient.discoverPlexServers(token)
+                val matchingServer = discoveredServers.firstOrNull {
+                    it.clientIdentifier.equals(active.id, ignoreCase = true)
+                } ?: discoveredServers.firstOrNull {
+                    it.name.equals(active.name, ignoreCase = true)
+                } ?: discoveredServers.firstOrNull()
+
+                if (matchingServer != null && matchingServer.candidateUris.isNotEmpty()) {
+                    val effectiveToken = matchingServer.accessToken.trim().ifBlank { token }
+                    val allDiscovered = (matchingServer.candidateUris + initialMerged)
+                        .map { PlexApiClient.normalizeServerUrl(it) }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    serverStorage.saveCandidateUrls(active.id, allDiscovered)
+
+                    // On Cellular, probe Remote WAN first, then Plex Relay; never waste time on LAN IPs
+                    val probeOrder = if (isOnCellular) {
+                        val external = allDiscovered.filter { !PlaybackDiagnosticsLog.isPrivateOrLanUrl(it) }
+                            .sortedBy { if (PlaybackDiagnosticsLog.isPlexRelayUrl(it)) 1 else 0 }
+                        if (external.isNotEmpty()) external else allDiscovered
+                    } else {
+                        allDiscovered
+                    }
+
+                    val probed = plexClient.probeCandidateUrls(probeOrder, effectiveToken)
+                    if (probed != null && probed.second.success) {
+                        val healedUrl = probed.first
+                        PlaybackDiagnosticsLog.record(
+                            DiagnosticCategory.ROUTE,
+                            "Healed via plex.tv discovery: ${PlaybackDiagnosticsLog.classifyServerRouteType(healedUrl)} (${PlaybackDiagnosticsLog.extractSafeHost(healedUrl)})"
+                        )
+                        handleHealedServerUrl(healedUrl, allDiscovered, updatedToken = effectiveToken)
+                        return@withContext true
+                    } else {
+                        PlaybackDiagnosticsLog.record(
+                            DiagnosticCategory.ROUTE,
+                            "plex.tv returned ${probeOrder.size} route(s) for '${matchingServer.name}', but none responded (check Plex Remote Access or Relay settings)",
+                            isError = true
+                        )
+                    }
+                } else {
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.ROUTE,
+                        "plex.tv discovery returned no reachable server routes (check internet or Plex token)",
+                        isError = true
+                    )
+                }
+                false
+            } catch (e: Exception) {
+                Log.w("ZuneViewModel", "Server connection validation encountered an issue", e)
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.ROUTE,
+                    "Route healing error: ${e.javaClass.simpleName}: ${e.message?.take(60).orEmpty()}",
+                    isError = true
+                )
+                false
+            }
+        }
+    }
+
+    fun handleHealedServerUrl(
+        newServerUrl: String,
+        discoveredCandidates: List<String> = emptyList(),
+        updatedToken: String? = null
+    ) {
         val active = _activeAccount.value ?: return
         val cleanUrl = PlexApiClient.normalizeServerUrl(newServerUrl)
-        if (cleanUrl.isBlank() || active.serverUrl.equals(cleanUrl, ignoreCase = true)) return
+        if (cleanUrl.isBlank()) return
+        val effectiveToken = updatedToken?.trim()?.takeIf { it.isNotBlank() } ?: active.token
 
-        Log.i("ZuneViewModel", "Updating active server URL to healed address: $cleanUrl")
-        val updatedAccount = active.copy(serverUrl = cleanUrl)
+        val savedCandidates = serverStorage.getCandidateUrls(active.id)
+        val mergedCandidates = (listOf(cleanUrl) + discoveredCandidates + savedCandidates + PlexApiClient.buildCandidateUrls(cleanUrl))
+            .map { PlexApiClient.normalizeServerUrl(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        serverStorage.saveCandidateUrls(active.id, mergedCandidates)
+        playerManager.updateActiveServer(cleanUrl, effectiveToken, mergedCandidates)
+        OnlineArtworkClient.updateActivePlexCredentials(cleanUrl, effectiveToken)
+
+        if (active.serverUrl.equals(cleanUrl, ignoreCase = true) && active.token == effectiveToken) {
+            return
+        }
+
+        Log.i("ZuneViewModel", "Updating active server URL to healed address: ${PlaybackDiagnosticsLog.extractSafeHost(cleanUrl)}")
+        val updatedAccount = active.copy(serverUrl = cleanUrl, token = effectiveToken)
         _activeAccount.value = updatedAccount
-        _serverConfig.update { it.copy(serverUrl = cleanUrl) }
-        OnlineArtworkClient.updateActivePlexCredentials(cleanUrl, active.token)
-        val candidates = PlexApiClient.buildCandidateUrls(cleanUrl)
-        playerManager.updateActiveServer(cleanUrl, active.token, candidates)
+        _serverConfig.update { it.copy(serverUrl = cleanUrl, token = effectiveToken) }
 
         viewModelScope.launch(Dispatchers.IO) {
             val serverEntity = dao.getServerById(active.id)
             if (serverEntity != null) {
-                val updated = serverEntity.copy(serverUrl = cleanUrl)
+                val updated = serverEntity.copy(serverUrl = cleanUrl, token = effectiveToken)
                 dao.upsertServer(updated)
                 serverStorage.saveServer(updated)
             }
@@ -2749,22 +3023,94 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Launches a Smart Shuffle queue ordered by learned Room listening habits,
-     * prioritizing frequently skipped and rarely played tracks.
+     * Resolves the largest available whole-library catalog snapshot by checking Room SQLite
+     * whenever the in-memory [_wholeLibraryIndex] has fewer tracks than the Room index.
      */
-    fun playSmartShuffle(tracks: List<Track> = _tracks.value, anchorTrack: Track? = null) {
-        val candidatePool = tracks.ifEmpty { (_tracks.value + _recentlyPlayedTracks.value).distinctBy { it.ratingKey.ifBlank { it.id } } }
-        if (candidatePool.isEmpty()) return
+    private suspend fun resolveCompleteWholeLibraryCatalog(): List<Track> {
+        val currentIndex = _wholeLibraryIndex.value
+        val active = _activeAccount.value
+        return withContext(Dispatchers.IO) {
+            val totalInRoom = dao.getTotalIndexedTracksCount()
+            if (currentIndex.size >= totalInRoom && currentIndex.isNotEmpty()) {
+                return@withContext currentIndex
+            }
+            val serverId = active?.id.orEmpty()
+            val sectionsList = active?.selectedSectionIds?.toList().orEmpty().ifEmpty {
+                active?.availableSections?.map { it.first }.orEmpty()
+            }
+            val sectionCount = if (serverId.isNotBlank() && sectionsList.isNotEmpty()) {
+                dao.getTrackCountForSections(serverId, sectionsList)
+            } else 0
+            val serverCount = if (serverId.isNotBlank()) dao.getTrackCountForServer(serverId) else 0
+            val entities = loadAllCatalogTrackEntities(
+                serverId = serverId,
+                sectionsList = sectionsList,
+                sectionTracksCount = sectionCount,
+                serverTracksCount = serverCount
+            )
+            if (entities.size > currentIndex.size) {
+                val favoriteKeys = dao.getFavoriteRatingKeys().toHashSet()
+                val habitsMap = offlineMetadataRepository.getListeningHabitsMap()
+                val fullModels = entities.map { entity ->
+                    val raw = entity.toModel()
+                    val enriched = SmartShuffleEngine.enrichTrackWithHabit(
+                        raw,
+                        habitsMap[raw.ratingKey.ifBlank { raw.id }]
+                    )
+                    if (favoriteKeys.contains(enriched.ratingKey)) enriched.copy(isFavorite = true) else enriched
+                }
+                _wholeLibraryIndex.value = fullModels
+                fullModels
+            } else {
+                currentIndex.ifEmpty { _tracks.value }
+            }
+        }
+    }
 
+    /**
+     * Launches a Whole-Library Smart Shuffle session across the ENTIRE indexed library
+     * (never capped to the Songs tab's current filter or page), with stratified discovery
+     * and continuous rolling auto-refill.
+     */
+    fun playSmartShuffle(
+        tracks: List<Track> = emptyList(),
+        anchorTrack: Track? = null
+    ) {
         viewModelScope.launch {
+            val fullCatalog = resolveCompleteWholeLibraryCatalog()
             val habitsMap = withContext(Dispatchers.IO) {
                 offlineMetadataRepository.getListeningHabitsMap()
             }
             playerManager.updateListeningHabits(habitsMap)
+            if (fullCatalog.isNotEmpty()) {
+                playerManager.updateLibraryCatalog(fullCatalog)
+            }
+
+            // If caller passed a specific small collection (like an explicit playlist or album) that is
+            // NOT just the Songs tab list, shuffle that collection; otherwise always use the ENTIRE library!
+            val isExplicitSubset = tracks.isNotEmpty() &&
+                tracks !== _tracks.value &&
+                tracks.size < fullCatalog.size &&
+                _searchQuery.value.isBlank() &&
+                tracks.size <= 80
+            val candidatePool = if (isExplicitSubset) {
+                tracks
+            } else {
+                fullCatalog.ifEmpty {
+                    (tracks + _tracks.value + _recentlyPlayedTracks.value)
+                        .distinctBy { it.ratingKey.ifBlank { it.id } }
+                }
+            }
+            if (candidatePool.isEmpty()) return@launch
+
             if (!_playbackSettings.value.smartShuffleEnabled) {
                 updatePlaybackSettings(_playbackSettings.value.copy(smartShuffleEnabled = true))
             }
-            playerManager.playSmartShuffleQueue(candidatePool, anchorTrack = anchorTrack)
+            playerManager.playSmartShuffleQueue(
+                tracks = candidatePool,
+                anchorTrack = anchorTrack,
+                useWholeLibrary = !isExplicitSubset
+            )
         }
     }
 
@@ -2790,14 +3136,29 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDjMode(mode: com.example.model.DjMode) {
-        val catalog = _wholeLibraryIndex.value.ifEmpty { _tracks.value }
-        if (catalog.isNotEmpty()) {
-            playerManager.updateLibraryCatalog(catalog)
+        viewModelScope.launch {
+            val fullCatalog = resolveCompleteWholeLibraryCatalog()
+            if (fullCatalog.isNotEmpty()) {
+                playerManager.updateLibraryCatalog(fullCatalog)
+            }
+            val habitsMap = withContext(Dispatchers.IO) {
+                offlineMetadataRepository.getListeningHabitsMap()
+            }
+            playerManager.updateListeningHabits(habitsMap)
+            updatePlaybackSettings(_playbackSettings.value.copy(djMode = mode))
+            if (mode != com.example.model.DjMode.OFF && playbackState.value.queue.isEmpty() && fullCatalog.isNotEmpty()) {
+                playerManager.startWholeLibraryDjSession(mode)
+            }
         }
-        updatePlaybackSettings(_playbackSettings.value.copy(djMode = mode))
-        if (mode != com.example.model.DjMode.OFF && playbackState.value.queue.isEmpty() && catalog.isNotEmpty()) {
-            playTrack(catalog.first(), catalog.take(36))
-        }
+    }
+
+    /**
+     * Re-rolls a brand-new whole-library Shuffle or Guest DJ sequence with a fresh random seed
+     * anchored to the currently playing track without interrupting playback.
+     */
+    fun refreshActiveMix() {
+        playerManager.refreshActiveDjOrShuffleMix()
+        postQueueFeedback("Refreshed whole-library mix")
     }
 
     fun togglePlayPause() = playerManager.togglePlayPause()
@@ -2808,14 +3169,244 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleRepeat() = playerManager.toggleRepeat()
     fun cycleVisualizerMode() = playerManager.cycleVisualizerMode()
     fun playTrackAtQueueIndex(index: Int) = playerManager.playTrackAtQueueIndex(index)
+
+    fun searchYouTubeForCurrentTrack(customQuery: String? = null, forceRefresh: Boolean = false) {
+        val track = playerManager.playbackState.value.currentTrack ?: return
+        val trackKey = track.ratingKey.ifBlank { track.id }
+        val isDefaultLookup = customQuery.isNullOrBlank()
+        val effectiveQuery = customQuery?.trim()?.takeIf { it.isNotBlank() }
+            ?: com.example.data.remote.YouTubeVideoSearchClient.buildSmartSearchQuery(track.title, track.artist)
+
+        val savedDefault = youtubeVideoOverrideStore.getSavedVideo(
+            trackKey = trackKey,
+            title = track.title,
+            artist = track.artist
+        )
+
+        val current = _youtubeVideoState.value
+        if (!forceRefresh &&
+            current.trackKey == trackKey &&
+            current.query == effectiveQuery &&
+            current.results.isNotEmpty()
+        ) {
+            return
+        }
+
+        youtubeSearchJob?.cancel()
+        val sameTrack = current.trackKey == trackKey
+
+        // If the user previously chose a default video for this song, play it immediately with 0ms wait
+        // while silently populating alternate search results in the background for the picker list.
+        if (isDefaultLookup && savedDefault != null && !forceRefresh) {
+            val initialList = buildList {
+                add(savedDefault)
+                if (sameTrack) {
+                    current.results.filterTo(this) { it.videoId != savedDefault.videoId }
+                }
+            }
+            _youtubeVideoState.value = com.example.data.remote.YouTubeVideoSearchState(
+                trackKey = trackKey,
+                query = effectiveQuery,
+                isSearching = false,
+                results = initialList,
+                selectedVideoId = savedDefault.videoId,
+                savedDefaultVideoId = savedDefault.videoId,
+                errorMessage = null
+            )
+
+            // Quietly populate alternate videos for the switcher list without interrupting the saved default
+            youtubeSearchJob = viewModelScope.launch {
+                val result = youtubeVideoSearchClient.searchVideos(
+                    query = effectiveQuery,
+                    trackTitle = track.title,
+                    trackArtist = track.artist,
+                    maxResults = 10,
+                    forceRefresh = false
+                )
+                result.onSuccess { videos ->
+                    _youtubeVideoState.update { state ->
+                        if (state.trackKey != trackKey) return@update state
+                        val merged = buildList {
+                            add(savedDefault)
+                            videos.filterTo(this) { it.videoId != savedDefault.videoId }
+                        }
+                        state.copy(
+                            isSearching = false,
+                            results = merged,
+                            selectedVideoId = state.selectedVideoId ?: savedDefault.videoId,
+                            savedDefaultVideoId = savedDefault.videoId
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        _youtubeVideoState.value = current.copy(
+            trackKey = trackKey,
+            query = effectiveQuery,
+            isSearching = true,
+            results = if (sameTrack) current.results else emptyList(),
+            selectedVideoId = if (sameTrack) current.selectedVideoId else savedDefault?.videoId,
+            savedDefaultVideoId = savedDefault?.videoId,
+            errorMessage = null
+        )
+
+        youtubeSearchJob = viewModelScope.launch {
+            val result = youtubeVideoSearchClient.searchVideos(
+                query = effectiveQuery,
+                trackTitle = track.title,
+                trackArtist = track.artist,
+                maxResults = 10,
+                forceRefresh = forceRefresh
+            )
+            result.onSuccess { videos ->
+                _youtubeVideoState.update { state ->
+                    if (state.trackKey != trackKey) return@update state
+                    val effectiveSaved = savedDefault?.takeIf { isDefaultLookup }
+                    val merged = if (effectiveSaved != null) {
+                        buildList {
+                            add(effectiveSaved)
+                            videos.filterTo(this) { it.videoId != effectiveSaved.videoId }
+                        }
+                    } else {
+                        videos
+                    }
+                    state.copy(
+                        isSearching = false,
+                        results = merged,
+                        selectedVideoId = effectiveSaved?.videoId ?: merged.firstOrNull()?.videoId,
+                        savedDefaultVideoId = savedDefault?.videoId,
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                _youtubeVideoState.update { state ->
+                    if (state.trackKey != trackKey) return@update state
+                    state.copy(
+                        isSearching = false,
+                        errorMessage = err.message?.takeIf { it.isNotBlank() }
+                            ?: "Unable to search YouTube right now."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectYouTubeVideo(videoId: String, saveAsDefault: Boolean = true) {
+        if (!com.example.data.remote.YouTubeVideoSearchClient.isValidVideoId(videoId)) return
+        val currentState = _youtubeVideoState.value
+        val track = playerManager.playbackState.value.currentTrack
+        val selectedResult = currentState.results.firstOrNull { it.videoId == videoId }
+
+        if (saveAsDefault && track != null && selectedResult != null) {
+            val trackKey = track.ratingKey.ifBlank { track.id }
+            youtubeVideoOverrideStore.saveDefaultVideo(
+                trackKey = trackKey,
+                title = track.title,
+                artist = track.artist,
+                video = selectedResult
+            )
+        }
+
+        _youtubeVideoState.update { state ->
+            val updatedResults = if (saveAsDefault && selectedResult != null) {
+                buildList {
+                    add(selectedResult)
+                    state.results.filterTo(this) { it.videoId != videoId }
+                }
+            } else {
+                state.results
+            }
+            state.copy(
+                results = updatedResults,
+                selectedVideoId = videoId,
+                savedDefaultVideoId = if (saveAsDefault) videoId else state.savedDefaultVideoId
+            )
+        }
+    }
+
+    fun pausePlexAudioForVideo() {
+        playerManager.pauseAndReleaseCodecsForVideo()
+    }
+
+    fun syncPlaybackPositionFromVideo(positionMs: Long) {
+        playerManager.syncExternalVideoPosition(positionMs)
+    }
+
+    fun resumePlexAudioAfterVideo(
+        resumePositionMs: Long? = null,
+        autoPlay: Boolean = true
+    ) {
+        playerManager.resumeFromVideoAfterCodecRelease(
+            resumePositionMs = resumePositionMs,
+            autoPlay = autoPlay
+        )
+    }
+
+    private val _queueActionFeedback = MutableStateFlow<String?>(null)
+    val queueActionFeedback: StateFlow<String?> = _queueActionFeedback.asStateFlow()
+    private var queueFeedbackJob: Job? = null
+
+    private fun postQueueFeedback(message: String) {
+        queueFeedbackJob?.cancel()
+        _queueActionFeedback.value = message
+        queueFeedbackJob = viewModelScope.launch {
+            delay(2_200L)
+            if (_queueActionFeedback.value == message) {
+                _queueActionFeedback.value = null
+            }
+        }
+    }
+
+    fun enqueuePlayNext(track: Track) {
+        if (playerManager.enqueuePlayNext(track)) {
+            postQueueFeedback("Playing next • ${track.title}")
+        }
+    }
+
+    fun addToQueue(track: Track) {
+        if (playerManager.addToQueue(track)) {
+            postQueueFeedback("Added to queue • ${track.title}")
+        }
+    }
+
+    fun addAllToQueue(tracks: List<Track>, label: String = "") {
+        if (tracks.isEmpty()) return
+        if (playerManager.addAllToQueue(tracks)) {
+            val suffix = if (label.isNotBlank()) label else "${tracks.size} tracks"
+            postQueueFeedback("Added to queue • $suffix")
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        playerManager.moveQueueItem(fromIndex, toIndex)
+    }
+
+    fun removeQueueItem(index: Int) {
+        val removed = playbackState.value.queue.getOrNull(index)
+        if (playerManager.removeQueueItem(index) && removed != null) {
+            postQueueFeedback("Removed • ${removed.title}")
+        }
+    }
+
     fun setNowPlayingExpanded(expanded: Boolean) {
         _isNowPlayingExpanded.value = expanded
         if (!expanded) {
             _isCarModeActive.value = false
         }
     }
-    fun setCarModeActive(active: Boolean) { _isCarModeActive.value = active }
-    fun toggleCarMode() { _isCarModeActive.value = !_isCarModeActive.value }
+    fun setNowPlayingMode(mode: com.example.ui.screens.ZuneNowPlayingMode) {
+        _nowPlayingMode.value = mode
+    }
+
+    fun setCarModeActive(active: Boolean) {
+        if (active && _nowPlayingMode.value == com.example.ui.screens.ZuneNowPlayingMode.VIDEO) {
+            _nowPlayingMode.value = com.example.ui.screens.ZuneNowPlayingMode.BACKDROP
+        }
+        _isCarModeActive.value = active
+    }
+    fun toggleCarMode() { setCarModeActive(!_isCarModeActive.value) }
     fun setSection(section: PivotSection) { _currentSection.value = section }
 
     fun updatePlaybackSettings(newSettings: PlaybackSettings) {
@@ -2858,8 +3449,48 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             customizationPackManager.syncActiveSkinState(normalizedSettings.activeSkinMode)
         }
         playerManager.updatePlaybackSettings(normalizedSettings)
+        val autoEqJustTurnedOn = normalizedSettings.autoEqPerDeviceEnabled && !oldSettings.autoEqPerDeviceEnabled
+        val shouldPersistDeviceProfile = normalizedSettings.autoEqPerDeviceEnabled &&
+            !isRestoringDeviceAudioProfile &&
+            (autoEqJustTurnedOn ||
+                com.example.model.DeviceAudioProfile.hasManagedAudioSettingsChanged(oldSettings, normalizedSettings))
+
         viewModelScope.launch(Dispatchers.IO) {
             playbackSettingsStorage.saveSettings(normalizedSettings)
+            if (shouldPersistDeviceProfile) {
+                val activeOutput = usbDacSnapshot.value
+                val deviceKey = activeOutput.activeDeviceKey.ifBlank { "builtin_speaker::device" }
+                val profile = com.example.model.DeviceAudioProfile.fromPlaybackSettings(
+                    deviceKey = deviceKey,
+                    displayName = activeOutput.activeDeviceName.ifBlank { "Phone Speaker" },
+                    deviceTypeLabel = activeOutput.activeDeviceTypeLabel.ifBlank { "Built-in Speaker" },
+                    settings = normalizedSettings
+                )
+                deviceAudioProfileStore.saveProfile(profile)
+                val updatedList = deviceAudioProfileStore.getAllProfiles()
+                withContext(Dispatchers.Main) {
+                    _savedDeviceAudioProfiles.value = updatedList
+                }
+            }
+        }
+    }
+
+    fun deleteSavedDeviceAudioProfile(deviceKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            deviceAudioProfileStore.deleteProfile(deviceKey)
+            val updated = deviceAudioProfileStore.getAllProfiles()
+            withContext(Dispatchers.Main) {
+                _savedDeviceAudioProfiles.value = updated
+            }
+        }
+    }
+
+    fun clearAllSavedDeviceAudioProfiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            deviceAudioProfileStore.clearAll()
+            withContext(Dispatchers.Main) {
+                _savedDeviceAudioProfiles.value = emptyList()
+            }
         }
     }
 
@@ -3161,7 +3792,12 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 if (!hadPlainCachedFallback || resolved.hasSyncedLines || forceOnline) {
                     onlineLyricsClient.putInMemoryCache(track.artist, track.title, resolved)
                     withContext(Dispatchers.IO) {
-                        offlineMetadataRepository.saveTrackLyrics(key, resolved.text)
+                        offlineMetadataRepository.saveTrackLyrics(
+                            ratingKey = key,
+                            lyrics = resolved.text,
+                            title = track.title,
+                            artist = track.artist
+                        )
                     }
                     playerManager.updateTrackLyrics(key, resolved.text, resolved.source)
                     updateInMemoryTrackLyrics(key, resolved.text)
@@ -3318,83 +3954,103 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         backdropResolveJob = viewModelScope.launch(Dispatchers.IO) {
-            // Fast path: if already high-res Plex art backdrop, cache and retain
-            if (track.artistThumbUrl.isNotBlank() && track.artistThumbUrl.contains("/art/")) {
-                _currentArtistBackdropUrl.value = track.artistThumbUrl
-                OnlineArtworkClient.cacheArtworkToDiskLocally(
-                    url = track.artistThumbUrl,
-                    metaKey = OnlineArtworkClient.artistCacheKey(track.artist)
-                )
-                return@launch
-            }
-
-            // Check if we already have a cached high-res backdrop for this artist
-            val cachedArtistUrl = OnlineArtworkClient.getCachedArtistArtwork(track.artist)
-            if (!cachedArtistUrl.isNullOrBlank() && cachedArtistUrl.contains("/art/")) {
-                _currentArtistBackdropUrl.value = cachedArtistUrl
-                return@launch
-            }
-
-            // Fetch from Plex API
-            val active = _activeAccount.value
-            var plexBackdropUrl: String? = null
-            if (active != null && active.serverUrl.isNotBlank() && active.token.isNotBlank()) {
-                val ratingKey = track.ratingKey.ifBlank { track.id }
-                val sectionId = active.selectedSectionIds.firstOrNull() ?: ""
-                plexBackdropUrl = plexClient.fetchArtistBackdrop(
-                    serverUrl = active.serverUrl,
-                    token = active.token,
-                    artistName = track.artist,
-                    trackRatingKey = ratingKey,
-                    sectionId = sectionId
-                )
-            }
-
-            if (!plexBackdropUrl.isNullOrBlank()) {
-                _currentArtistBackdropUrl.value = plexBackdropUrl
-                try {
-                    dao.saveResolvedArtistArtworkEverywhere(
-                        artistRatingKey = "",
-                        artistName = track.artist,
-                        thumbUrl = plexBackdropUrl
-                    )
-                } catch (e: Exception) {
-                    Log.w("ZuneViewModel", "Failed to cache artist backdrop in Room: ${e.message}")
+            try {
+                // Fast path: if already high-res Plex art backdrop, cache and retain
+                if (track.artistThumbUrl.isNotBlank() && track.artistThumbUrl.contains("/art/")) {
+                    _currentArtistBackdropUrl.value = track.artistThumbUrl
+                    runCatching {
+                        OnlineArtworkClient.cacheArtworkToDiskLocally(
+                            url = track.artistThumbUrl,
+                            metaKey = OnlineArtworkClient.artistCacheKey(track.artist)
+                        )
+                    }
+                    return@launch
                 }
-                OnlineArtworkClient.cacheArtworkToDiskLocally(
-                    url = plexBackdropUrl,
-                    metaKey = OnlineArtworkClient.artistCacheKey(track.artist)
-                )
-                return@launch
-            }
 
-            // If Plex didn't have a backdrop, check cached artist URL or fetch from online providers
-            if (!cachedArtistUrl.isNullOrBlank()) {
-                _currentArtistBackdropUrl.value = cachedArtistUrl
-                return@launch
-            }
+                // Check if we already have a cached high-res backdrop for this artist
+                val cachedArtistUrl = OnlineArtworkClient.getCachedArtistArtwork(track.artist)
+                if (!cachedArtistUrl.isNullOrBlank() && cachedArtistUrl.contains("/art/")) {
+                    _currentArtistBackdropUrl.value = cachedArtistUrl
+                    return@launch
+                }
 
-            val webArtistArt = OnlineArtworkClient.fetchArtistArtwork(track.artist)
-            if (!webArtistArt.isNullOrBlank()) {
-                _currentArtistBackdropUrl.value = webArtistArt
-                try {
-                    dao.saveResolvedArtistArtworkEverywhere(
-                        artistRatingKey = "",
-                        artistName = track.artist,
-                        thumbUrl = webArtistArt
-                    )
-                } catch (_: Exception) {}
-                OnlineArtworkClient.cacheArtworkToDiskLocally(
-                    url = webArtistArt,
-                    metaKey = OnlineArtworkClient.artistCacheKey(track.artist)
-                )
-                return@launch
-            }
+                // Fetch from Plex API with full null/blank session parameter guards
+                val active = _activeAccount.value
+                val serverUrl = active?.serverUrl?.trim().orEmpty()
+                val token = active?.token?.trim().orEmpty()
+                var plexBackdropUrl: String? = null
+                if (serverUrl.isNotBlank() && token.isNotBlank()) {
+                    val ratingKey = track.ratingKey.trim().ifBlank { track.id.trim() }
+                    val sectionId = active?.selectedSectionIds?.firstOrNull()?.trim().orEmpty()
+                    plexBackdropUrl = runCatching {
+                        plexClient.fetchArtistBackdrop(
+                            serverUrl = serverUrl,
+                            token = token,
+                            artistName = track.artist,
+                            trackRatingKey = ratingKey,
+                            sectionId = sectionId
+                        )
+                    }.getOrNull()
+                }
 
-            // Fallback to track thumbnail or artist thumb
-            val fallback = track.artistThumbUrl.ifBlank { track.thumbUrl }
-            if (fallback.isNotBlank()) {
-                _currentArtistBackdropUrl.value = fallback
+                if (!plexBackdropUrl.isNullOrBlank()) {
+                    _currentArtistBackdropUrl.value = plexBackdropUrl
+                    try {
+                        dao.saveResolvedArtistArtworkEverywhere(
+                            artistRatingKey = "",
+                            artistName = track.artist,
+                            thumbUrl = plexBackdropUrl
+                        )
+                    } catch (e: Exception) {
+                        Log.w("ZuneViewModel", "Failed to cache artist backdrop in Room: ${e.message}")
+                    }
+                    runCatching {
+                        OnlineArtworkClient.cacheArtworkToDiskLocally(
+                            url = plexBackdropUrl,
+                            metaKey = OnlineArtworkClient.artistCacheKey(track.artist)
+                        )
+                    }
+                    return@launch
+                }
+
+                // If Plex didn't have a backdrop, check cached artist URL or fetch from online providers
+                if (!cachedArtistUrl.isNullOrBlank()) {
+                    _currentArtistBackdropUrl.value = cachedArtistUrl
+                    return@launch
+                }
+
+                val webArtistArt = runCatching { OnlineArtworkClient.fetchArtistArtwork(track.artist) }.getOrNull()
+                if (!webArtistArt.isNullOrBlank()) {
+                    _currentArtistBackdropUrl.value = webArtistArt
+                    try {
+                        dao.saveResolvedArtistArtworkEverywhere(
+                            artistRatingKey = "",
+                            artistName = track.artist,
+                            thumbUrl = webArtistArt
+                        )
+                    } catch (_: Exception) {}
+                    runCatching {
+                        OnlineArtworkClient.cacheArtworkToDiskLocally(
+                            url = webArtistArt,
+                            metaKey = OnlineArtworkClient.artistCacheKey(track.artist)
+                        )
+                    }
+                    return@launch
+                }
+
+                // Fallback to track thumbnail or artist thumb
+                val fallback = track.artistThumbUrl.ifBlank { track.thumbUrl }
+                if (fallback.isNotBlank()) {
+                    _currentArtistBackdropUrl.value = fallback
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("ZuneViewModel", "Safe fallback during artist backdrop resolution: ${t.message}")
+                val fallback = track.artistThumbUrl.ifBlank { track.thumbUrl }
+                if (fallback.isNotBlank() && _currentArtistBackdropUrl.value.isNullOrBlank()) {
+                    _currentArtistBackdropUrl.value = fallback
+                }
             }
         }
     }
@@ -3455,43 +4111,58 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         artistBioResolveJob = viewModelScope.launch(Dispatchers.IO) {
-            val active = _activeAccount.value
-            val ratingKey = track.ratingKey.ifBlank { track.id }
-            val sectionId = active?.selectedSectionIds?.firstOrNull() ?: ""
-            val fetched = try {
-                plexClient.fetchArtistBio(
-                    serverUrl = active?.serverUrl.orEmpty(),
-                    token = active?.token.orEmpty(),
-                    artistName = artistName,
-                    trackRatingKey = ratingKey,
-                    sectionId = sectionId
-                )
-            } catch (e: Exception) {
-                Log.w("ZuneViewModel", "Failed to fetch artist bio for $artistName: ${e.message}")
-                null
-            }
+            try {
+                val active = _activeAccount.value
+                val ratingKey = track.ratingKey.trim().ifBlank { track.id.trim() }
+                val sectionId = active?.selectedSectionIds?.firstOrNull()?.trim().orEmpty()
+                val fetched = try {
+                    plexClient.fetchArtistBio(
+                        serverUrl = active?.serverUrl?.trim().orEmpty(),
+                        token = active?.token?.trim().orEmpty(),
+                        artistName = artistName,
+                        trackRatingKey = ratingKey,
+                        sectionId = sectionId
+                    )
+                } catch (e: Throwable) {
+                    Log.w("ZuneViewModel", "Failed to fetch artist bio for $artistName: ${e.message}")
+                    null
+                }
 
-            val resolved = if (fetched != null) {
-                com.example.model.ArtistBioState(
+                val resolved = if (fetched != null) {
+                    com.example.model.ArtistBioState(
+                        artistName = artistName,
+                        bio = fetched.bio.trim(),
+                        tagline = fetched.tagline.trim(),
+                        genres = fetched.genres,
+                        country = fetched.country.trim(),
+                        source = fetched.source,
+                        isLoading = false,
+                        hasAttempted = true
+                    )
+                } else {
+                    com.example.model.ArtistBioState(
+                        artistName = artistName,
+                        isLoading = false,
+                        hasAttempted = true
+                    )
+                }
+                artistBioCache[cacheKey] = resolved
+                if (playbackState.value.currentTrack?.artist?.trim().equals(artistName, ignoreCase = true)) {
+                    _currentArtistBio.value = resolved
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("ZuneViewModel", "Safe fallback during artist bio resolution: ${t.message}")
+                val fallbackState = com.example.model.ArtistBioState(
                     artistName = artistName,
-                    bio = fetched.bio.trim(),
-                    tagline = fetched.tagline.trim(),
-                    genres = fetched.genres,
-                    country = fetched.country.trim(),
-                    source = fetched.source,
                     isLoading = false,
                     hasAttempted = true
                 )
-            } else {
-                com.example.model.ArtistBioState(
-                    artistName = artistName,
-                    isLoading = false,
-                    hasAttempted = true
-                )
-            }
-            artistBioCache[cacheKey] = resolved
-            if (playbackState.value.currentTrack?.artist?.trim().equals(artistName, ignoreCase = true)) {
-                _currentArtistBio.value = resolved
+                artistBioCache[cacheKey] = fallbackState
+                if (playbackState.value.currentTrack?.artist?.trim().equals(artistName, ignoreCase = true)) {
+                    _currentArtistBio.value = fallbackState
+                }
             }
         }
     }
@@ -3760,6 +4431,23 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     serverId = active?.id ?: "local",
                     sectionId = active?.selectedSectionIds?.firstOrNull() ?: "1"
                 )
+                // Pull latest server userRating for this album if online and no local pending override exists
+                if (active != null && active.serverUrl.isNotBlank() && active.token.isNotBlank() &&
+                    _isNetworkAvailable.value && album.ratingKey.isNotBlank() &&
+                    !album.ratingKey.startsWith("album_") &&
+                    ratingSyncQueue.getPendingForServer(active.id).none { it.ratingKey == album.ratingKey }
+                ) {
+                    val serverRating = plexClient.fetchItemUserRating(active.serverUrl, active.token, album.ratingKey)
+                    if (serverRating != null && serverRating != album.userRating) {
+                        dao.updateIndexedAlbumRating(album.ratingKey, serverRating)
+                        _albums.update { list ->
+                            mapListIfChanged(list) { if (it.ratingKey == album.ratingKey || it.id == album.id) it.copy(userRating = serverRating) else it }
+                        }
+                        _selectedAlbum.update { sel ->
+                            if (sel != null && (sel.ratingKey == album.ratingKey || sel.id == album.id)) sel.copy(userRating = serverRating) else sel
+                        }
+                    }
+                }
             }
         }
     }
@@ -3768,15 +4456,25 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
      * Navigates directly from the Now Playing screen to the [track]'s artist detail view.
      */
     fun navigateToArtistForTrack(track: Track) {
-        val artistName = track.artist.trim()
-        if (artistName.isEmpty()) return
+        navigateToArtistByName(
+            artistName = track.artist,
+            fallbackThumbUrl = track.artistThumbUrl.ifBlank { track.thumbUrl }
+        )
+    }
+
+    /**
+     * Navigates directly to an artist detail view by [artistName] (from Albums tab, Album Detail, or Now Playing).
+     */
+    fun navigateToArtistByName(artistName: String, fallbackThumbUrl: String = "") {
+        val cleanName = artistName.trim()
+        if (cleanName.isEmpty()) return
         val existingArtist = _artists.value.firstOrNull {
-            it.name.equals(artistName, ignoreCase = true)
+            it.name.equals(cleanName, ignoreCase = true)
         } ?: Artist(
-            id = "artist_${artistName.lowercase().replace(" ", "_")}",
-            ratingKey = "artist_${artistName.lowercase().replace(" ", "_")}",
-            name = artistName,
-            thumbUrl = track.artistThumbUrl.ifBlank { track.thumbUrl },
+            id = "artist_${cleanName.lowercase().replace(" ", "_")}",
+            ratingKey = "artist_${cleanName.lowercase().replace(" ", "_")}",
+            name = cleanName,
+            thumbUrl = fallbackThumbUrl,
             bio = "",
             albumCount = 1,
             trackCount = 1,
@@ -3899,7 +4597,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                         sectionId = active?.selectedSectionIds?.firstOrNull() ?: "1"
                     )
                 }
-                resolved
+                com.example.data.player.AlbumTrackDeduplicator.selectDefaultBestQualityTracks(resolved)
             }
             if (albumTracks.isNotEmpty()) {
                 val queueToPlay = if (shuffle) albumTracks.shuffled() else albumTracks
@@ -3930,117 +4628,18 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
 
-        // Resolve authoritative current favorite status from live playback state or catalog
         val liveCurrent = playbackState.value.currentTrack
-        val currentIsFav = when {
-            liveCurrent != null && matchesTrack(liveCurrent) -> liveCurrent.isFavorite
-            else -> _wholeLibraryIndex.value.firstOrNull(::matchesTrack)?.isFavorite
-                ?: _tracks.value.firstOrNull(::matchesTrack)?.isFavorite
-                ?: track.isFavorite
+        val authoritativeTrack = when {
+            liveCurrent != null && matchesTrack(liveCurrent) -> liveCurrent
+            else -> _wholeLibraryIndex.value.firstOrNull(::matchesTrack)
+                ?: _tracks.value.firstOrNull(::matchesTrack)
+                ?: track
         }
-        val isFav = !currentIsFav
-
-        // 1. Update Now Playing & queue immediately in 0ms on the calling thread
-        playerManager.updateTrackFavoriteState(
-            ratingKey = targetKey,
-            isFavorite = isFav,
-            trackId = targetId,
-            title = track.title,
-            artist = track.artist
+        val targetRating = com.example.model.PlexRating.toggleFavoriteRating(
+            currentPlexRating = authoritativeTrack.userRating,
+            currentIsFavorite = authoritativeTrack.isFavorite
         )
-
-        // 2. Update all in-memory catalog lists immediately
-        _tracks.update { list ->
-            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(isFavorite = isFav) else it }
-        }
-        _wholeLibraryIndex.update { list ->
-            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(isFavorite = isFav) else it }
-        }
-        _recentlyPlayedTracks.update { list ->
-            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(isFavorite = isFav) else it }
-        }
-        _recentlyAddedTracks.update { list ->
-            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(isFavorite = isFav) else it }
-        }
-
-        // 2b. Immediately add/remove the track in the Favorites playlist ("pl-favorites") in _playlists and PlaylistStorage
-        val persistKey = targetKey.ifBlank { "fav_${track.title.lowercase().replace(" ", "_")}" }
-        val resolvedFavTrack = (_wholeLibraryIndex.value.firstOrNull(::matchesTrack)
-            ?: _tracks.value.firstOrNull(::matchesTrack)
-            ?: track).copy(
-            id = targetId.ifBlank { persistKey },
-            ratingKey = persistKey,
-            isFavorite = isFav
-        )
-        val existingFavPlaylist = _playlists.value.firstOrNull { it.id == "pl-favorites" }
-            ?: playlistStorage.getSavedPlaylists().firstOrNull { it.id == "pl-favorites" }
-            ?: Playlist(
-                id = "pl-favorites",
-                title = "Favorite Tracks",
-                description = "Loved songs from your Plex library",
-                trackCount = 0,
-                durationTotalMs = 0L,
-                thumbUrl = resolvedFavTrack.thumbUrl,
-                tracks = emptyList(),
-                isSystemPlaylist = true
-            )
-        val updatedFavTracks = if (isFav) {
-            (listOf(resolvedFavTrack) + existingFavPlaylist.tracks.filterNot(::matchesTrack))
-                .distinctBy { it.ratingKey.ifBlank { it.id } }
-        } else {
-            existingFavPlaylist.tracks.filterNot(::matchesTrack)
-        }
-        val updatedFavPlaylist = existingFavPlaylist.copy(
-            tracks = updatedFavTracks,
-            trackCount = updatedFavTracks.size,
-            durationTotalMs = updatedFavTracks.sumOf { it.durationMs },
-            description = "${updatedFavTracks.size} loved songs from your Plex library",
-            thumbUrl = updatedFavTracks.firstOrNull()?.thumbUrl?.takeIf { it.isNotBlank() }
-                ?: existingFavPlaylist.thumbUrl,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        playlistStorage.saveOrUpdatePlaylist(updatedFavPlaylist)
-        _playlists.update { current ->
-            if (current.any { it.id == "pl-favorites" }) {
-                current.map { if (it.id == "pl-favorites") updatedFavPlaylist else it }
-            } else if (isFav) {
-                listOf(updatedFavPlaylist) + current
-            } else {
-                current
-            }
-        }
-
-        // 3. Persist asynchronously to Room SQLite
-        viewModelScope.launch(Dispatchers.IO) {
-            dao.updateIndexedTrackFavorite(persistKey, isFav)
-            offlineMetadataRepository.updateFavoriteStatus(persistKey, isFav)
-            if (isFav) {
-                dao.addFavorite(
-                    FavoriteTrackEntity(
-                        ratingKey = persistKey,
-                        title = resolvedFavTrack.title,
-                        artist = resolvedFavTrack.artist,
-                        album = resolvedFavTrack.album,
-                        durationMs = resolvedFavTrack.durationMs,
-                        streamUrl = resolvedFavTrack.streamUrl,
-                        thumbUrl = resolvedFavTrack.thumbUrl,
-                        artistThumbUrl = resolvedFavTrack.artistThumbUrl
-                    )
-                )
-            } else {
-                dao.removeFavorite(persistKey)
-            }
-            if (isFav) {
-                // Enqueue WorkManager background lyrics pre-fetch for the favorited track's album
-                LyricsPrefetchScheduler.enqueueFavoriteAlbumsLyricsPrefetch(
-                    context = getApplication(),
-                    albumRatingKey = resolvedFavTrack.parentRatingKey,
-                    albumTitle = resolvedFavTrack.album,
-                    artistName = resolvedFavTrack.artist
-                )
-            }
-            scheduleBackupSnapshot()
-        }
+        rateTrack(authoritativeTrack, targetRating)
     }
 
     /**
@@ -4089,6 +4688,350 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 prefetchLyricsForAlbum(album)
             }
             scheduleBackupSnapshot()
+        }
+    }
+
+    /**
+     * Rates a [track] using the official Plex 0..10 half-star scale (0f clears the rating),
+     * updates UI and Room immediately, and syncs to Plex Media Server via `PUT /:/rate`.
+     * If offline or the server is unreachable, queues the update for automatic retry on reconnect.
+     */
+    fun rateTrack(track: Track, newPlexRating: Float) {
+        val normalized = com.example.model.PlexRating.normalizePlexRating(newPlexRating)
+        val isFav = com.example.model.PlexRating.isFavoriteRating(normalized)
+        val targetKey = track.ratingKey.trim().ifBlank { track.id.trim() }
+        val targetId = track.id.trim().ifBlank { targetKey }
+        if (targetKey.isBlank() && track.title.isBlank()) return
+
+        fun matchesTrack(candidate: Track): Boolean {
+            val cKey = candidate.ratingKey.trim()
+            val cId = candidate.id.trim()
+            if (targetKey.isNotEmpty() && (cKey == targetKey || cId == targetKey)) return true
+            if (targetId.isNotEmpty() && (cKey == targetId || cId == targetId)) return true
+            if (track.title.isNotBlank() &&
+                candidate.title.trim().equals(track.title.trim(), ignoreCase = true) &&
+                (track.artist.isBlank() || candidate.artist.trim().equals(track.artist.trim(), ignoreCase = true))
+            ) {
+                return true
+            }
+            return false
+        }
+
+        // 1. Instant 0ms unified rating + favorite update in Now Playing, queue, and all in-memory catalog lists
+        playerManager.updateTrackUserRating(
+            ratingKey = targetKey,
+            userRating = normalized,
+            trackId = targetId,
+            title = track.title,
+            artist = track.artist
+        )
+        playerManager.updateTrackFavoriteState(
+            ratingKey = targetKey,
+            isFavorite = isFav,
+            trackId = targetId,
+            title = track.title,
+            artist = track.artist
+        )
+        _tracks.update { list ->
+            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(userRating = normalized, isFavorite = isFav) else it }
+        }
+        _wholeLibraryIndex.update { list ->
+            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(userRating = normalized, isFavorite = isFav) else it }
+        }
+        _recentlyPlayedTracks.update { list ->
+            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(userRating = normalized, isFavorite = isFav) else it }
+        }
+        _recentlyAddedTracks.update { list ->
+            mapListIfChanged(list) { if (matchesTrack(it)) it.copy(userRating = normalized, isFavorite = isFav) else it }
+        }
+
+        // 1b. Sync unified Favorites playlist ("pl-favorites") in _playlists and PlaylistStorage (4★+ = Favorite)
+        val persistKey = targetKey.ifBlank { "fav_${track.title.lowercase().replace(" ", "_")}" }
+        val resolvedTrack = (_wholeLibraryIndex.value.firstOrNull(::matchesTrack)
+            ?: _tracks.value.firstOrNull(::matchesTrack)
+            ?: track).copy(
+            id = targetId.ifBlank { persistKey },
+            ratingKey = persistKey,
+            userRating = normalized,
+            isFavorite = isFav
+        )
+        val existingFavPlaylist = _playlists.value.firstOrNull { it.id == "pl-favorites" }
+            ?: playlistStorage.getSavedPlaylists().firstOrNull { it.id == "pl-favorites" }
+            ?: Playlist(
+                id = "pl-favorites",
+                title = "Favorite Tracks",
+                description = "Loved songs from your Plex library",
+                trackCount = 0,
+                durationTotalMs = 0L,
+                thumbUrl = resolvedTrack.thumbUrl,
+                tracks = emptyList(),
+                isSystemPlaylist = true
+            )
+        val updatedFavTracks = if (isFav) {
+            (listOf(resolvedTrack) + existingFavPlaylist.tracks.filterNot(::matchesTrack))
+                .distinctBy { it.ratingKey.ifBlank { it.id } }
+        } else {
+            existingFavPlaylist.tracks.filterNot(::matchesTrack)
+        }
+        val updatedFavPlaylist = existingFavPlaylist.copy(
+            tracks = updatedFavTracks,
+            trackCount = updatedFavTracks.size,
+            durationTotalMs = updatedFavTracks.sumOf { it.durationMs },
+            description = "${updatedFavTracks.size} loved songs from your Plex library",
+            thumbUrl = updatedFavTracks.firstOrNull()?.thumbUrl?.takeIf { it.isNotBlank() }
+                ?: existingFavPlaylist.thumbUrl,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        playlistStorage.saveOrUpdatePlaylist(updatedFavPlaylist)
+        _playlists.update { playlists ->
+            val mapped = playlists.map { pl ->
+                when {
+                    pl.id == "pl-favorites" -> updatedFavPlaylist
+                    pl.tracks.any(::matchesTrack) -> pl.copy(
+                        tracks = pl.tracks.map {
+                            if (matchesTrack(it)) it.copy(userRating = normalized, isFavorite = isFav) else it
+                        }
+                    )
+                    else -> pl
+                }
+            }
+            if (mapped.any { it.id == "pl-favorites" } || !isFav) mapped else listOf(updatedFavPlaylist) + mapped
+        }
+        _smartPlaylists.update { bundles ->
+            bundles.map { bundle ->
+                if (bundle.tracks.any(::matchesTrack)) {
+                    bundle.copy(
+                        tracks = bundle.tracks.map {
+                            if (matchesTrack(it)) it.copy(userRating = normalized, isFavorite = isFav) else it
+                        }
+                    )
+                } else bundle
+            }
+        }
+
+        val ratingLabel = com.example.model.PlexRating.formatStarsLabel(normalized)
+        val favSuffix = if (isFav) " • Favorited" else ""
+        val active = _activeAccount.value
+
+        // 2. Persist locally to Room SQLite (rating + favorite) + sync bidirectionally to Plex Media Server
+        viewModelScope.launch(Dispatchers.IO) {
+            if (targetKey.isNotBlank()) {
+                dao.updateIndexedTrackRating(targetKey, normalized)
+                dao.updateCachedTrackRating(targetKey, normalized)
+                dao.updatePlayHistoryTrackRating(targetKey, normalized)
+            }
+            dao.updateIndexedTrackFavorite(persistKey, isFav)
+            offlineMetadataRepository.updateFavoriteStatus(persistKey, isFav)
+            if (isFav) {
+                dao.addFavorite(
+                    FavoriteTrackEntity(
+                        ratingKey = persistKey,
+                        title = resolvedTrack.title,
+                        artist = resolvedTrack.artist,
+                        album = resolvedTrack.album,
+                        durationMs = resolvedTrack.durationMs,
+                        streamUrl = resolvedTrack.streamUrl,
+                        thumbUrl = resolvedTrack.thumbUrl,
+                        artistThumbUrl = resolvedTrack.artistThumbUrl
+                    )
+                )
+                LyricsPrefetchScheduler.enqueueFavoriteAlbumsLyricsPrefetch(
+                    context = getApplication(),
+                    albumRatingKey = resolvedTrack.parentRatingKey,
+                    albumTitle = resolvedTrack.album,
+                    artistName = resolvedTrack.artist
+                )
+            } else {
+                dao.removeFavorite(persistKey)
+            }
+            scheduleBackupSnapshot()
+
+            val serverUrl = active?.serverUrl.orEmpty()
+            val token = active?.token.orEmpty()
+            val serverId = active?.id.orEmpty()
+
+            if (serverUrl.isNotBlank() && token.isNotBlank() && targetKey.isNotBlank()) {
+                val synced = if (_isNetworkAvailable.value) {
+                    plexClient.setItemRating(serverUrl, token, targetKey, normalized)
+                } else {
+                    false
+                }
+                if (synced) {
+                    _pendingRatingSyncCount.value = ratingSyncQueue.remove(serverId, targetKey)
+                    val msg = if (normalized <= 0f) {
+                        "Cleared rating on Plex"
+                    } else {
+                        "Synced $ratingLabel to Plex$favSuffix"
+                    }
+                    withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+                } else {
+                    _pendingRatingSyncCount.value = ratingSyncQueue.enqueue(
+                        com.example.data.local.PendingRatingSync(
+                            serverId = serverId,
+                            ratingKey = targetKey,
+                            itemType = com.example.data.local.PlexRatedItemType.TRACK,
+                            userRating = normalized
+                        )
+                    )
+                    val msg = if (normalized <= 0f) {
+                        "Rating cleared • Will sync to Plex"
+                    } else {
+                        "Rated $ratingLabel$favSuffix • Queued for Plex sync"
+                    }
+                    withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+                }
+            } else {
+                val msg = if (normalized <= 0f) "Rating cleared" else "Rated $ratingLabel$favSuffix"
+                withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+            }
+        }
+    }
+
+    /**
+     * Rates an [album] on the official Plex 0..10 half-star scale and syncs with Plex Media Server.
+     */
+    fun rateAlbum(album: Album, newPlexRating: Float) {
+        val normalized = com.example.model.PlexRating.normalizePlexRating(newPlexRating)
+        val key = album.ratingKey.trim().ifBlank { album.id.trim() }
+        if (key.isBlank()) return
+
+        _albums.update { list ->
+            mapListIfChanged(list) { if (it.ratingKey == key || it.id == album.id) it.copy(userRating = normalized) else it }
+        }
+        _recentlyAddedAlbums.update { list ->
+            mapListIfChanged(list) { if (it.ratingKey == key || it.id == album.id) it.copy(userRating = normalized) else it }
+        }
+        _selectedAlbum.update { sel ->
+            if (sel != null && (sel.ratingKey == key || sel.id == album.id)) sel.copy(userRating = normalized) else sel
+        }
+
+        val ratingLabel = com.example.model.PlexRating.formatStarsLabel(normalized)
+        val active = _activeAccount.value
+
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updateIndexedAlbumRating(key, normalized)
+            scheduleBackupSnapshot()
+
+            val serverUrl = active?.serverUrl.orEmpty()
+            val token = active?.token.orEmpty()
+            val serverId = active?.id.orEmpty()
+
+            if (serverUrl.isNotBlank() && token.isNotBlank() && !key.startsWith("album_")) {
+                val synced = if (_isNetworkAvailable.value) {
+                    plexClient.setItemRating(serverUrl, token, key, normalized)
+                } else {
+                    false
+                }
+                if (synced) {
+                    _pendingRatingSyncCount.value = ratingSyncQueue.remove(serverId, key)
+                    val msg = if (normalized <= 0f) "Cleared album rating on Plex" else "Album rated $ratingLabel • Synced to Plex"
+                    withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+                } else {
+                    _pendingRatingSyncCount.value = ratingSyncQueue.enqueue(
+                        com.example.data.local.PendingRatingSync(
+                            serverId = serverId,
+                            ratingKey = key,
+                            itemType = com.example.data.local.PlexRatedItemType.ALBUM,
+                            userRating = normalized
+                        )
+                    )
+                    val msg = if (normalized <= 0f) "Album rating cleared • Queued for Plex" else "Album rated $ratingLabel • Queued for Plex"
+                    withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+                }
+            } else {
+                val msg = if (normalized <= 0f) "Album rating cleared" else "Album rated $ratingLabel"
+                withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+            }
+        }
+    }
+
+    /**
+     * Rates an [artist] on the official Plex 0..10 half-star scale and syncs with Plex Media Server.
+     */
+    fun rateArtist(artist: Artist, newPlexRating: Float) {
+        val normalized = com.example.model.PlexRating.normalizePlexRating(newPlexRating)
+        val key = artist.ratingKey.trim().ifBlank { artist.id.trim() }
+        if (key.isBlank()) return
+
+        _artists.update { list ->
+            mapListIfChanged(list) { if (it.ratingKey == key || it.id == artist.id) it.copy(userRating = normalized) else it }
+        }
+        _selectedArtist.update { sel ->
+            if (sel != null && (sel.ratingKey == key || sel.id == artist.id)) sel.copy(userRating = normalized) else sel
+        }
+
+        val ratingLabel = com.example.model.PlexRating.formatStarsLabel(normalized)
+        val active = _activeAccount.value
+
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updateIndexedArtistRating(key, normalized)
+            scheduleBackupSnapshot()
+
+            val serverUrl = active?.serverUrl.orEmpty()
+            val token = active?.token.orEmpty()
+            val serverId = active?.id.orEmpty()
+
+            if (serverUrl.isNotBlank() && token.isNotBlank() && !key.startsWith("artist_")) {
+                val synced = if (_isNetworkAvailable.value) {
+                    plexClient.setItemRating(serverUrl, token, key, normalized)
+                } else {
+                    false
+                }
+                if (synced) {
+                    _pendingRatingSyncCount.value = ratingSyncQueue.remove(serverId, key)
+                    val msg = if (normalized <= 0f) "Cleared artist rating on Plex" else "Artist rated $ratingLabel • Synced to Plex"
+                    withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+                } else {
+                    _pendingRatingSyncCount.value = ratingSyncQueue.enqueue(
+                        com.example.data.local.PendingRatingSync(
+                            serverId = serverId,
+                            ratingKey = key,
+                            itemType = com.example.data.local.PlexRatedItemType.ARTIST,
+                            userRating = normalized
+                        )
+                    )
+                    val msg = if (normalized <= 0f) "Artist rating cleared • Queued for Plex" else "Artist rated $ratingLabel • Queued for Plex"
+                    withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+                }
+            } else {
+                val msg = if (normalized <= 0f) "Artist rating cleared" else "Artist rated $ratingLabel"
+                withContext(Dispatchers.Main) { postQueueFeedback(msg) }
+            }
+        }
+    }
+
+    /**
+     * Flushes any offline-queued ratings to the active Plex Media Server when connectivity returns.
+     */
+    fun flushPendingPlexRatings() {
+        val active = _activeAccount.value ?: return
+        if (active.serverUrl.isBlank() || active.token.isBlank() || !_isNetworkAvailable.value) return
+        if (ratingFlushJob?.isActive == true) return
+
+        ratingFlushJob = viewModelScope.launch(Dispatchers.IO) {
+            val pending = ratingSyncQueue.getPendingForServer(active.id)
+            if (pending.isEmpty()) {
+                _pendingRatingSyncCount.value = ratingSyncQueue.count()
+                return@launch
+            }
+            var syncedCount = 0
+            for (item in pending) {
+                val ok = plexClient.setItemRating(
+                    serverUrl = active.serverUrl,
+                    token = active.token,
+                    ratingKey = item.ratingKey,
+                    userRating = item.userRating
+                )
+                if (ok) {
+                    ratingSyncQueue.remove(item.serverId, item.ratingKey)
+                    syncedCount++
+                }
+            }
+            _pendingRatingSyncCount.value = ratingSyncQueue.count()
+            if (syncedCount > 0) {
+                val label = if (syncedCount == 1) "Synced 1 queued rating to Plex" else "Synced $syncedCount queued ratings to Plex"
+                withContext(Dispatchers.Main) { postQueueFeedback(label) }
+            }
         }
     }
 
@@ -4209,6 +5152,43 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 _libraryDistributionDigest.value = evolvedDigest
 
                 val providerConfig = _playbackSettings.value.openAiProvider
+                val cfg = _serverConfig.value
+
+                // Hybrid Sonic Sage enrichment: fetch Plex Sonic /nearest & ListenBrainz similar artists for prompt seeds
+                val seedTracks = com.example.data.player.SonicAdventureEngine.findPromptSeedTracks(
+                    prompt = userQuery,
+                    allTracks = pool,
+                    limit = 3
+                )
+                val (sonicNeighbors, lbSimilarArtists) = coroutineScope {
+                    val sonicDeferred = if (cfg.serverUrl.isNotBlank() && cfg.token.isNotBlank()) {
+                        seedTracks.map { seed ->
+                            async(Dispatchers.IO) {
+                                withTimeoutOrNull(4_500L) {
+                                    plexClient.fetchSonicallySimilarTracks(
+                                        serverUrl = cfg.serverUrl,
+                                        token = cfg.token,
+                                        ratingKey = seed.ratingKey.ifBlank { seed.id },
+                                        limit = 20
+                                    )
+                                } ?: emptyList()
+                            }
+                        }
+                    } else emptyList()
+
+                    val lbDeferred = seedTracks.map { it.artist }.distinct().take(2).map { artist ->
+                        async(Dispatchers.IO) {
+                            withTimeoutOrNull(4_500L) {
+                                openMusicIntelligenceClient.fetchSimilarArtists(artist, limit = 15)
+                                    .map { it.name }
+                            } ?: emptyList()
+                        }
+                    }
+                    val sonicPool = sonicDeferred.awaitAll().flatten().distinctBy { it.ratingKey.ifBlank { it.id } }
+                    val similarPool = lbDeferred.awaitAll().flatten().toSet()
+                    sonicPool to similarPool
+                }
+
                 val generated = if (providerConfig.isReadyForRequests()) {
                     val planResult = openAiClient.requestPlaylistFilterPlan(
                         config = providerConfig,
@@ -4222,8 +5202,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                                 if (providerConfig.model.isNotBlank()) {
                                     append(" (").append(providerConfig.model).append(")")
                                 }
+                                if (sonicNeighbors.isNotEmpty()) append(" + Plex Sonic")
                             }
-                            LibraryDistributionPromptEngine.generateDynamicPlaylistFromAiPlan(
+                            val baseResult = LibraryDistributionPromptEngine.generateDynamicPlaylistFromAiPlan(
                                 userQuery = userQuery,
                                 aiPlan = aiPlan,
                                 providerLabel = label,
@@ -4231,25 +5212,53 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                                 habits = habitsList,
                                 previousDigest = evolvedDigest
                             )
+                            if (sonicNeighbors.isNotEmpty() && baseResult.playlist.tracks.size < 25) {
+                                val existingKeys = baseResult.playlist.tracks.map { it.ratingKey.ifBlank { it.id } }.toSet()
+                                val extras = sonicNeighbors.filterNot { existingKeys.contains(it.ratingKey.ifBlank { it.id }) }.take(8)
+                                val mergedTracks = baseResult.playlist.tracks + extras
+                                baseResult.copy(
+                                    playlist = baseResult.playlist.copy(
+                                        tracks = mergedTracks,
+                                        trackCount = mergedTracks.size,
+                                        durationTotalMs = mergedTracks.sumOf { it.durationMs }
+                                    )
+                                )
+                            } else {
+                                baseResult
+                            }
                         },
                         onFailure = { error ->
-                            Log.w("ZuneViewModel", "OpenAI-compatible provider fallback to local CLDD/1: ${error.message}")
-                            LibraryDistributionPromptEngine.generateDynamicPlaylistFromPrompt(
+                            Log.w("ZuneViewModel", "OpenAI-compatible provider fallback to Hybrid Sonic Sage: ${error.message}")
+                            buildHybridSageFallbackResult(
                                 userQuery = userQuery,
-                                tracks = pool,
-                                habits = habitsList,
-                                previousDigest = evolvedDigest
+                                pool = pool,
+                                sonicNeighbors = sonicNeighbors,
+                                similarArtists = lbSimilarArtists,
+                                evolvedDigest = evolvedDigest
                             )
                         }
                     )
                 } else {
-                    LibraryDistributionPromptEngine.generateDynamicPlaylistFromPrompt(
+                    buildHybridSageFallbackResult(
                         userQuery = userQuery,
-                        tracks = pool,
-                        habits = habitsList,
-                        previousDigest = evolvedDigest
+                        pool = pool,
+                        sonicNeighbors = sonicNeighbors,
+                        similarArtists = lbSimilarArtists,
+                        evolvedDigest = evolvedDigest
                     )
                 }
+
+                val sageBundle = com.example.data.player.SonicAdventureEngine.buildLocalHybridSonicSage(
+                    prompt = userQuery,
+                    allTracks = generated.playlist.tracks.ifEmpty { pool },
+                    sonicNeighbors = sonicNeighbors,
+                    similarArtists = lbSimilarArtists,
+                    providerLabel = generated.providerUsedLabel,
+                    targetSize = generated.playlist.tracks.size.coerceAtLeast(20)
+                ).copy(
+                    title = generated.playlist.title.lowercase(java.util.Locale.US),
+                    tracks = generated.playlist.tracks
+                )
 
                 withContext(Dispatchers.IO) {
                     playlistStorage.saveOrUpdatePlaylist(generated.playlist)
@@ -4257,6 +5266,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
                 _libraryDistributionDigest.value = generated.digest
                 _lastGeneratedAiPlaylist.value = generated
+                _lastSonicSageBundle.value = sageBundle
                 _playlists.update { existing ->
                     listOf(generated.playlist) + existing.filterNot { it.id == generated.playlist.id }
                 }
@@ -4271,6 +5281,291 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun buildHybridSageFallbackResult(
+        userQuery: String,
+        pool: List<Track>,
+        sonicNeighbors: List<Track>,
+        similarArtists: Set<String>,
+        evolvedDigest: LibraryDistributionDigest
+    ): GeneratedAiPlaylistResult {
+        val providerLabel = when {
+            sonicNeighbors.isNotEmpty() && similarArtists.isNotEmpty() -> "Plex Sonic + ListenBrainz Sage"
+            sonicNeighbors.isNotEmpty() -> "Plex Sonic Sage"
+            similarArtists.isNotEmpty() -> "ListenBrainz + Local Sage"
+            else -> "Local Sonic Sage"
+        }
+        val bundle = com.example.data.player.SonicAdventureEngine.buildLocalHybridSonicSage(
+            prompt = userQuery,
+            allTracks = pool,
+            sonicNeighbors = sonicNeighbors,
+            similarArtists = similarArtists,
+            providerLabel = providerLabel
+        )
+        val playlist = Playlist(
+            id = "sonic-sage-${System.currentTimeMillis()}",
+            title = userQuery.trim().ifBlank { "Sonic Sage Mix" },
+            description = bundle.reasonLine,
+            trackCount = bundle.tracks.size,
+            durationTotalMs = bundle.tracks.sumOf { it.durationMs },
+            thumbUrl = bundle.tracks.firstOrNull()?.thumbUrl.orEmpty(),
+            tracks = bundle.tracks,
+            isAiGenerated = true,
+            aiPrompt = userQuery,
+            aiProviderLabel = providerLabel,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val multiArtistCount = bundle.tracks.count {
+            it.artist.contains(",") || it.artist.contains("&") || it.artist.contains("feat", ignoreCase = true)
+        }
+        val filterSpec = com.example.data.player.EvolvedAiPlaylistFilterSpec(
+            rawQuery = userQuery,
+            title = playlist.title,
+            description = playlist.description,
+            matchedArtists = bundle.tracks.map { it.artist }.distinct().take(6),
+            matchedCollaborators = emptyList(),
+            includeMultiArtistCredits = true,
+            multiArtistTargetShare = 0.35,
+            matchedGenres = bundle.tracks.map { it.genre }.filter { it.isNotBlank() }.distinct().take(4),
+            matchedDecades = emptyList(),
+            moodKeywords = emptyList(),
+            preferFavoritesAndLowSkip = true,
+            compressedDigestHeader = evolvedDigest.schemaVersion,
+            evolvedPromptUsed = userQuery
+        )
+        return GeneratedAiPlaylistResult(
+            playlist = playlist,
+            filterSpec = filterSpec,
+            digest = evolvedDigest,
+            soloTrackCount = (bundle.tracks.size - multiArtistCount).coerceAtLeast(0),
+            multiArtistTrackCount = multiArtistCount,
+            participatingCollaborators = emptyList(),
+            providerUsedLabel = providerLabel
+        )
+    }
+
+    /**
+     * Auto-refreshes Spotify-style Smart Playlists (Time-of-Day Flow, Release Radar, Sonic Discovery,
+     * On Repeat, Time Capsule) using an instant local pass followed by live Plex Sonic `/nearest`
+     * and zero-setup ListenBrainz Fresh Releases / Similar Artists enrichment.
+     */
+    fun refreshSmartPlaylists(forceRefresh: Boolean = false) {
+        val allPool = (_wholeLibraryIndex.value + _tracks.value + _recentlyAddedTracks.value + _recentlyPlayedTracks.value)
+            .distinctBy { it.ratingKey.ifBlank { it.id } }
+        if (allPool.isEmpty()) return
+
+        val nowMs = System.currentTimeMillis()
+        val currentHour = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+            .get(java.util.Calendar.HOUR_OF_DAY)
+
+        if (!forceRefresh && !com.example.data.player.SmartPlaylistEngine.needsAutoRefresh(
+                existing = _smartPlaylists.value,
+                currentHour24 = currentHour,
+                lastLibraryTrackCount = lastSmartPlaylistLibraryCount,
+                currentLibraryTrackCount = allPool.size,
+                nowMs = nowMs
+            )
+        ) {
+            return
+        }
+
+        smartPlaylistRefreshJob?.cancel()
+        smartPlaylistRefreshJob = viewModelScope.launch(Dispatchers.Default) {
+            _isRefreshingSmartPlaylists.value = true
+            try {
+                val trackByKey = allPool.associateBy { it.ratingKey.ifBlank { it.id } }
+                val favTracks = favoriteTracksFlow.value.mapNotNull { fav ->
+                    trackByKey[fav.ratingKey] ?: Track(
+                        id = fav.ratingKey,
+                        ratingKey = fav.ratingKey,
+                        title = fav.title,
+                        artist = fav.artist,
+                        album = fav.album,
+                        durationMs = fav.durationMs,
+                        streamUrl = fav.streamUrl,
+                        thumbUrl = fav.thumbUrl,
+                        artistThumbUrl = fav.artistThumbUrl,
+                        isFavorite = true
+                    )
+                }
+                val history = playHistoryFlow.value
+                val recentAdded = _recentlyAddedTracks.value
+
+                // Pass 1: Instant local pass so Home renders generative Smart Playlists with 0ms wait
+                val initialBundles = com.example.data.player.SmartPlaylistEngine.buildSmartPlaylists(
+                    allTracks = allPool,
+                    recentlyAddedTracks = recentAdded,
+                    playHistory = history,
+                    favoriteTracks = favTracks,
+                    currentHour24 = currentHour,
+                    nowMs = nowMs
+                )
+                _smartPlaylists.value = initialBundles
+                lastSmartPlaylistLibraryCount = allPool.size
+
+                // Pass 2: Parallel Plex Sonic + zero-setup ListenBrainz/MusicBrainz enrichment
+                val seedTracks = (favTracks.take(2) + _recentlyPlayedTracks.value.take(2) + allPool.take(1))
+                    .distinctBy { it.ratingKey.ifBlank { it.id } }
+                    .take(3)
+                val seedArtists = (favTracks.map { it.artist } + history.take(15).map { it.artist } + allPool.take(5).map { it.artist })
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("Various Artists", ignoreCase = true) }
+                    .distinct()
+                    .take(3)
+
+                val cfg = _serverConfig.value
+                val sonicMap = LinkedHashMap<String, List<Track>>()
+                val similarMap = LinkedHashMap<String, List<String>>()
+                var freshReleases: List<com.example.data.remote.FreshReleaseEntry> = emptyList()
+
+                coroutineScope {
+                    val freshDeferred = async(Dispatchers.IO) {
+                        withTimeoutOrNull(6_000L) {
+                            openMusicIntelligenceClient.fetchFreshReleases(days = 30, forceRefresh = forceRefresh)
+                        } ?: emptyList()
+                    }
+                    val sonicDeferreds = if (cfg.serverUrl.isNotBlank() && cfg.token.isNotBlank()) {
+                        seedTracks.map { seed ->
+                            val seedKey = seed.ratingKey.ifBlank { seed.id }
+                            seedKey to async(Dispatchers.IO) {
+                                withTimeoutOrNull(5_000L) {
+                                    plexClient.fetchSonicallySimilarTracks(
+                                        serverUrl = cfg.serverUrl,
+                                        token = cfg.token,
+                                        ratingKey = seedKey,
+                                        limit = 25
+                                    )
+                                } ?: emptyList()
+                            }
+                        }
+                    } else emptyList()
+
+                    val similarDeferreds = seedArtists.map { artistName ->
+                        artistName to async(Dispatchers.IO) {
+                            withTimeoutOrNull(7_000L) {
+                                openMusicIntelligenceClient.fetchSimilarArtists(
+                                    artistName = artistName,
+                                    limit = 18,
+                                    forceRefresh = forceRefresh
+                                ).map { it.name }
+                            } ?: emptyList()
+                        }
+                    }
+
+                    freshReleases = freshDeferred.await()
+                    sonicDeferreds.forEach { (key, deferred) ->
+                        val neighbors = deferred.await()
+                        if (neighbors.isNotEmpty()) sonicMap[key] = neighbors
+                    }
+                    similarDeferreds.forEach { (artist, deferred) ->
+                        val sims = deferred.await()
+                        if (sims.isNotEmpty()) similarMap[artist] = sims
+                    }
+                }
+
+                if (sonicMap.isNotEmpty() || similarMap.isNotEmpty() || freshReleases.isNotEmpty()) {
+                    val enrichedBundles = com.example.data.player.SmartPlaylistEngine.buildSmartPlaylists(
+                        allTracks = allPool,
+                        recentlyAddedTracks = recentAdded,
+                        playHistory = history,
+                        favoriteTracks = favTracks,
+                        sonicNeighborsBySeed = sonicMap,
+                        similarArtistsBySeed = similarMap,
+                        freshReleases = freshReleases,
+                        currentHour24 = currentHour,
+                        nowMs = System.currentTimeMillis()
+                    )
+                    _smartPlaylists.value = enrichedBundles
+                }
+            } catch (e: Exception) {
+                Log.w("ZuneViewModel", "Smart playlist enrichment failed gracefully: ${e.message}")
+            } finally {
+                _isRefreshingSmartPlaylists.value = false
+            }
+        }
+    }
+
+    /**
+     * Builds a multi-anchor Sonic Adventure bridging 2–4 anchor tracks via Plex Sonic `/nearest`,
+     * ListenBrainz similar artists, and local acoustic interpolation.
+     */
+    fun buildSonicAdventure(anchors: List<Track>) {
+        if (anchors.size < 2) return
+        val pool = (_wholeLibraryIndex.value + _tracks.value + _recentlyAddedTracks.value + _recentlyPlayedTracks.value)
+            .distinctBy { it.ratingKey.ifBlank { it.id } }
+        viewModelScope.launch(Dispatchers.Default) {
+            _isBuildingSonicAdventure.value = true
+            try {
+                val cfg = _serverConfig.value
+                val sonicByAnchor = LinkedHashMap<String, List<Track>>()
+                val similarByArtist = LinkedHashMap<String, List<String>>()
+
+                coroutineScope {
+                    val sonicJobs = if (cfg.serverUrl.isNotBlank() && cfg.token.isNotBlank()) {
+                        anchors.map { anchor ->
+                            val key = anchor.ratingKey.ifBlank { anchor.id }
+                            key to async(Dispatchers.IO) {
+                                withTimeoutOrNull(5_000L) {
+                                    plexClient.fetchSonicallySimilarTracks(
+                                        serverUrl = cfg.serverUrl,
+                                        token = cfg.token,
+                                        ratingKey = key,
+                                        limit = 30
+                                    )
+                                } ?: emptyList()
+                            }
+                        }
+                    } else emptyList()
+
+                    val similarJobs = anchors.map { it.artist }.distinct().map { artist ->
+                        artist to async(Dispatchers.IO) {
+                            withTimeoutOrNull(6_000L) {
+                                openMusicIntelligenceClient.fetchSimilarArtists(artist, limit = 18)
+                                    .map { it.name }
+                            } ?: emptyList()
+                        }
+                    }
+
+                    sonicJobs.forEach { (key, job) ->
+                        val items = job.await()
+                        if (items.isNotEmpty()) sonicByAnchor[key] = items
+                    }
+                    similarJobs.forEach { (artist, job) ->
+                        val items = job.await()
+                        if (items.isNotEmpty()) similarByArtist[artist] = items
+                    }
+                }
+
+                val bundle = com.example.data.player.SonicAdventureEngine.buildSonicAdventure(
+                    anchors = anchors,
+                    allTracks = pool,
+                    sonicNeighborsByAnchorKey = sonicByAnchor,
+                    similarArtistsByAnchorArtist = similarByArtist,
+                    stepsPerBridge = 4
+                )
+                _sonicAdventureResult.value = bundle
+            } finally {
+                _isBuildingSonicAdventure.value = false
+            }
+        }
+    }
+
+    fun clearSonicAdventureResult() {
+        _sonicAdventureResult.value = null
+    }
+
+    fun saveSmartPlaylistAsPermanent(bundle: com.example.model.SmartPlaylistBundle) {
+        if (bundle.tracks.isEmpty()) return
+        val displayTitle = bundle.title.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(java.util.Locale.US) else ch.toString()
+        }
+        createCustomPlaylist(
+            title = displayTitle,
+            description = bundle.reasonLine,
+            tracks = bundle.tracks
+        )
+        postQueueFeedback("Saved \"$displayTitle\" to Playlists")
+    }
+
     /**
      * Edits any playlist (including AI-generated lists and system/custom playlists)
      * and persists changes across catalog refreshes and app restarts.
@@ -4283,7 +5578,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val cleanTitle = title.trim().ifBlank { "Untitled Playlist" }
         val cleanDesc = description.trim()
-        val dedupedTracks = tracks.distinctBy { it.ratingKey.ifBlank { it.id } }
+        val dedupedTracks = com.example.data.player.AlbumTrackDeduplicator
+            .selectDefaultBestQualityTracks(tracks)
+            .distinctBy { it.ratingKey.ifBlank { it.id } }
         val existing = _playlists.value.firstOrNull { it.id == playlistId }
             ?: playlistStorage.getSavedPlaylists().firstOrNull { it.id == playlistId }
             ?: Playlist(
@@ -4328,12 +5625,15 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     fun addTrackToPlaylist(playlistId: String, track: Track) {
         val key = track.ratingKey.ifBlank { track.id }
         if (key.isBlank()) return
-        val enrichedTrack = _wholeLibraryIndex.value.firstOrNull { it.ratingKey.ifBlank { it.id } == key }
+        val catalogPool = _wholeLibraryIndex.value.ifEmpty { _tracks.value }
+        val enrichedTrack = catalogPool.firstOrNull { it.ratingKey.ifBlank { it.id } == key }
             ?: _tracks.value.firstOrNull { it.ratingKey.ifBlank { it.id } == key }
             ?: track
+        val defaultBestTrack = com.example.data.player.AlbumTrackDeduplicator
+            .resolveBestDefaultRepresentative(enrichedTrack, catalogPool)
 
-        if (playlistId == "pl-favorites" && !enrichedTrack.isFavorite) {
-            toggleFavorite(enrichedTrack)
+        if (playlistId == "pl-favorites" && !defaultBestTrack.isFavorite) {
+            toggleFavorite(defaultBestTrack)
         }
 
         val existing = _playlists.value.firstOrNull { it.id == playlistId }
@@ -4345,7 +5645,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     description = "Loved songs from your Plex library",
                     trackCount = 0,
                     durationTotalMs = 0L,
-                    thumbUrl = enrichedTrack.thumbUrl,
+                    thumbUrl = defaultBestTrack.thumbUrl,
                     tracks = emptyList(),
                     isSystemPlaylist = true
                 )
@@ -4353,7 +5653,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-        val updatedTracks = (existing.tracks + enrichedTrack).distinctBy { it.ratingKey.ifBlank { it.id } }
+        val updatedTracks = com.example.data.player.AlbumTrackDeduplicator
+            .selectDefaultBestQualityTracks(existing.tracks + defaultBestTrack)
+            .distinctBy { it.ratingKey.ifBlank { it.id } }
         val updated = existing.copy(
             tracks = updatedTracks,
             trackCount = updatedTracks.size,
@@ -4441,7 +5743,13 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     ): Playlist {
         val cleanTitle = title.trim().ifBlank { "Custom Playlist" }
         val cleanDesc = description.trim()
-        val dedupedTracks = tracks.distinctBy { it.ratingKey.ifBlank { it.id } }
+        val catalogPool = _wholeLibraryIndex.value.ifEmpty { _tracks.value }
+        val resolvedDefaults = tracks.map { trk ->
+            com.example.data.player.AlbumTrackDeduplicator.resolveBestDefaultRepresentative(trk, catalogPool)
+        }
+        val dedupedTracks = com.example.data.player.AlbumTrackDeduplicator
+            .selectDefaultBestQualityTracks(resolvedDefaults)
+            .distinctBy { it.ratingKey.ifBlank { it.id } }
         val newPlaylist = Playlist(
             id = "pl_custom_${System.currentTimeMillis()}",
             title = cleanTitle,
@@ -4716,6 +6024,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         snapshotSaveJob?.cancel()
         backdropResolveJob?.cancel()
         artistBioResolveJob?.cancel()
+        youtubeSearchJob?.cancel()
         OnlineArtworkClient.onArtworkPersistedListener = null
         try {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

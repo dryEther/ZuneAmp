@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -95,9 +96,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +113,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -155,6 +160,7 @@ import com.example.ui.components.AtmosphereVisualOverlay
 import com.example.ui.components.GraphicalPeqModalSheet
 import com.example.ui.components.NowPlayingAudioModeGroup
 import com.example.ui.components.PlaybackSettingsSheet
+import com.example.ui.components.LyricsSyncOffsetStore
 import com.example.ui.components.ZuneAudioBadge
 import com.example.ui.components.ZuneLiveLyricTeleprompterCard
 import com.example.ui.components.ZuneSyncedLyricsViewer
@@ -200,7 +206,25 @@ import kotlin.math.sin
 enum class ZuneNowPlayingMode(val label: String) {
     BACKDROP("backdrop"),
     COVER("album art"),
-    LYRICS("lyrics & bio")
+    LYRICS("lyrics & bio"),
+    VIDEO("video")
+}
+
+/**
+ * Pure classifier for horizontal swipe navigation on the Now Playing song/artist/album metadata block.
+ * Returns `+1` for swipe left (next track in queue/shuffle order), `-1` for swipe right (previous track),
+ * or `0` when the drag distance did not cross [thresholdPx].
+ */
+fun resolveMetadataHorizontalSwipeDirection(
+    totalDragPx: Float,
+    thresholdPx: Float
+): Int {
+    if (thresholdPx <= 0f) return 0
+    return when {
+        totalDragPx <= -thresholdPx -> 1
+        totalDragPx >= thresholdPx -> -1
+        else -> 0
+    }
 }
 
 /**
@@ -411,7 +435,7 @@ fun computeDynamicArtistGradientFrame(
     val minHighBlurDp = when (mode) {
         ZuneNowPlayingMode.BACKDROP -> 26f
         ZuneNowPlayingMode.COVER -> 32f
-        ZuneNowPlayingMode.LYRICS -> 36f
+        ZuneNowPlayingMode.LYRICS, ZuneNowPlayingMode.VIDEO -> 36f
     }
     val effectiveBlurDp = maxOf(baseBackdropBlurDp, palette.blurRadiusDp, minHighBlurDp).coerceIn(24f, 36f)
 
@@ -454,7 +478,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
         set(value) {
             if (field != value) {
                 field = value
-                renderStaticLightingSurface()
+                if (isAttachedToWindow) renderStaticLightingSurface()
             }
         }
 
@@ -462,7 +486,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
         set(value) {
             if (field != value) {
                 field = value
-                renderStaticLightingSurface()
+                if (isAttachedToWindow) renderStaticLightingSurface()
             }
         }
 
@@ -472,8 +496,10 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
                 field = value
                 val now = SystemClock.uptimeMillis()
                 lastTickUptimeMs = now
-                updateDriftLoopScheduling()
-                renderStaticLightingSurface()
+                if (isAttachedToWindow) {
+                    updateDriftLoopScheduling()
+                    renderStaticLightingSurface()
+                }
             }
         }
 
@@ -481,7 +507,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
         set(value) {
             if (field != value) {
                 field = value
-                renderStaticLightingSurface()
+                if (isAttachedToWindow) renderStaticLightingSurface()
             }
         }
 
@@ -489,35 +515,46 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
         get() = orbPhysics.isActive
 
     fun handleBackdropTouchDown(normX: Float, normY: Float) {
+        if (!normX.isFinite() || !normY.isFinite()) return
         val now = SystemClock.uptimeMillis()
         lastTouchMoveUptimeMs = now
         lastTickUptimeMs = now
-        orbPhysics.onTouchDown(normX, normY)
-        updateDriftLoopScheduling()
-        renderStaticLightingSurface()
+        orbPhysics.onTouchDown(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
+        if (isAttachedToWindow) {
+            updateDriftLoopScheduling()
+            renderStaticLightingSurface()
+        }
     }
 
     fun handleBackdropTouchMove(normX: Float, normY: Float) {
+        if (!normX.isFinite() || !normY.isFinite()) return
         val now = SystemClock.uptimeMillis()
         val dtSec = ((now - lastTouchMoveUptimeMs).coerceIn(4L, 64L)) / 1000f
         lastTouchMoveUptimeMs = now
-        orbPhysics.onTouchMove(normX, normY, dtSec)
-        updateDriftLoopScheduling()
-        renderStaticLightingSurface()
+        orbPhysics.onTouchMove(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f), dtSec)
+        if (isAttachedToWindow) {
+            updateDriftLoopScheduling()
+            renderStaticLightingSurface()
+        }
     }
 
     fun handleBackdropTouchUp() {
         lastTickUptimeMs = SystemClock.uptimeMillis()
         orbPhysics.onTouchUp()
-        updateDriftLoopScheduling()
-        renderStaticLightingSurface()
+        if (isAttachedToWindow) {
+            updateDriftLoopScheduling()
+            renderStaticLightingSurface()
+        }
     }
 
     fun triggerAmbientPulse(centerX: Float = 0.5f, centerY: Float = 0.45f) {
+        if (!centerX.isFinite() || !centerY.isFinite()) return
         lastTickUptimeMs = SystemClock.uptimeMillis()
-        orbPhysics.triggerAmbientBloomPulse(centerX, centerY)
-        updateDriftLoopScheduling()
-        renderStaticLightingSurface()
+        orbPhysics.triggerAmbientBloomPulse(centerX.coerceIn(0f, 1f), centerY.coerceIn(0f, 1f))
+        if (isAttachedToWindow) {
+            updateDriftLoopScheduling()
+            renderStaticLightingSurface()
+        }
     }
 
     private var startDominantArgb: Int = AndroidColor.rgb(0xEC, 0x00, 0x8C)
@@ -564,9 +601,13 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
                     accentColorArgb = newDom
                     colorTransitionStartUptimeMs = SystemClock.uptimeMillis()
                     isColorTransitionActive = true
-                    updateDriftLoopScheduling()
+                    if (isAttachedToWindow) {
+                        updateDriftLoopScheduling()
+                    }
                 }
-                renderStaticLightingSurface()
+                if (isAttachedToWindow) {
+                    renderStaticLightingSurface()
+                }
             }
         }
 
@@ -579,7 +620,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
     private val driftTicker = object : Runnable {
         override fun run() {
             driftLoopScheduled = false
-            if (!isAttachedToWindow || windowVisibility != View.VISIBLE) {
+            if (!isAttachedToWindow || windowVisibility != View.VISIBLE || width <= 0 || height <= 0) {
                 return
             }
             val now = SystemClock.uptimeMillis()
@@ -607,21 +648,20 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
     }
 
     /**
-     * Dedicated GPU [android.graphics.RenderNode] whose [android.graphics.RecordingCanvas] (`HardwareCanvas`)
-     * records all ambient backdrop lighting and shader instructions into a GPU display list so
-     * background atmospheric lighting executes on the RenderThread without CPU software rasterization.
+     * Direct GPU canvas rendering flag: Android's hardware-accelerated [View.onDraw] already
+     * supplies a GPU-backed `RecordingCanvas` owned by the View's native `RenderNode`.
+     * Avoiding manual nested `RenderNode.beginRecording()` + `Canvas.drawRenderNode()` and
+     * full-screen `LAYER_TYPE_HARDWARE` offscreen FBOs prevents fatal HWUI/RenderThread crashes
+     * inside Compose `AndroidView` transitions on Android 10–16 devices.
      */
-    private val hardwareRenderNode: android.graphics.RenderNode? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-        android.graphics.RenderNode("ZuneBackdropLightingHardwareCanvas")
-    } else {
-        null
-    }
-
     val isGpuHardwareLayerEnabled: Boolean
-        get() = layerType == View.LAYER_TYPE_HARDWARE
+        get() = layerType != View.LAYER_TYPE_SOFTWARE
 
     val isHardwareCanvasSupported: Boolean
-        get() = hardwareRenderNode != null
+        get() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+
+    val usesDirectHardwareCanvas: Boolean
+        get() = layerType == View.LAYER_TYPE_NONE
 
     private var cachedVerticalScrimShader: LinearGradient? = null
     private var cachedVerticalScrimHeight: Float = -1f
@@ -630,7 +670,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
 
     init {
         setWillNotDraw(false)
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        setLayerType(View.LAYER_TYPE_NONE, null)
         isClickable = false
         isFocusable = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -643,23 +683,30 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         lastTickUptimeMs = SystemClock.uptimeMillis()
-        renderStaticLightingSurface()
-        updateDriftLoopScheduling()
+        if (width > 0 && height > 0) {
+            renderStaticLightingSurface()
+            updateDriftLoopScheduling()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        renderStaticLightingSurface()
+        if (w > 0 && h > 0 && isAttachedToWindow) {
+            renderStaticLightingSurface()
+            updateDriftLoopScheduling()
+        } else {
+            stopDriftLoop()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        stopDriftLoop()
+        releaseSurfaceResources()
         super.onDetachedFromWindow()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility == View.VISIBLE) {
+        if (visibility == View.VISIBLE && isAttachedToWindow && width > 0 && height > 0) {
             lastTickUptimeMs = SystemClock.uptimeMillis()
             renderStaticLightingSurface()
             updateDriftLoopScheduling()
@@ -668,16 +715,31 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
         }
     }
 
+    fun releaseSurfaceResources() {
+        stopDriftLoop()
+        paint.shader = null
+        cachedVerticalScrimShader = null
+        cachedVerticalScrimHeight = -1f
+        cachedHorizontalVignetteShader = null
+        cachedHorizontalVignetteWidth = -1f
+    }
+
     val isDriftLoopScheduled: Boolean
         get() = driftLoopScheduled
 
     private fun updateDriftLoopScheduling() {
         val shouldAnimate = isAttachedToWindow &&
             windowVisibility == View.VISIBLE &&
+            width > 0 &&
+            height > 0 &&
             (isColorTransitionActive || orbPhysics.isActive)
         if (shouldAnimate && !driftLoopScheduled) {
             driftLoopScheduled = true
-            postOnAnimation(driftTicker)
+            try {
+                postOnAnimation(driftTicker)
+            } catch (_: Throwable) {
+                driftLoopScheduled = false
+            }
         } else if (!shouldAnimate && driftLoopScheduled) {
             stopDriftLoop()
         }
@@ -685,7 +747,10 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
 
     private fun stopDriftLoop() {
         driftLoopScheduled = false
-        removeCallbacks(driftTicker)
+        try {
+            removeCallbacks(driftTicker)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun withAlpha(argb: Int, alpha: Int): Int {
@@ -698,29 +763,27 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
     }
 
     fun renderStaticLightingSurface() {
-        invalidate()
+        if (!isAttachedToWindow) return
+        try {
+            invalidate()
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onDraw(c: AndroidCanvas) {
         super.onDraw(c)
-        val widthPx = c.width
-        val heightPx = c.height
+        val widthPx = width.takeIf { it > 0 } ?: c.width
+        val heightPx = height.takeIf { it > 0 } ?: c.height
         val w = widthPx.toFloat()
         val ht = heightPx.toFloat()
-        if (w <= 0f || ht <= 0f) return
+        if (!w.isFinite() || !ht.isFinite() || w < 1f || ht < 1f) return
 
-        val renderNode = hardwareRenderNode
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q && c.isHardwareAccelerated && renderNode != null) {
-            renderNode.setPosition(0, 0, widthPx, heightPx)
-            val hardwareCanvas = renderNode.beginRecording(widthPx, heightPx)
-            try {
-                drawLightingToCanvas(hardwareCanvas, w, ht)
-            } finally {
-                renderNode.endRecording()
-            }
-            c.drawRenderNode(renderNode)
-        } else {
+        // Draw directly onto the View's hardware-accelerated RecordingCanvas without allocating
+        // a nested RenderNode or offscreen FBO layer (prevents RenderThread HWUI crashes inside Compose).
+        try {
             drawLightingToCanvas(c, w, ht)
+        } catch (_: Throwable) {
+            paint.shader = null
         }
     }
 
@@ -744,6 +807,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
             ZuneNowPlayingMode.BACKDROP -> 124
             ZuneNowPlayingMode.COVER -> 162
             ZuneNowPlayingMode.LYRICS -> 178
+            ZuneNowPlayingMode.VIDEO -> 196
         }
         paint.shader = LinearGradient(
             0f, 0f, w * 0.4f, ht,
@@ -762,6 +826,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
             ZuneNowPlayingMode.BACKDROP -> 118
             ZuneNowPlayingMode.COVER -> 134
             ZuneNowPlayingMode.LYRICS -> 98
+            ZuneNowPlayingMode.VIDEO -> 84
         } * (0.94f + orbBreath * 0.12f)
         val primaryIntensity = (basePrimaryIntensity * (1f + physicsFrame.primary.intensityBoost))
             .roundToInt().coerceIn(0, 235)
@@ -826,7 +891,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
         val touchModeMultiplier = when (presentationMode) {
             ZuneNowPlayingMode.BACKDROP -> 1.0f
             ZuneNowPlayingMode.COVER -> 0.72f
-            ZuneNowPlayingMode.LYRICS -> 0.50f
+            ZuneNowPlayingMode.LYRICS, ZuneNowPlayingMode.VIDEO -> 0.50f
         }
         if (physicsFrame.touchGlowAlpha > 0.01f) {
             val haloAlpha = (physicsFrame.touchGlowAlpha * 92f * touchModeMultiplier).roundToInt().coerceIn(0, 140)
@@ -948,6 +1013,7 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onToggleRepeat: () -> Unit,
     onToggleFavorite: (Track) -> Unit,
+    onRateTrack: (Track, Float) -> Unit = { _, _ -> },
     onCycleVisualizerMode: () -> Unit = {},
     onSelectQueueIndex: (Int) -> Unit,
     playbackSettings: PlaybackSettings = PlaybackSettings(),
@@ -964,6 +1030,7 @@ fun NowPlayingScreen(
     onRefreshLyrics: () -> Unit = {},
     onToggleSmartShuffle: () -> Unit = {},
     onCycleDjMode: () -> Unit = {},
+    onRefreshMix: () -> Unit = {},
     onNavigateToArtist: (Track) -> Unit = {},
     onNavigateToAlbum: (Track) -> Unit = {},
     isCurrentTrackDownloaded: Boolean = false,
@@ -981,6 +1048,24 @@ fun NowPlayingScreen(
     onCreatePlaylistWithTrack: (String, Track) -> Unit = { _, _ -> },
     isCarModeActive: Boolean = false,
     onToggleCarMode: (Boolean) -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (Int) -> Unit = {},
+    playbackDiagnostics: com.example.data.player.PlaybackDiagnosticsSnapshot = com.example.data.player.PlaybackDiagnosticsSnapshot(),
+    isHealingServerRoute: Boolean = false,
+    onHealServerRoute: () -> Unit = {},
+    onClearDiagnostics: () -> Unit = {},
+    onDismissPlaybackError: () -> Unit = {},
+    youtubeVideoState: com.example.data.remote.YouTubeVideoSearchState = com.example.data.remote.YouTubeVideoSearchState(),
+    onSearchYouTubeVideo: (query: String?, forceRefresh: Boolean) -> Unit = { _, _ -> },
+    onSelectYouTubeVideo: (videoId: String, saveAsDefault: Boolean) -> Unit = { _, _ -> },
+    onPausePlexForVideo: () -> Unit = {},
+    onVideoPositionSync: (Long) -> Unit = {},
+    onResumePlexAfterVideo: (resumePositionMs: Long?, shouldPlay: Boolean) -> Unit = { _, _ -> },
+    selectedMode: ZuneNowPlayingMode? = null,
+    onSelectedModeChange: ((ZuneNowPlayingMode) -> Unit)? = null,
+    savedDeviceAudioProfiles: List<com.example.model.DeviceAudioProfile> = emptyList(),
+    onDeleteDeviceAudioProfile: (String) -> Unit = {},
+    onClearAllDeviceAudioProfiles: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showQueue by remember { mutableStateOf(false) }
@@ -988,17 +1073,12 @@ fun NowPlayingScreen(
     var showGraphicalPeq by remember { mutableStateOf(false) }
     var showGuestDjSheet by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
-    var currentMode by remember { mutableStateOf(ZuneNowPlayingMode.BACKDROP) }
-
-    BackHandler {
-        when {
-            showGraphicalPeq -> showGraphicalPeq = false
-            showAddToPlaylistDialog -> showAddToPlaylistDialog = false
-            showGuestDjSheet -> showGuestDjSheet = false
-            showQueue -> showQueue = false
-            isCarModeActive -> onToggleCarMode(false)
-            else -> onCollapse()
-        }
+    var showRatingDialog by remember { mutableStateOf(false) }
+    var localCurrentMode by remember { mutableStateOf(selectedMode ?: ZuneNowPlayingMode.BACKDROP) }
+    val currentMode = selectedMode ?: localCurrentMode
+    val updateCurrentMode: (ZuneNowPlayingMode) -> Unit = { nextMode ->
+        localCurrentMode = nextMode
+        onSelectedModeChange?.invoke(nextMode)
     }
 
     val track = playbackState.currentTrack ?: return
@@ -1010,26 +1090,36 @@ fun NowPlayingScreen(
     val effectiveArtistBackdropUrl = artistBackdropUrl?.takeIf { it.isNotBlank() }
         ?: track.artistThumbUrl.ifEmpty { track.thumbUrl }
 
-    // Primary backdrop image URL per mode: COVER & LYRICS anchor cleanly on the album art,
+    // Primary backdrop image URL per mode: COVER, LYRICS & VIDEO anchor cleanly on the album art,
     // while BACKDROP keeps the artist photography infused with the album art's dominant palette.
     val primaryBackdropUrl = when (currentMode) {
         ZuneNowPlayingMode.BACKDROP -> effectiveArtistBackdropUrl
-        ZuneNowPlayingMode.COVER, ZuneNowPlayingMode.LYRICS -> track.thumbUrl.ifBlank { effectiveArtistBackdropUrl }
+        ZuneNowPlayingMode.COVER,
+        ZuneNowPlayingMode.LYRICS,
+        ZuneNowPlayingMode.VIDEO -> track.thumbUrl.ifBlank { effectiveArtistBackdropUrl }
     }
     val primaryBackdropType = when (currentMode) {
         ZuneNowPlayingMode.BACKDROP -> com.example.ui.components.ZuneArtworkType.ARTIST
-        ZuneNowPlayingMode.COVER, ZuneNowPlayingMode.LYRICS -> com.example.ui.components.ZuneArtworkType.TRACK
+        ZuneNowPlayingMode.COVER,
+        ZuneNowPlayingMode.LYRICS,
+        ZuneNowPlayingMode.VIDEO -> com.example.ui.components.ZuneArtworkType.TRACK
     }
 
     // Extract dominant + companion palette primarily from the album art (falling back to artist art if absent)
     LaunchedEffect(track.id, track.artist, track.album, track.thumbUrl, effectiveArtistBackdropUrl) {
-        ZuneThemeColorController.resolveAlbumBackdropGradientPalette(
-            context = context,
-            artistName = track.artist,
-            albumTitle = track.album,
-            albumArtworkUrl = track.thumbUrl,
-            fallbackArtistArtworkUrl = effectiveArtistBackdropUrl
-        )
+        try {
+            ZuneThemeColorController.resolveAlbumBackdropGradientPalette(
+                context = context,
+                artistName = track.artist,
+                albumTitle = track.album,
+                albumArtworkUrl = track.thumbUrl,
+                fallbackArtistArtworkUrl = effectiveArtistBackdropUrl
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Keep existing palette safely if backdrop bitmap decoding fails
+        }
     }
 
     val albumBackdropPalette = ZuneThemeColorController.activeAlbumBackdropPalette
@@ -1061,6 +1151,7 @@ fun NowPlayingScreen(
         ZuneNowPlayingMode.BACKDROP -> 9f
         ZuneNowPlayingMode.COVER -> 16f
         ZuneNowPlayingMode.LYRICS -> 22f
+        ZuneNowPlayingMode.VIDEO -> 24f
     }
 
     // Smoothly animated player background blur state (breathing RenderEffect + crossfaded ambient veil)
@@ -1078,6 +1169,7 @@ fun NowPlayingScreen(
             ZuneNowPlayingMode.BACKDROP -> 0.62f
             ZuneNowPlayingMode.COVER -> 0.44f
             ZuneNowPlayingMode.LYRICS -> 0.30f
+            ZuneNowPlayingMode.VIDEO -> 0.24f
         },
         animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
         label = "backdrop_alpha"
@@ -1097,9 +1189,140 @@ fun NowPlayingScreen(
             .take(2)
             .joinToString("\n")
     }
+    val currentTrackKey = remember(track.id, track.ratingKey) {
+        track.ratingKey.ifBlank { track.id }
+    }
+    var videoSyncState by remember(currentTrackKey) {
+        mutableStateOf(com.example.ui.components.YouTubePlaybackSyncState())
+    }
+    var videoSeekCommandCounter by remember(currentTrackKey) { mutableIntStateOf(0) }
+    var videoSeekCommandPositionMs by remember(currentTrackKey) { mutableLongStateOf(0L) }
+    var videoPlayPauseCommandCounter by remember(currentTrackKey) { mutableIntStateOf(0) }
+    var videoRequestedPlayState by remember(currentTrackKey) { mutableStateOf(true) }
+
+    val selectedYouTubeVideo = remember(youtubeVideoState.results, youtubeVideoState.selectedVideoId) {
+        youtubeVideoState.results.firstOrNull { it.videoId == youtubeVideoState.selectedVideoId }
+            ?: youtubeVideoState.results.firstOrNull()
+    }
+    val isVideoModeActive = currentMode == ZuneNowPlayingMode.VIDEO && !isCarModeActive
+    val isVideoTimelineSynced = isVideoModeActive && selectedYouTubeVideo != null
+    val trackFallbackDurationMs = playbackState.durationMs.takeIf { it > 0L } ?: track.durationMs
+
+    LaunchedEffect(currentMode, currentTrackKey) {
+        if (currentMode == ZuneNowPlayingMode.VIDEO &&
+            youtubeVideoState.trackKey != currentTrackKey
+        ) {
+            onSearchYouTubeVideo(null, false)
+        }
+    }
+
+    val handleVideoProgressUpdate: (com.example.ui.components.YouTubePlaybackSyncState) -> Unit = { nextState ->
+        videoSyncState = nextState
+        if (nextState.hasReportedTime && nextState.positionMs > 0L) {
+            onVideoPositionSync(nextState.positionMs)
+        }
+    }
+
+    val handleUnifiedSeekTo: (Long) -> Unit = { targetMs ->
+        if (isVideoTimelineSynced) {
+            val safeTarget = targetMs.coerceAtLeast(0L)
+            videoSyncState = videoSyncState.copy(positionMs = safeTarget, hasReportedTime = true)
+            videoSeekCommandPositionMs = safeTarget
+            videoSeekCommandCounter += 1
+            onVideoPositionSync(safeTarget)
+        } else {
+            onSeekTo(targetMs)
+        }
+    }
+
+    val handleUnifiedTogglePlayPause: () -> Unit = {
+        if (isVideoTimelineSynced && videoSyncState.isReady) {
+            val nextPlay = !videoSyncState.isPlaying
+            videoRequestedPlayState = nextPlay
+            videoPlayPauseCommandCounter += 1
+            videoSyncState = videoSyncState.copy(isPlaying = nextPlay)
+            if (nextPlay) {
+                onPausePlexForVideo()
+            }
+        } else {
+            onTogglePlayPause()
+        }
+    }
+
+    val resolveHandOffPositionMs: () -> Long = {
+        val rawPos = if (videoSyncState.hasReportedTime && videoSyncState.positionMs > 0L) {
+            videoSyncState.positionMs
+        } else {
+            playbackState.positionMs
+        }
+        if (trackFallbackDurationMs > 0L) {
+            rawPos.coerceIn(0L, trackFallbackDurationMs)
+        } else {
+            rawPos.coerceAtLeast(0L)
+        }
+    }
+
+    val handleReturnToAudioFromVideo: () -> Unit = {
+        val handOffPosMs = resolveHandOffPositionMs()
+        videoSyncState = com.example.ui.components.YouTubePlaybackSyncState()
+        updateCurrentMode(ZuneNowPlayingMode.BACKDROP)
+        onResumePlexAfterVideo(handOffPosMs, true)
+    }
+
+    val handleSelectMode: (ZuneNowPlayingMode) -> Unit = { targetMode ->
+        if (targetMode != ZuneNowPlayingMode.VIDEO && currentMode == ZuneNowPlayingMode.VIDEO) {
+            val handOffPosMs = resolveHandOffPositionMs()
+            val shouldResumeAudio = videoSyncState.isPlaying || !videoSyncState.isReady
+            videoSyncState = com.example.ui.components.YouTubePlaybackSyncState()
+            updateCurrentMode(targetMode)
+            onResumePlexAfterVideo(handOffPosMs, shouldResumeAudio)
+        } else {
+            if (targetMode == ZuneNowPlayingMode.VIDEO && currentMode != ZuneNowPlayingMode.VIDEO) {
+                // Clear stale video sync so the immersive player starts at the latest live audio position
+                videoSyncState = com.example.ui.components.YouTubePlaybackSyncState()
+            }
+            updateCurrentMode(targetMode)
+        }
+    }
+
+    BackHandler {
+        when {
+            showRatingDialog -> showRatingDialog = false
+            showGraphicalPeq -> showGraphicalPeq = false
+            showAddToPlaylistDialog -> showAddToPlaylistDialog = false
+            showGuestDjSheet -> showGuestDjSheet = false
+            showQueue -> showQueue = false
+            currentMode == ZuneNowPlayingMode.VIDEO -> handleReturnToAudioFromVideo()
+            isCarModeActive -> onToggleCarMode(false)
+            else -> onCollapse()
+        }
+    }
+
+    val handleVideoEnded: () -> Unit = {
+        if (playbackState.repeatMode == RepeatMode.ONE) {
+            videoSeekCommandPositionMs = 0L
+            videoSeekCommandCounter += 1
+            videoRequestedPlayState = true
+            videoPlayPauseCommandCounter += 1
+            onVideoPositionSync(0L)
+        } else {
+            onNext()
+        }
+    }
+
+    val handleSyncVideoToTrack: () -> Unit = {
+        val targetMs = playbackState.positionMs.coerceAtLeast(0L)
+        videoSeekCommandPositionMs = targetMs
+        videoSeekCommandCounter += 1
+        videoSyncState = videoSyncState.copy(positionMs = targetMs, hasReportedTime = true)
+    }
+
+    var lyricSyncOffsetMs by remember(currentTrackKey) {
+        mutableLongStateOf(LyricsSyncOffsetStore.getOffsetMs(currentTrackKey))
+    }
 
     // Interactive touch reactivity & spring-physics depth parallax for backdrop orbs and floating HUD
-    var lightingSurfaceViewRef by remember { mutableStateOf<ZuneBackdropLightingSurfaceView?>(null) }
+    val lightingSurfaceViewHolder = remember { object { var view: ZuneBackdropLightingSurfaceView? = null } }
     var isBackdropTouched by remember { mutableStateOf(false) }
     var touchParallaxTargetX by remember { mutableFloatStateOf(0f) }
     var touchParallaxTargetY by remember { mutableFloatStateOf(0f) }
@@ -1141,7 +1364,7 @@ fun NowPlayingScreen(
     // Subtle luminous orb bloom when entering Backdrop presentation mode
     LaunchedEffect(currentMode) {
         if (currentMode == ZuneNowPlayingMode.BACKDROP) {
-            lightingSurfaceViewRef?.triggerAmbientPulse(0.5f, 0.42f)
+            lightingSurfaceViewHolder.view?.triggerAmbientPulse(0.5f, 0.42f)
         }
     }
 
@@ -1160,7 +1383,8 @@ fun NowPlayingScreen(
         showPlaybackSettings ||
         showGuestDjSheet ||
         showGraphicalPeq ||
-        showAddToPlaylistDialog
+        showAddToPlaylistDialog ||
+        showRatingDialog
 
     BoxWithConstraints(
         modifier = modifier
@@ -1185,16 +1409,16 @@ fun NowPlayingScreen(
                             if (activePointerId == null || activePointerId != activeChange.id.value) {
                                 activePointerId = activeChange.id.value
                                 isBackdropTouched = true
-                                lightingSurfaceViewRef?.handleBackdropTouchDown(normX, normY)
+                                lightingSurfaceViewHolder.view?.handleBackdropTouchDown(normX, normY)
                             } else if (activeChange.position != activeChange.previousPosition) {
-                                lightingSurfaceViewRef?.handleBackdropTouchMove(normX, normY)
+                                lightingSurfaceViewHolder.view?.handleBackdropTouchMove(normX, normY)
                             }
                         } else if (activePointerId != null) {
                             activePointerId = null
                             isBackdropTouched = false
                             touchParallaxTargetX = 0f
                             touchParallaxTargetY = 0f
-                            lightingSurfaceViewRef?.handleBackdropTouchUp()
+                            lightingSurfaceViewHolder.view?.handleBackdropTouchUp()
                         }
                     }
                 }
@@ -1282,7 +1506,7 @@ fun NowPlayingScreen(
                                 triggeredBottomPanel = true
                                 change.consume()
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                lightingSurfaceViewRef?.triggerAmbientPulse(
+                                lightingSurfaceViewHolder.view?.triggerAmbientPulse(
                                     centerX = (startX / w).coerceIn(0.1f, 0.9f),
                                     centerY = 0.90f
                                 )
@@ -1324,28 +1548,60 @@ fun NowPlayingScreen(
         val isDockLayout = isHorizontalDockViewport(maxWidth, maxHeight)
         val shouldKeepScreenOn = playbackSettings.keepScreenOnNowPlaying ||
             isCarModeActive ||
+            isVideoModeActive ||
             (isDockLayout && playbackState.isPlaying)
 
-        // Keep display awake in Car Mode, active Dock Mode, or when enabled in Playback Settings
+        // Keep display awake in Car Mode, active Dock Mode, Video / Immersive Video mode, or when enabled in Playback Settings
         DisposableEffect(view, shouldKeepScreenOn) {
-            val previousKeepScreenOn = view.keepScreenOn
+            val previousKeepScreenOn = runCatching { view.keepScreenOn }.getOrDefault(false)
             if (shouldKeepScreenOn) {
-                view.keepScreenOn = true
+                runCatching { view.keepScreenOn = true }
             }
             onDispose {
-                view.keepScreenOn = previousKeepScreenOn
+                runCatching { view.keepScreenOn = previousKeepScreenOn }
             }
         }
         // =========================================================================
-        // 1. FULL-SCREEN ALBUM-DRIVEN DOMINANT COLOR GRADIENT + SUBTLE ANIMATED BLUR
+        // 1. FULL-SCREEN BACKGROUND: IMMERSIVE CROPPED VIDEO OR ALBUM GRADIENT/BLUR
         // =========================================================================
         val selectedAtmosphere = playbackSettings.selectedAtmosphere
+        val showImmersiveVideoCanvas = isVideoModeActive
+        if (showImmersiveVideoCanvas) {
+            com.example.ui.components.YouTubeImmersiveVideoBackground(
+                track = track,
+                videoState = youtubeVideoState,
+                initialStartPositionMs = if (videoSyncState.hasReportedTime && videoSyncState.positionMs > 0L) {
+                    videoSyncState.positionMs
+                } else {
+                    playbackState.positionMs
+                },
+                externalSeekCounter = videoSeekCommandCounter,
+                externalSeekPositionMs = videoSeekCommandPositionMs,
+                externalPlayPauseCounter = videoPlayPauseCommandCounter,
+                externalPlayRequested = videoRequestedPlayState,
+                onSearch = onSearchYouTubeVideo,
+                onSelectVideo = onSelectYouTubeVideo,
+                onVideoPlaybackStarted = onPausePlexForVideo,
+                onVideoProgressChanged = handleVideoProgressUpdate,
+                onVideoEnded = handleVideoEnded,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Subtle top-only vignette so the top-left collapse icon stays crisp without darkening the center video
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.28f),
+                            0.16f to Color.Transparent,
+                            1.0f to Color.Transparent
+                        )
+                    )
+            )
+        } else {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
+            modifier = Modifier.fillMaxSize()
         ) {
             // Layer A: Smoothly animated album-art dominant color gradient canvas
             Box(
@@ -1364,14 +1620,23 @@ fun NowPlayingScreen(
             )
 
             // Layer B: Pre-blurred album art mesh canvas with spring-physics depth parallax
-            if (blurredAlbumBitmap != null && playbackSettings.dynamicBackdropBlurEnabled) {
+            val safeBlurredAlbumBitmap = remember(blurredAlbumBitmap) {
+                blurredAlbumBitmap?.takeIf { img ->
+                    runCatching {
+                        val nativeBmp = img.asAndroidBitmap()
+                        !nativeBmp.isRecycled && nativeBmp.width > 0 && nativeBmp.height > 0
+                    }.getOrDefault(false)
+                }
+            }
+            if (safeBlurredAlbumBitmap != null && playbackSettings.dynamicBackdropBlurEnabled) {
                 val meshAlpha = when (currentMode) {
                     ZuneNowPlayingMode.BACKDROP -> 0.24f + (animatedBackdropBlur.orbBreathProgress * 0.14f)
                     ZuneNowPlayingMode.COVER -> 0.42f + (animatedBackdropBlur.orbBreathProgress * 0.16f)
                     ZuneNowPlayingMode.LYRICS -> 0.32f + (animatedBackdropBlur.orbBreathProgress * 0.14f)
+                    ZuneNowPlayingMode.VIDEO -> 0.22f + (animatedBackdropBlur.orbBreathProgress * 0.10f)
                 }
                 Image(
-                    bitmap = blurredAlbumBitmap,
+                    bitmap = safeBlurredAlbumBitmap,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     filterQuality = FilterQuality.Low,
@@ -1474,15 +1739,21 @@ fun NowPlayingScreen(
                         this.artistGradientPalette = albumBackdropPalette
                         this.isPlaying = playbackState.isPlaying
                         this.presentationMode = currentMode
-                        lightingSurfaceViewRef = this
+                        lightingSurfaceViewHolder.view = this
                     }
                 },
                 update = { surfaceView ->
-                    lightingSurfaceViewRef = surfaceView
+                    lightingSurfaceViewHolder.view = surfaceView
                     surfaceView.selectedAtmosphere = selectedAtmosphere
                     surfaceView.artistGradientPalette = albumBackdropPalette
                     surfaceView.isPlaying = playbackState.isPlaying
                     surfaceView.presentationMode = currentMode
+                },
+                onRelease = { surfaceView ->
+                    surfaceView.releaseSurfaceResources()
+                    if (lightingSurfaceViewHolder.view === surfaceView) {
+                        lightingSurfaceViewHolder.view = null
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -1502,20 +1773,46 @@ fun NowPlayingScreen(
             crossfadeProgress = playbackState.crossfadeProgress,
             atmosphereVolume = playbackSettings.atmosphereVolume,
             transitionVariant = playbackState.transitionVariant,
-            transitionVariationNonce = playbackState.transitionVariationNonce
+            transitionVariationNonce = playbackState.transitionVariationNonce,
+            liveWeatherIntensity = atmosphereSnapshot.activeWeatherIntensity,
+            liveLightningFlashNonce = atmosphereSnapshot.liveLightningFlashNonce,
+            liveLightningFlashStrength = atmosphereSnapshot.liveLightningFlashStrength,
+            liveWaveCrestEnergy = atmosphereSnapshot.liveWaveCrestEnergy
         )
+        }
 
         // =========================================================================
-        // 2. MAIN FOREGROUND CONTENT (ADAPTIVE HORIZONTAL DOCK vs PORTRAIT)
+        // 2. MAIN FOREGROUND CONTENT (SHORTS IMMERSIVE vs ADAPTIVE DOCK vs PORTRAIT)
         // =========================================================================
-        if (isDockLayout && !isCarModeActive) {
+        if (showImmersiveVideoCanvas) {
+            com.example.ui.components.YouTubeImmersiveShortsOverlay(
+                track = track,
+                videoState = youtubeVideoState,
+                accentColor = if (playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS) DuneSpiceOrange else animatedDominantColor,
+                isPlaying = if (videoSyncState.isReady) videoSyncState.isPlaying else playbackState.isPlaying,
+                positionMs = if (videoSyncState.hasReportedTime) videoSyncState.positionMs else playbackState.positionMs,
+                durationMs = videoSyncState.durationMs.takeIf { it > 0L } ?: trackFallbackDurationMs,
+                trackPositionMs = playbackState.positionMs,
+                onCollapse = onCollapse,
+                onTogglePlayPause = handleUnifiedTogglePlayPause,
+                onSeekTo = handleUnifiedSeekTo,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onToggleFavorite = { onToggleFavorite(track) },
+                onSearchVideo = onSearchYouTubeVideo,
+                onSelectVideo = onSelectYouTubeVideo,
+                onRequestSyncVideoToTrack = handleSyncVideoToTrack,
+                onVideoPlaybackStarted = onPausePlexForVideo,
+                onReturnToAudio = handleReturnToAudioFromVideo
+            )
+        } else if (isDockLayout && !isCarModeActive) {
             NowPlayingDockLayout(
                 track = track,
                 playbackState = playbackState,
                 playbackSettings = playbackSettings,
                 usbDacSnapshot = usbDacSnapshot,
                 currentMode = currentMode,
-                onSelectMode = { currentMode = it },
+                onSelectMode = handleSelectMode,
                 animatedDominantColor = animatedDominantColor,
                 animatedSecondaryColor = animatedSecondaryColor,
                 preParsedSyncedLyrics = preParsedSyncedLyrics,
@@ -1537,16 +1834,20 @@ fun NowPlayingScreen(
                     onToggleCarMode(true)
                 },
                 onCollapse = onCollapse,
-                onTogglePlayPause = onTogglePlayPause,
+                onTogglePlayPause = handleUnifiedTogglePlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
-                onSeekTo = onSeekTo,
+                onSeekTo = handleUnifiedSeekTo,
                 onToggleShuffle = onToggleShuffle,
                 onToggleRepeat = onToggleRepeat,
                 onToggleFavorite = onToggleFavorite,
+                onRateTrack = onRateTrack,
+                onOpenRatingDialog = { showRatingDialog = true },
                 onDownloadTrack = onDownloadTrack,
                 onRemoveDownload = onRemoveDownload,
                 onSelectQueueIndex = onSelectQueueIndex,
+                onMoveQueueItem = onMoveQueueItem,
+                onRemoveQueueItem = onRemoveQueueItem,
                 onNavigateToArtist = onNavigateToArtist,
                 onNavigateToAlbum = onNavigateToAlbum,
                 onUpdatePlaybackSettings = onUpdatePlaybackSettings,
@@ -1566,7 +1867,9 @@ fun NowPlayingScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // --- TOP APP BAR & MODE SELECTOR ---
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 val isDuneSkin = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
                 Row(
                     modifier = Modifier
@@ -1735,18 +2038,19 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ZuneNowPlayingMode.entries.forEach { mode ->
                         val isSelected = currentMode == mode
                         Column(
                             modifier = Modifier
-                                .padding(horizontal = 12.dp)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) { currentMode = mode },
+                                ) { handleSelectMode(mode) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("now_playing_mode_tab_${mode.name.lowercase()}"),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
@@ -1754,7 +2058,8 @@ fun NowPlayingScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isSelected) ZuneWhite else ZuneTextTertiary,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                letterSpacing = 1.sp
+                                letterSpacing = 0.8.sp,
+                                maxLines = 1
                             )
                             if (isSelected) {
                                 Box(
@@ -1873,7 +2178,7 @@ fun NowPlayingScreen(
                                                     },
                                                     shape = badgeShape
                                                 )
-                                                .clickable { currentMode = ZuneNowPlayingMode.COVER }
+                                                .clickable { handleSelectMode(ZuneNowPlayingMode.COVER) }
                                                 .zuneTilt(scaleDown = 0.94f)
                                                 .padding(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -1940,14 +2245,41 @@ fun NowPlayingScreen(
                                             }
                                         }
 
-                                        if (track.bitrate.isNotBlank()) {
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            ZuneAudioBadge(
-                                                bitrate = track.bitrate,
-                                                modifier = Modifier
-                                                    .padding(top = 4.dp)
-                                                    .testTag("now_playing_backdrop_audio_badge")
-                                            )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        ) {
+                                            if (track.bitrate.isNotBlank()) {
+                                                ZuneAudioBadge(
+                                                    bitrate = track.bitrate,
+                                                    modifier = Modifier.testTag("now_playing_backdrop_audio_badge")
+                                                )
+                                            }
+                                            if (playbackState.queue.isNotEmpty()) {
+                                                val safeTrackNumber = (playbackState.queueIndex + 1)
+                                                    .coerceIn(1, playbackState.queue.size)
+                                                Text(
+                                                    text = stringResource(
+                                                        com.example.R.string.now_playing_track_counter,
+                                                        safeTrackNumber,
+                                                        playbackState.queue.size
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ZuneWhite.copy(alpha = 0.80f),
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    modifier = Modifier
+                                                        .background(
+                                                            Color.Black.copy(alpha = 0.36f),
+                                                            RoundedCornerShape(999.dp)
+                                                        )
+                                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        .testTag("now_playing_backdrop_track_counter")
+                                                )
+                                            }
                                         }
                                     }
 
@@ -2115,9 +2447,10 @@ fun NowPlayingScreen(
                                             isPlaying = playbackState.isPlaying,
                                             isBuffering = playbackState.isBuffering,
                                             onOpenLyricsMode = {
-                                                currentMode = ZuneNowPlayingMode.LYRICS
+                                                handleSelectMode(ZuneNowPlayingMode.LYRICS)
                                             },
-                                            translationState = lyricsTranslationState
+                                            translationState = lyricsTranslationState,
+                                            lyricSyncOffsetMs = lyricSyncOffsetMs
                                         )
                                     }
                                 } else {
@@ -2239,8 +2572,18 @@ fun NowPlayingScreen(
                                 onDismissTranslationNotice = onDismissTranslationNotice,
                                 artistBioState = artistBioState,
                                 artistBackdropUrl = effectiveArtistBackdropUrl,
-                                onRefreshArtistBio = onRefreshArtistBio
+                                onRefreshArtistBio = onRefreshArtistBio,
+                                lyricSyncOffsetMs = lyricSyncOffsetMs,
+                                onUpdateLyricSyncOffset = { newOffset ->
+                                    lyricSyncOffsetMs = newOffset
+                                    LyricsSyncOffsetStore.setOffsetMs(currentTrackKey, newOffset)
+                                }
                             )
+                        }
+
+                        ZuneNowPlayingMode.VIDEO -> {
+                            // Video mode is always rendered full-screen via YouTubeImmersiveVideoBackground + YouTubeImmersiveShortsOverlay
+                            Box(modifier = Modifier.fillMaxSize())
                         }
                     }
                 }
@@ -2248,12 +2591,75 @@ fun NowPlayingScreen(
 
             // =========================================================================
             // 3. ICONIC ZUNE / DUNEAMP TYPOGRAPHY SECTION WITH TRACK-CHANGE SLIDE
+            //    & HORIZONTAL SWIPE FOR PREVIOUS / NEXT TRACK NAVIGATION
             // =========================================================================
             val isDuneTypography = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
+            var swipeNavigationForward by remember { mutableStateOf(true) }
+            var metadataSwipeOffsetPx by remember { mutableFloatStateOf(0f) }
+            val animatedMetadataSwipeOffsetPx by animateFloatAsState(
+                targetValue = metadataSwipeOffsetPx,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "now_playing_metadata_swipe_offset"
+            )
+            val latestOnNext by rememberUpdatedState(onNext)
+            val latestOnPrevious by rememberUpdatedState(onPrevious)
+            val metadataSwipeThresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
+            val metadataSwipeMaxVisualPx = with(LocalDensity.current) { 88.dp.toPx() }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(metadataSwipeThresholdPx, metadataSwipeMaxVisualPx) {
+                        var accumulatedDx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                accumulatedDx = 0f
+                                metadataSwipeOffsetPx = 0f
+                            },
+                            onDragCancel = {
+                                accumulatedDx = 0f
+                                metadataSwipeOffsetPx = 0f
+                            },
+                            onDragEnd = {
+                                val direction = resolveMetadataHorizontalSwipeDirection(
+                                    totalDragPx = accumulatedDx,
+                                    thresholdPx = metadataSwipeThresholdPx
+                                )
+                                when (direction) {
+                                    1 -> {
+                                        swipeNavigationForward = true
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnNext()
+                                    }
+                                    -1 -> {
+                                        swipeNavigationForward = false
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnPrevious()
+                                    }
+                                }
+                                accumulatedDx = 0f
+                                metadataSwipeOffsetPx = 0f
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                accumulatedDx += dragAmount
+                                metadataSwipeOffsetPx = (accumulatedDx * 0.55f)
+                                    .coerceIn(-metadataSwipeMaxVisualPx, metadataSwipeMaxVisualPx)
+                            }
+                        )
+                    }
+                    .graphicsLayer {
+                        translationX = animatedMetadataSwipeOffsetPx
+                    }
+                    .testTag("now_playing_metadata_swipe_area")
+            ) {
             AnimatedContent(
                 targetState = track,
                 contentKey = { it.id },
-                transitionSpec = { zuneTrackChangeSlideTransition(isForward = true) },
+                transitionSpec = { zuneTrackChangeSlideTransition(isForward = swipeNavigationForward) },
                 modifier = Modifier.fillMaxWidth(),
                 label = "now_playing_track_typography"
             ) { activeTrack ->
@@ -2502,23 +2908,28 @@ fun NowPlayingScreen(
                     }
                 }
             }
+            }
 
             // =========================================================================
             // 4. SCRUB BAR / PROGRESS SLIDER (Simple, Pixel Wavy, Plexamp Pitch Diagram)
             // =========================================================================
-            com.example.ui.components.ZuneSmoothProgressBar(
-                positionMs = playbackState.positionMs,
-                durationMs = playbackState.durationMs.takeIf { it > 0L } ?: track.durationMs,
-                isPlaying = playbackState.isPlaying,
-                isBuffering = playbackState.isBuffering,
-                style = playbackSettings.progressBarStyle,
-                trackKey = track.ratingKey.ifBlank { track.id },
-                visualizerBands = playbackState.visualizerBands,
-                onSeekTo = onSeekTo,
-                onStyleChange = { newStyle ->
-                    onUpdatePlaybackSettings(playbackSettings.copy(progressBarStyle = newStyle))
-                }
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                com.example.ui.components.ZuneSmoothProgressBar(
+                    positionMs = playbackState.positionMs,
+                    durationMs = trackFallbackDurationMs,
+                    isPlaying = playbackState.isPlaying,
+                    isBuffering = playbackState.isBuffering,
+                    style = playbackSettings.progressBarStyle,
+                    trackKey = track.ratingKey.ifBlank { track.id },
+                    visualizerBands = playbackState.visualizerBands,
+                    onSeekTo = handleUnifiedSeekTo,
+                    onStyleChange = { newStyle ->
+                        onUpdatePlaybackSettings(playbackSettings.copy(progressBarStyle = newStyle))
+                    }
+                )
+            }
 
             // =========================================================================
             // 6. TRANSPORT CONTROLS DECK (GPU-cached hardware layer)
@@ -2529,7 +2940,7 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        compositingStrategy = CompositingStrategy.Auto
                     }
                     .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2610,7 +3021,7 @@ fun NowPlayingScreen(
                                 Modifier
                             }
                         )
-                        .zuneTilt(scaleDown = 0.91f, onClick = onTogglePlayPause)
+                        .zuneTilt(scaleDown = 0.91f, onClick = handleUnifiedTogglePlayPause)
                         .testTag("now_playing_play_pause_button"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -2714,82 +3125,88 @@ fun NowPlayingScreen(
             }
 
             // =========================================================================
-            // 7. BOTTOM METADATA BAR
+            // 7. SINGLE COMPACT BOTTOM ROW: [ + PLAYLIST ]  [ ★ ★ ★ ★ ★ ]  [ ↓ OFFLINE ]
+            //    Unified Favorites & Plex Ratings: 4★+ automatically marks track as Favorited
             // =========================================================================
+            val effectiveTrackRating = when {
+                track.userRating > 0f -> track.userRating
+                track.isFavorite -> com.example.model.PlexRating.QUICK_FAVORITE_PLEX_RATING
+                else -> com.example.model.PlexRating.UNRATED
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { onToggleFavorite(track) },
-                        modifier = Modifier.testTag("favorite_button")
-                    ) {
-                        Icon(
-                            imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Favorite",
-                            tint = if (track.isFavorite) ZunePink else ZuneTextSecondary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { showAddToPlaylistDialog = true },
-                        modifier = Modifier.testTag("now_playing_add_to_playlist_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Add to Playlist",
-                            tint = ZuneCyan,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            val trackId = track.ratingKey.ifBlank { track.id }
-                            if (isCurrentTrackDownloaded) {
-                                onRemoveDownload(trackId)
-                            } else {
-                                onDownloadTrack(track)
-                            }
-                        },
-                        modifier = Modifier.testTag("now_playing_download_button")
-                    ) {
-                        if (isCurrentTrackDownloading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = PlexGold,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            val isDuneOffline = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
-                            Icon(
-                                imageVector = if (isCurrentTrackDownloaded) Icons.Default.CheckCircle else Icons.Default.Download,
-                                contentDescription = if (isCurrentTrackDownloaded) {
-                                    if (isDuneOffline) "Stillsuit Water Sealed Offline" else "Downloaded for Offline"
-                                } else {
-                                    "Download Track for Offline"
-                                },
-                                tint = if (isCurrentTrackDownloaded) {
-                                    if (isDuneOffline) ZuneCyan else ZuneGreen
-                                } else {
-                                    ZuneTextSecondary
-                                },
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                IconButton(
+                    onClick = { showAddToPlaylistDialog = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_add_to_playlist_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add to Playlist",
+                        tint = ZuneCyan,
+                        modifier = Modifier.size(23.dp)
+                    )
                 }
 
-                Text(
-                    text = "Track ${playbackState.queueIndex + 1} of ${playbackState.queue.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ZuneTextTertiary
-                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    com.example.ui.components.PlexStarRatingBar(
+                        userRating = effectiveTrackRating,
+                        onRate = { newRating -> onRateTrack(track, newRating) },
+                        starSize = 24.dp,
+                        starSpacing = 6.dp,
+                        touchTargetSize = 48.dp,
+                        favoriteColor = ZunePink,
+                        compactSlider = true,
+                        showNumericLabel = false,
+                        testTagPrefix = "now_playing_plex_rating"
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        val trackId = track.ratingKey.ifBlank { track.id }
+                        if (isCurrentTrackDownloaded) {
+                            onRemoveDownload(trackId)
+                        } else {
+                            onDownloadTrack(track)
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_download_button")
+                ) {
+                    if (isCurrentTrackDownloading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = PlexGold,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        val isDuneOffline = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
+                        Icon(
+                            imageVector = if (isCurrentTrackDownloaded) Icons.Default.CheckCircle else Icons.Default.Download,
+                            contentDescription = if (isCurrentTrackDownloaded) {
+                                if (isDuneOffline) "Stillsuit Water Sealed Offline" else "Downloaded for Offline"
+                            } else {
+                                "Download Track for Offline"
+                            },
+                            tint = if (isCurrentTrackDownloaded) {
+                                if (isDuneOffline) ZuneCyan else ZuneGreen
+                            } else {
+                                ZuneTextSecondary
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
         }
         }
@@ -2987,10 +3404,15 @@ fun NowPlayingScreen(
                                             st == TrackBufferVisualState.ORIGINAL_OR_OFFLINE
                                     }
                             }
-                            val baseQueueSubline = if ((playbackState.djMode != DjMode.OFF || (playbackState.shuffle && playbackState.smartShuffle)) &&
+                            val baseQueueSubline = if ((playbackState.djMode != DjMode.OFF || playbackState.shuffle) &&
                                 playbackState.smartShuffleSummary.isNotBlank()
                             ) {
-                                "${playbackState.queue.size} tracks • ${playbackState.smartShuffleSummary}"
+                                buildString {
+                                    append("${playbackState.queue.size} queued • ${playbackState.smartShuffleSummary}")
+                                    if (playbackState.mixAutoRefillActive) {
+                                        append(" • Auto-refill")
+                                    }
+                                }
                             } else {
                                 "${playbackState.queue.size} tracks in line"
                             }
@@ -3004,7 +3426,7 @@ fun NowPlayingScreen(
                                 color = if (playbackState.djMode != DjMode.OFF) ZuneCyan
                                 else if (playbackState.shuffle && playbackState.smartShuffle) PlexGold
                                 else ZuneTextTertiary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -3130,123 +3552,72 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                    LazyColumn(
-                        state = queueListState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        itemsIndexed(playbackState.queue) { idx, item ->
-                            val isCurrent = idx == playbackState.queueIndex
+                        Text(
+                            text = if (playbackState.mixAutoRefillActive) {
+                                "${stringResource(com.example.R.string.queue_reorder_hint)} • ${stringResource(com.example.R.string.queue_auto_refill_badge)}"
+                            } else {
+                                stringResource(com.example.R.string.queue_reorder_hint)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            fontSize = 10.sp
+                        )
+
+                        if (playbackState.djMode != DjMode.OFF || playbackState.shuffle) {
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isCurrent) ZuneSurfaceHighlight else Color.Transparent)
-                                    .clickable {
-                                        onSelectQueueIndex(idx)
-                                        showQueue = false
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ZuneCyan.copy(alpha = 0.14f))
+                                    .border(
+                                        width = 0.5.dp,
+                                        color = ZuneCyan.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onRefreshMix() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("queue_refresh_mix_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier.width(28.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    if (isCurrent && playbackState.isPlaying) {
-                                        Icon(
-                                            imageVector = Icons.Default.Equalizer,
-                                            contentDescription = "Playing",
-                                            tint = ZunePink,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "${idx + 1}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isCurrent) ZunePink else ZuneTextTertiary
-                                        )
-                                    }
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = if (isCurrent) ZunePink else ZuneWhite,
-                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if ((playbackState.djMode != DjMode.OFF || (playbackState.shuffle && playbackState.smartShuffle)) &&
-                                            item.smartShuffleReason.isNotBlank()
-                                        ) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            val isDjTag = playbackState.djMode != DjMode.OFF
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(
-                                                        when {
-                                                            isDjTag -> ZuneCyan.copy(alpha = 0.20f)
-                                                            item.skipCount > 0 -> ZunePink.copy(alpha = 0.22f)
-                                                            else -> PlexGold.copy(alpha = 0.18f)
-                                                        }
-                                                    )
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = item.smartShuffleReason,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = when {
-                                                        isDjTag -> ZuneCyan
-                                                        item.skipCount > 0 -> ZunePink
-                                                        else -> PlexGold
-                                                    },
-                                                    fontSize = 8.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = "${item.artist}  •  ${item.album}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ZuneTextSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                val itemKey = item.ratingKey.ifBlank { item.id }
-                                val bufferState = playbackState.queueBufferStates[itemKey]
-                                    ?: if (isCurrent && isCurrentTrackDownloaded) {
-                                        TrackBufferVisualState.ORIGINAL_OR_OFFLINE
-                                    } else {
-                                        TrackBufferVisualState.NONE
-                                    }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    QueueBufferStatusDot(
-                                        state = bufferState,
-                                        modifier = Modifier.testTag("queue_buffer_dot_$idx")
-                                    )
-                                    Text(
-                                        text = formatTime(item.durationMs),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ZuneTextTertiary
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = stringResource(com.example.R.string.queue_refresh_mix_cd),
+                                    tint = ZuneCyan,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = stringResource(com.example.R.string.queue_refresh_mix),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZuneCyan,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    com.example.ui.components.ReorderablePlayQueueList(
+                        queue = playbackState.queue,
+                        activeIndex = playbackState.queueIndex,
+                        queueBufferStates = playbackState.queueBufferStates,
+                        onSelectQueueIndex = { idx ->
+                            onSelectQueueIndex(idx)
+                            showQueue = false
+                        },
+                        onMoveQueueItem = onMoveQueueItem,
+                        onRemoveQueueItem = onRemoveQueueItem,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    )
                 }
             }
         }
@@ -3276,6 +3647,99 @@ fun NowPlayingScreen(
             )
         }
 
+        if (showRatingDialog) {
+            com.example.ui.components.PlexRatingPickerDialog(
+                title = track.title,
+                subtitle = "${track.artist} • ${track.album}",
+                currentRating = track.userRating,
+                onRate = { newRating -> onRateTrack(track, newRating) },
+                onDismiss = { showRatingDialog = false }
+            )
+        }
+
+        if (playbackState.playbackErrorBanner.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xEE221118),
+                border = androidx.compose.foundation.BorderStroke(1.dp, ZunePink.copy(alpha = 0.65f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 62.dp)
+                    .fillMaxWidth()
+                    .testTag("now_playing_error_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = playbackState.playbackErrorBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneWhite,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ZuneCyan.copy(alpha = 0.24f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isHealingServerRoute) { onHealServerRoute() }
+                            .testTag("now_playing_error_heal_button")
+                    ) {
+                        Text(
+                            text = if (isHealingServerRoute) {
+                                stringResource(com.example.R.string.diagnostics_healing_route)
+                            } else {
+                                stringResource(com.example.R.string.diagnostics_heal_route)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneCyan,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showPlaybackSettings = true }
+                            .testTag("now_playing_error_open_log_button")
+                    ) {
+                        Text(
+                            text = stringResource(com.example.R.string.diagnostics_open_log),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneWhite,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismissPlaybackError,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .testTag("now_playing_error_dismiss_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(com.example.R.string.diagnostics_dismiss_cd),
+                            tint = ZuneTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         if (showPlaybackSettings) {
             PlaybackSettingsSheet(
                 settings = playbackSettings,
@@ -3286,6 +3750,13 @@ fun NowPlayingScreen(
                 onTestTransition = onTestTransition,
                 onPreviewSecondaryEffect = onPreviewSecondaryEffect,
                 onCollectAtmospherePacks = onCollectAtmospherePacks,
+                playbackDiagnostics = playbackDiagnostics,
+                isHealingServerRoute = isHealingServerRoute,
+                onHealServerRoute = onHealServerRoute,
+                onClearDiagnostics = onClearDiagnostics,
+                savedDeviceAudioProfiles = savedDeviceAudioProfiles,
+                onDeleteDeviceAudioProfile = onDeleteDeviceAudioProfile,
+                onClearAllDeviceAudioProfiles = onClearAllDeviceAudioProfiles,
                 onDismiss = { showPlaybackSettings = false }
             )
         }

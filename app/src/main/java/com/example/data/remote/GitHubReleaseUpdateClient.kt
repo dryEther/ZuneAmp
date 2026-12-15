@@ -47,7 +47,7 @@ open class GitHubReleaseUpdateClient(
                 when (response.code) {
                     304 -> ReleaseFetchResult.NotModified
                     404 -> ReleaseFetchResult.NoPublishedRelease
-                    403, 429 -> ReleaseFetchResult.Failure("GitHub rate limit reached. Please try again later.")
+                    403, 429 -> ReleaseFetchResult.Failure("Update server is busy. Please try again later.")
                     in 200..299 -> {
                         val body = response.body?.string().orEmpty()
                         val parsed = parseLatestReleaseJson(body)
@@ -64,7 +64,7 @@ open class GitHubReleaseUpdateClient(
                 }
             }
         } catch (_: IOException) {
-            ReleaseFetchResult.Failure("No internet connection. Unable to reach GitHub Releases.")
+            ReleaseFetchResult.Failure("No internet connection. Unable to check for updates.")
         } catch (_: Exception) {
             ReleaseFetchResult.Failure("Unable to check for updates right now.")
         }

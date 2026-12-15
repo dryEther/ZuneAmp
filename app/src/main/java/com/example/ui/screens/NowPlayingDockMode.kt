@@ -83,6 +83,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -138,7 +139,7 @@ import java.util.Date
 import java.util.Locale
 
 internal fun isHorizontalDockViewport(maxWidth: Dp, maxHeight: Dp): Boolean {
-    return maxWidth > maxHeight && maxWidth >= 520.dp
+    return (maxWidth > maxHeight && maxWidth >= 520.dp) || maxWidth >= 720.dp
 }
 
 @Composable
@@ -214,9 +215,13 @@ internal fun NowPlayingDockLayout(
     onToggleShuffle: () -> Unit,
     onToggleRepeat: () -> Unit,
     onToggleFavorite: (Track) -> Unit,
+    onRateTrack: (Track, Float) -> Unit = { _, _ -> },
+    onOpenRatingDialog: () -> Unit = {},
     onDownloadTrack: (Track) -> Unit,
     onRemoveDownload: (String) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (Int) -> Unit = {},
     onNavigateToArtist: (Track) -> Unit,
     onNavigateToAlbum: (Track) -> Unit,
     onUpdatePlaybackSettings: (PlaybackSettings) -> Unit,
@@ -257,13 +262,16 @@ internal fun NowPlayingDockLayout(
     ) {
         val compactHeight = maxHeight < 410.dp
         val isWideTablet = maxWidth >= 900.dp
+        val showInlineTabletQueue = maxWidth >= 960.dp && showQueue
         val leftWeight = when {
-            currentMode == ZuneNowPlayingMode.LYRICS -> 0.48f
+            showInlineTabletQueue -> 0.30f
+            currentMode == ZuneNowPlayingMode.LYRICS || currentMode == ZuneNowPlayingMode.VIDEO -> 0.48f
             isWideTablet -> 0.44f
             else -> 0.40f
         }
+        val centerWeight = if (showInlineTabletQueue) 0.42f else (1f - leftWeight)
 
-        // Subtle horizontal readability veil so the right console remains crisp over bright backdrops
+        // Subtle horizontal readability veil
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -414,7 +422,9 @@ internal fun NowPlayingDockLayout(
                                 }
                             }
 
-                            ZuneNowPlayingMode.BACKDROP, ZuneNowPlayingMode.COVER -> {
+                            ZuneNowPlayingMode.BACKDROP,
+                            ZuneNowPlayingMode.COVER,
+                            ZuneNowPlayingMode.VIDEO -> {
                                 DockAlbumJewelCase(
                                     track = track,
                                     isPlaying = playbackState.isPlaying,
@@ -426,7 +436,8 @@ internal fun NowPlayingDockLayout(
                                         val nextMode = when (currentMode) {
                                             ZuneNowPlayingMode.BACKDROP -> ZuneNowPlayingMode.COVER
                                             ZuneNowPlayingMode.COVER -> ZuneNowPlayingMode.LYRICS
-                                            ZuneNowPlayingMode.LYRICS -> ZuneNowPlayingMode.BACKDROP
+                                            ZuneNowPlayingMode.LYRICS -> ZuneNowPlayingMode.VIDEO
+                                            ZuneNowPlayingMode.VIDEO -> ZuneNowPlayingMode.BACKDROP
                                         }
                                         onSelectMode(nextMode)
                                     }
@@ -442,7 +453,7 @@ internal fun NowPlayingDockLayout(
             // =====================================================================
             Column(
                 modifier = Modifier
-                    .weight(1f - leftWeight)
+                    .weight(centerWeight)
                     .fillMaxHeight(),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
@@ -670,6 +681,24 @@ internal fun NowPlayingDockLayout(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
+
+                            if (!bitPerfectTelemetry.isBitPerfectActive &&
+                                playbackState.replayGainLabel.startsWith("RG ")
+                            ) {
+                                Surface(
+                                    color = ZuneCyan.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(5.dp)
+                                ) {
+                                    Text(
+                                        text = playbackState.replayGainLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuneCyan,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
 
                         // Subtle Live Synced Lyric Ticker when not already in LYRICS mode
@@ -706,9 +735,10 @@ internal fun NowPlayingDockLayout(
                 }
 
                 // Full-width Smooth Progress Bar (SIMPLE / WAVY / PITCH)
+                val dockFallbackDurMs = playbackState.durationMs.takeIf { it > 0L } ?: track.durationMs
                 ZuneSmoothProgressBar(
                     positionMs = playbackState.positionMs,
-                    durationMs = playbackState.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                    durationMs = dockFallbackDurMs,
                     isPlaying = playbackState.isPlaying,
                     isBuffering = playbackState.isBuffering,
                     style = playbackSettings.progressBarStyle,
@@ -731,25 +761,17 @@ internal fun NowPlayingDockLayout(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left quick actions: Favorite, Playlist, Offline
+                    // Left quick actions: Playlist, Unified 5-Star Rating/Favorite, Offline
+                    val effectiveDockRating = when {
+                        track.userRating > 0f -> track.userRating
+                        track.isFavorite -> com.example.model.PlexRating.QUICK_FAVORITE_PLEX_RATING
+                        else -> com.example.model.PlexRating.UNRATED
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { onToggleFavorite(track) },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("favorite_button")
-                        ) {
-                            Icon(
-                                imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = "Favorite",
-                                tint = if (track.isFavorite) ZunePink else ZuneTextSecondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
                         IconButton(
                             onClick = onOpenAddToPlaylist,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("now_playing_add_to_playlist_button")
                         ) {
                             Icon(
@@ -759,6 +781,18 @@ internal fun NowPlayingDockLayout(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
+                        com.example.ui.components.PlexStarRatingBar(
+                            userRating = effectiveDockRating,
+                            onRate = { newRating -> onRateTrack(track, newRating) },
+                            starSize = 18.dp,
+                            starSpacing = 2.dp,
+                            touchTargetSize = 48.dp,
+                            favoriteColor = ZunePink,
+                            compactSlider = true,
+                            showNumericLabel = false,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            testTagPrefix = "dock_mode_plex_rating"
+                        )
                         IconButton(
                             onClick = {
                                 val trackId = track.ratingKey.ifBlank { track.id }
@@ -911,13 +945,75 @@ internal fun NowPlayingDockLayout(
                     )
                 }
             }
+
+            // Optional 3rd Inline Column on Wide Tablets (>= 960.dp)
+            if (showInlineTabletQueue) {
+                Surface(
+                    modifier = Modifier
+                        .weight(0.28f)
+                        .fillMaxHeight()
+                        .testTag("widescreen_inline_play_queue"),
+                    color = Color(0xFF14121A).copy(alpha = 0.86f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "play queue",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.Light
+                                )
+                                Text(
+                                    text = "${playbackState.queue.size} tracks • drag to reorder",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZuneTextTertiary,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = { onToggleQueue(false) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close queue",
+                                    tint = ZuneTextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        com.example.ui.components.ReorderablePlayQueueList(
+                            queue = playbackState.queue,
+                            activeIndex = playbackState.queueIndex,
+                            queueBufferStates = playbackState.queueBufferStates,
+                            onSelectQueueIndex = onSelectQueueIndex,
+                            onMoveQueueItem = onMoveQueueItem,
+                            onRemoveQueueItem = onRemoveQueueItem,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 4.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // =========================================================================
-        // RIGHT-EDGE SLIDE-IN QUEUE PANEL FOR HORIZONTAL DOCK MODE
+        // RIGHT-EDGE SLIDE-IN QUEUE PANEL FOR LANDSCAPE PHONES / FOLDABLES / DAPS
         // =========================================================================
         AnimatedVisibility(
-            visible = showQueue,
+            visible = showQueue && !showInlineTabletQueue,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(160)),
             modifier = Modifier.fillMaxSize()
@@ -934,7 +1030,7 @@ internal fun NowPlayingDockLayout(
         }
 
         AnimatedVisibility(
-            visible = showQueue,
+            visible = showQueue && !showInlineTabletQueue,
             enter = slideInHorizontally(
                 animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
                 initialOffsetX = { it }
@@ -991,7 +1087,7 @@ internal fun NowPlayingDockLayout(
                                 fontWeight = FontWeight.Light
                             )
                             Text(
-                                text = "${playbackState.queue.size} tracks in line",
+                                text = "${playbackState.queue.size} tracks • drag handle to reorder",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ZuneTextTertiary
                             )
@@ -1007,97 +1103,19 @@ internal fun NowPlayingDockLayout(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    LazyColumn(
+                    com.example.ui.components.ReorderablePlayQueueList(
+                        queue = playbackState.queue,
+                        activeIndex = playbackState.queueIndex,
+                        queueBufferStates = playbackState.queueBufferStates,
+                        onSelectQueueIndex = { index ->
+                            onSelectQueueIndex(index)
+                            onToggleQueue(false)
+                        },
+                        onMoveQueueItem = onMoveQueueItem,
+                        onRemoveQueueItem = onRemoveQueueItem,
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 12.dp)
-                    ) {
-                        itemsIndexed(
-                            items = playbackState.queue,
-                            key = { index, item -> "${item.id}_$index" }
-                        ) { index, queueTrack ->
-                            val isCurrent = index == playbackState.queueIndex
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (isCurrent) ZunePink.copy(alpha = 0.16f)
-                                        else Color.White.copy(alpha = 0.04f)
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isCurrent) ZunePink.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.06f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
-                                        onSelectQueueIndex(index)
-                                        onToggleQueue(false)
-                                    }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(ZuneDarkBackground)
-                                ) {
-                                    ZuneArtworkImage(
-                                        primaryUrl = queueTrack.thumbUrl,
-                                        contentDescription = queueTrack.album,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop,
-                                        artworkType = ZuneArtworkType.TRACK,
-                                        ratingKey = queueTrack.ratingKey.ifBlank { queueTrack.id },
-                                        title = queueTrack.title,
-                                        artistName = queueTrack.artist,
-                                        albumTitle = queueTrack.album
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Brush.linearGradient(listOf(ZunePink, ZuneOrange))),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = queueTrack.title.take(1).uppercase(),
-                                                color = ZuneWhite,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = queueTrack.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = if (isCurrent) ZunePinkGlow else ZuneWhite,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = queueTrack.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ZuneTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (isCurrent) {
-                                    Text(
-                                        text = "NOW",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ZunePink,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 9.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
             }
         }

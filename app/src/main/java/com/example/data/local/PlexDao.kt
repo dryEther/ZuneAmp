@@ -198,6 +198,24 @@ interface PlexDao {
     @Query("UPDATE indexed_tracks SET isFavorite = :isFavorite WHERE ratingKey = :ratingKey")
     suspend fun updateIndexedTrackFavorite(ratingKey: String, isFavorite: Boolean)
 
+    @Query("UPDATE indexed_tracks SET userRating = :userRating WHERE ratingKey = :ratingKey")
+    suspend fun updateIndexedTrackRating(ratingKey: String, userRating: Float)
+
+    @Query("UPDATE cached_recently_played_metadata SET userRating = :userRating WHERE ratingKey = :ratingKey")
+    suspend fun updateCachedTrackRating(ratingKey: String, userRating: Float)
+
+    @Query("UPDATE play_history SET userRating = :userRating WHERE ratingKey = :ratingKey")
+    suspend fun updatePlayHistoryTrackRating(ratingKey: String, userRating: Float)
+
+    @Query("UPDATE indexed_albums SET userRating = :userRating WHERE ratingKey = :ratingKey")
+    suspend fun updateIndexedAlbumRating(ratingKey: String, userRating: Float)
+
+    @Query("UPDATE indexed_artists SET userRating = :userRating WHERE ratingKey = :ratingKey")
+    suspend fun updateIndexedArtistRating(ratingKey: String, userRating: Float)
+
+    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND userRating >= :minRating ORDER BY userRating DESC, title COLLATE NOCASE ASC LIMIT :limit")
+    suspend fun getTopRatedTracksForServer(serverId: String, minRating: Float = 8f, limit: Int = 120): List<IndexedTrackEntity>
+
     @Query("UPDATE indexed_tracks SET lastViewedAt = :lastViewedAt, viewCount = viewCount + 1 WHERE ratingKey = :ratingKey")
     suspend fun updateIndexedTrackPlayed(ratingKey: String, lastViewedAt: Long)
 
@@ -359,7 +377,8 @@ interface PlexDao {
             trackCount,
             genre,
             addedAt,
-            lastViewedAt
+            lastViewedAt,
+            userRating
         )
         SELECT
             t.serverId,
@@ -372,7 +391,8 @@ interface PlexDao {
             MAX(t.trackCount, COALESCE((SELECT ia.trackCount FROM indexed_albums ia WHERE ia.serverId = t.serverId AND ia.ratingKey = t.albKey), 0)) AS trackCount,
             COALESCE(NULLIF(t.genre, ''), (SELECT ia.genre FROM indexed_albums ia WHERE ia.serverId = t.serverId AND ia.ratingKey = t.albKey), 'Music') AS genre,
             MAX(t.addedAt, COALESCE((SELECT ia.addedAt FROM indexed_albums ia WHERE ia.serverId = t.serverId AND ia.ratingKey = t.albKey), 0)) AS addedAt,
-            MAX(t.lastViewedAt, COALESCE((SELECT ia.lastViewedAt FROM indexed_albums ia WHERE ia.serverId = t.serverId AND ia.ratingKey = t.albKey), 0)) AS lastViewedAt
+            MAX(t.lastViewedAt, COALESCE((SELECT ia.lastViewedAt FROM indexed_albums ia WHERE ia.serverId = t.serverId AND ia.ratingKey = t.albKey), 0)) AS lastViewedAt,
+            COALESCE((SELECT ia.userRating FROM indexed_albums ia WHERE ia.serverId = t.serverId AND ia.ratingKey = t.albKey), 0.0) AS userRating
         FROM (
             SELECT
                 serverId,
@@ -415,7 +435,8 @@ interface PlexDao {
             thumbUrl,
             bio,
             albumCount,
-            trackCount
+            trackCount,
+            userRating
         )
         SELECT
             serverId,
@@ -425,7 +446,8 @@ interface PlexDao {
             MAX(CASE WHEN TRIM(artistThumbUrl) != '' THEN artistThumbUrl ELSE thumbUrl END) AS thumbUrl,
             '' AS bio,
             COUNT(DISTINCT LOWER(TRIM(CASE WHEN TRIM(album) != '' THEN album ELSE ratingKey END))) AS albumCount,
-            COUNT(*) AS trackCount
+            COUNT(*) AS trackCount,
+            0.0 AS userRating
         FROM indexed_tracks
         WHERE serverId = :serverId
           AND NOT EXISTS (
@@ -1017,6 +1039,72 @@ interface PlexDao {
         }
     }
 
+    @Query("UPDATE indexed_tracks SET languageCode = :languageCode WHERE ratingKey = :ratingKey")
+    suspend fun updateIndexedTrackLanguageCode(ratingKey: String, languageCode: String)
+
+    @Query("UPDATE cached_recently_played_metadata SET languageCode = :languageCode WHERE ratingKey = :ratingKey")
+    suspend fun updateCachedRecentlyPlayedLanguageCode(ratingKey: String, languageCode: String)
+
+    @Query(
+        """
+        UPDATE indexed_tracks
+        SET languageCode = :languageCode
+        WHERE TRIM(languageCode) = ''
+          AND :artist != ''
+          AND LOWER(TRIM(artist)) = LOWER(TRIM(:artist))
+        """
+    )
+    suspend fun updateArtistTracksLanguageIfBlank(artist: String, languageCode: String)
+
+    @Transaction
+    suspend fun saveTrackLanguageEverywhere(
+        ratingKey: String,
+        languageCode: String,
+        artist: String = ""
+    ) {
+        val cleanLang = languageCode.trim()
+        if (cleanLang.isBlank()) return
+        if (ratingKey.isNotBlank()) {
+            updateIndexedTrackLanguageCode(ratingKey, cleanLang)
+            updateCachedRecentlyPlayedLanguageCode(ratingKey, cleanLang)
+        }
+        if (artist.isNotBlank() && cleanLang != "instrumental") {
+            updateArtistTracksLanguageIfBlank(artist, cleanLang)
+        }
+    }
+
+    /**
+     * Propagates each artist's dominant detected language onto unlabeled tracks by that same
+     * artist in `indexed_tracks` so newly synced catalogs get broad language coverage offline.
+     */
+    @Query(
+        """
+        UPDATE indexed_tracks
+        SET languageCode = (
+            SELECT t2.languageCode
+            FROM indexed_tracks t2
+            WHERE t2.serverId = indexed_tracks.serverId
+              AND LOWER(TRIM(t2.artist)) = LOWER(TRIM(indexed_tracks.artist))
+              AND TRIM(t2.languageCode) != ''
+              AND t2.languageCode != 'instrumental'
+            GROUP BY t2.languageCode
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+        )
+        WHERE serverId = :serverId
+          AND TRIM(languageCode) = ''
+          AND LOWER(TRIM(artist)) NOT IN ('', 'unknown artist', 'various artists')
+          AND EXISTS (
+              SELECT 1 FROM indexed_tracks t3
+              WHERE t3.serverId = indexed_tracks.serverId
+                AND LOWER(TRIM(t3.artist)) = LOWER(TRIM(indexed_tracks.artist))
+                AND TRIM(t3.languageCode) != ''
+                AND t3.languageCode != 'instrumental'
+          )
+        """
+    )
+    suspend fun propagateArtistLanguagesForServer(serverId: String)
+
     /**
      * Queries all indexed tracks belonging to the user's favorite albums:
      * 1. Explicitly favorited albums (`pinned_items` with `itemType = 'FAVORITE_ALBUM'`)
@@ -1170,7 +1258,11 @@ interface PlexDao {
             playCount,
             skipCount,
             lastSkippedAt,
-            cachedAt
+            cachedAt,
+            fileSizeBytes,
+            filePath,
+            languageCode,
+            userRating
         )
         SELECT
             it.ratingKey,
@@ -1210,7 +1302,14 @@ interface PlexDao {
                 COALESCE((SELECT c.lastSkippedAt FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), 0),
                 COALESCE((SELECT h.lastSkippedAt FROM track_listening_habits h WHERE h.ratingKey = it.ratingKey), 0)
             ),
-            :nowMs
+            :nowMs,
+            MAX(
+                it.fileSizeBytes,
+                COALESCE((SELECT c.fileSizeBytes FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), 0)
+            ),
+            COALESCE(NULLIF(it.filePath, ''), COALESCE((SELECT c.filePath FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), '')),
+            COALESCE(NULLIF(it.languageCode, ''), COALESCE((SELECT c.languageCode FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), '')),
+            CASE WHEN it.userRating > 0.0 THEN it.userRating ELSE COALESCE((SELECT c.userRating FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), 0.0) END
         FROM indexed_tracks it
         WHERE it.serverId = :serverId
           AND it.lastViewedAt > 0
@@ -1254,7 +1353,11 @@ interface PlexDao {
             playCount,
             skipCount,
             lastSkippedAt,
-            cachedAt
+            cachedAt,
+            fileSizeBytes,
+            filePath,
+            languageCode,
+            userRating
         )
         SELECT
             it.ratingKey,
@@ -1280,9 +1383,14 @@ interface PlexDao {
             CASE WHEN it.viewCount > 0 THEN it.viewCount ELSE 1 END,
             it.skipCount,
             it.lastSkippedAt,
-            :nowMs
+            :nowMs,
+            it.fileSizeBytes,
+            it.filePath,
+            it.languageCode,
+            it.userRating
         FROM indexed_tracks it
         WHERE it.serverId = :serverId
+          AND (it.lastViewedAt > 0 OR it.viewCount > 0)
         ORDER BY it.lastViewedAt DESC, it.viewCount DESC, it.addedAt DESC
         LIMIT 120
         """
@@ -1291,6 +1399,28 @@ interface PlexDao {
         serverId: String,
         nowMs: Long = System.currentTimeMillis()
     )
+
+    /**
+     * Removes any entries in `cached_recently_played_metadata` that correspond to tracks which
+     * have never actually been played (zero Plex plays in `indexed_tracks` and absent from local
+     * `play_history`), cleaning up entries previously added by merely opening/visiting an album.
+     */
+    @Query(
+        """
+        DELETE FROM cached_recently_played_metadata
+        WHERE EXISTS (
+            SELECT 1 FROM indexed_tracks it
+            WHERE it.ratingKey = cached_recently_played_metadata.ratingKey
+              AND it.lastViewedAt <= 0
+              AND it.viewCount <= 0
+        )
+          AND NOT EXISTS (
+              SELECT 1 FROM play_history ph
+              WHERE ph.ratingKey = cached_recently_played_metadata.ratingKey
+          )
+        """
+    )
+    suspend fun pruneUnplayedVisitedTracksFromMetadataCache()
 
     @Query(
         """
@@ -1417,7 +1547,11 @@ interface PlexDao {
             playCount,
             skipCount,
             lastSkippedAt,
-            cachedAt
+            cachedAt,
+            fileSizeBytes,
+            filePath,
+            languageCode,
+            userRating
         )
         SELECT
             ph.ratingKey,
@@ -1443,7 +1577,11 @@ interface PlexDao {
             MAX(COUNT(*), MAX(ph.viewCount)),
             MAX(ph.skipCount),
             MAX(ph.lastSkippedAt),
-            :nowMs
+            :nowMs,
+            0,
+            '',
+            '',
+            MAX(ph.userRating)
         FROM play_history ph
         WHERE TRIM(ph.ratingKey) != ''
         GROUP BY ph.ratingKey

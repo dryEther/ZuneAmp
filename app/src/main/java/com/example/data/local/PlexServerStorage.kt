@@ -23,6 +23,7 @@ class PlexServerStorage(context: Context) {
         private const val PREFS_NAME = "plex_server_connections_v1"
         private const val KEY_SERVERS_JSON = "saved_servers_json"
         private const val KEY_ACTIVE_SERVER_ID = "active_server_id"
+        private const val KEY_SERVER_CANDIDATES_JSON = "saved_server_candidates_json_v1"
         private const val KEY_PERSISTENT_CLIENT_ID = "persistent_plex_client_identifier_v1"
         private const val KEY_PERSISTENT_MEDIA_SESSION_ID = "persistent_plex_media_session_id_v1"
         const val DEFAULT_FALLBACK_CLIENT_ID = "zune-plexamp-android-app"
@@ -34,6 +35,18 @@ class PlexServerStorage(context: Context) {
         @Volatile
         private var cachedPersistentMediaSessionId: String? = null
 
+        private fun sanitizeIdentifier(raw: String?, fallback: String): String {
+            val cleaned = raw
+                ?.trim()
+                ?.filter { it in '\u0021'..'\u007e' && it != '&' && it != '?' && it != '#' }
+                .orEmpty()
+            return if (cleaned.isNotEmpty() && !cleaned.equals("null", ignoreCase = true)) {
+                cleaned
+            } else {
+                fallback
+            }
+        }
+
         /**
          * Returns a single, stable `X-Plex-Client-Identifier` for this app installation,
          * generated once and persisted in SharedPreferences so Plex never sees the app as
@@ -44,9 +57,10 @@ class PlexServerStorage(context: Context) {
             cachedPersistentClientId?.takeIf { it.isNotBlank() }?.let { return it }
             if (context == null) return DEFAULT_FALLBACK_CLIENT_ID
             return try {
-                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val existing = prefs.getString(KEY_PERSISTENT_CLIENT_ID, null)?.trim()
-                if (!existing.isNullOrBlank()) {
+                val appCtx = context.applicationContext ?: context
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val existing = sanitizeIdentifier(prefs.getString(KEY_PERSISTENT_CLIENT_ID, null), "")
+                if (existing.isNotEmpty()) {
                     cachedPersistentClientId = existing
                     existing
                 } else {
@@ -55,7 +69,7 @@ class PlexServerStorage(context: Context) {
                     cachedPersistentClientId = generated
                     generated
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 DEFAULT_FALLBACK_CLIENT_ID
             }
         }
@@ -68,13 +82,17 @@ class PlexServerStorage(context: Context) {
         @Synchronized
         fun getOrCreatePersistentMediaSessionId(context: Context? = null): String {
             cachedPersistentMediaSessionId?.takeIf { it.isNotBlank() }?.let { return it }
-            val clientId = getOrCreatePersistentClientIdentifier(context)
+            val clientId = sanitizeIdentifier(
+                getOrCreatePersistentClientIdentifier(context),
+                DEFAULT_FALLBACK_CLIENT_ID
+            )
             if (context == null) return "${clientId}_media_session"
             return try {
-                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val existing = prefs.getString(KEY_PERSISTENT_MEDIA_SESSION_ID, null)?.trim()
+                val appCtx = context.applicationContext ?: context
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val existing = sanitizeIdentifier(prefs.getString(KEY_PERSISTENT_MEDIA_SESSION_ID, null), "")
                 val expectedPrefix = clientId
-                if (!existing.isNullOrBlank() && existing.startsWith(expectedPrefix)) {
+                if (existing.isNotEmpty() && existing.startsWith(expectedPrefix)) {
                     cachedPersistentMediaSessionId = existing
                     existing
                 } else {
@@ -83,7 +101,7 @@ class PlexServerStorage(context: Context) {
                     cachedPersistentMediaSessionId = generated
                     generated
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 "${clientId}_media_session"
             }
         }
@@ -232,6 +250,57 @@ class PlexServerStorage(context: Context) {
     }
 
     /**
+     * Persists all discovered candidate URLs (Local LAN, Remote WAN, Plex Relay) for a server
+     * so mobile-network failover has immediate access to remote routes without losing them on Wi-Fi login.
+     */
+    @Synchronized
+    fun saveCandidateUrls(serverId: String, urls: List<String>) {
+        if (serverId.isBlank()) return
+        val cleaned = urls.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct().take(24)
+        if (cleaned.isEmpty()) return
+        try {
+            val raw = prefs.getString(KEY_SERVER_CANDIDATES_JSON, null)
+            val root = if (!raw.isNullOrBlank()) JSONObject(raw) else JSONObject()
+            val existingArr = root.optJSONArray(serverId)
+            val merged = LinkedHashSet<String>(cleaned)
+            if (existingArr != null) {
+                for (i in 0 until existingArr.length()) {
+                    val prev = existingArr.optString(i, "").trim().trimEnd('/')
+                    if (prev.isNotBlank()) merged.add(prev)
+                }
+            }
+            val arr = JSONArray()
+            merged.take(24).forEach { arr.put(it) }
+            root.put(serverId, arr)
+            prefs.edit().putString(KEY_SERVER_CANDIDATES_JSON, root.toString()).commit()
+        } catch (e: Exception) {
+            Log.w("PlexServerStorage", "Failed saving candidate URLs for $serverId", e)
+        }
+    }
+
+    /**
+     * Returns all saved candidate URLs (LAN, Remote WAN, Plex Relay) for [serverId].
+     */
+    @Synchronized
+    fun getCandidateUrls(serverId: String): List<String> {
+        if (serverId.isBlank()) return emptyList()
+        val raw = prefs.getString(KEY_SERVER_CANDIDATES_JSON, null) ?: return emptyList()
+        return try {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray(serverId) ?: return emptyList()
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "").trim().trimEnd('/')
+                if (u.isNotBlank()) out.add(u)
+            }
+            out.distinct()
+        } catch (e: Exception) {
+            Log.w("PlexServerStorage", "Failed reading candidate URLs for $serverId", e)
+            emptyList()
+        }
+    }
+
+    /**
      * Disconnects/removes a server permanently from App Data.
      */
     @Synchronized
@@ -243,6 +312,14 @@ class PlexServerStorage(context: Context) {
         } else {
             currentActiveId
         }
+        try {
+            val raw = prefs.getString(KEY_SERVER_CANDIDATES_JSON, null)
+            if (!raw.isNullOrBlank()) {
+                val root = JSONObject(raw)
+                root.remove(serverId)
+                prefs.edit().putString(KEY_SERVER_CANDIDATES_JSON, root.toString()).commit()
+            }
+        } catch (_: Exception) {}
         persistServersList(remaining, newActiveId)
     }
 

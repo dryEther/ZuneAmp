@@ -1736,16 +1736,18 @@ fun ZuneArtworkImage(
         com.example.data.remote.OnlineArtworkClient.buildLowResArtworkUrl(effectiveFullUrl)
     }
 
-    // Fast in-memory check without global diskCacheGen observation
+    // Fast in-memory check without global diskCacheGen observation; skip empty/corrupt files
     val cachedFullResFile = remember(cacheKey, effectiveFullUrl) {
-        com.example.data.remote.OnlineArtworkClient.getDiskCachedFile(cacheKey, ArtworkResolutionStage.FULL_RES)
-            ?: com.example.data.remote.OnlineArtworkClient.getDiskCachedFileByUrl(effectiveFullUrl, ArtworkResolutionStage.FULL_RES)
+        (com.example.data.remote.OnlineArtworkClient.getDiskCachedFile(cacheKey, ArtworkResolutionStage.FULL_RES)
+            ?: com.example.data.remote.OnlineArtworkClient.getDiskCachedFileByUrl(effectiveFullUrl, ArtworkResolutionStage.FULL_RES))
+            ?.takeIf { runCatching { it.exists() && it.isFile && it.length() > 0L }.getOrDefault(false) }
     }
 
     val cachedLowResFile = remember(cacheKey, effectiveLowResUrl) {
         cachedFullResFile
-            ?: com.example.data.remote.OnlineArtworkClient.getDiskCachedFile(cacheKey, ArtworkResolutionStage.LOW_RES)
-            ?: com.example.data.remote.OnlineArtworkClient.getDiskCachedFileByUrl(effectiveLowResUrl, ArtworkResolutionStage.LOW_RES)
+            ?: (com.example.data.remote.OnlineArtworkClient.getDiskCachedFile(cacheKey, ArtworkResolutionStage.LOW_RES)
+                ?: com.example.data.remote.OnlineArtworkClient.getDiskCachedFileByUrl(effectiveLowResUrl, ArtworkResolutionStage.LOW_RES))
+                ?.takeIf { runCatching { it.exists() && it.isFile && it.length() > 0L }.getOrDefault(false) }
     }
 
     var lowResLoaded by remember(effectiveLowResUrl, cachedLowResFile) {
@@ -1775,18 +1777,22 @@ fun ZuneArtworkImage(
                 .data(cachedLowResFile)
                 .size(96, 96)
                 .precision(Precision.INEXACT)
+                .allowHardware(false)
                 .crossfade(false)
                 .build()
         }
     }
 
-    val fullResRequest = remember(context, cachedFullResFile, effectiveFullUrl, encodedHeaderMetaKey) {
+    val fullResRequest = remember(context, cachedFullResFile, effectiveFullUrl, encodedHeaderMetaKey, artworkType) {
         val dataModel: Any? = cachedFullResFile ?: effectiveFullUrl.takeIf { it.isNotBlank() }
+        val maxDecodeDim = if (artworkType == ZuneArtworkType.ARTIST) 720 else 512
         dataModel?.let { model ->
             ImageRequest.Builder(context)
                 .data(model)
-                .size(512, 512)
+                .size(maxDecodeDim, maxDecodeDim)
                 .precision(Precision.INEXACT)
+                // Avoid HARDWARE bitmap conflicts during backdrop RenderEffect blur and pixel extraction
+                .allowHardware(false)
                 .apply {
                     if (encodedHeaderMetaKey.isNotEmpty()) {
                         addHeader(com.example.data.remote.OnlineArtworkClient.HEADER_META_KEY, encodedHeaderMetaKey)
@@ -1897,12 +1903,17 @@ fun ZuneArtworkImage(
                         )
                     ) {
                         coroutineScope.launch {
-                            com.example.ui.theme.ZuneThemeColorController.onAlbumArtworkDrawableLoaded(
-                                artistName = artistName,
-                                albumTitle = albumTitle,
-                                sourceKey = cacheKey,
-                                drawable = state.result.drawable
-                            )
+                            try {
+                                com.example.ui.theme.ZuneThemeColorController.onAlbumArtworkDrawableLoaded(
+                                    artistName = artistName,
+                                    albumTitle = albumTitle,
+                                    sourceKey = cacheKey,
+                                    drawable = state.result.drawable
+                                )
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                     if (artworkType == ZuneArtworkType.ARTIST &&
@@ -1910,18 +1921,28 @@ fun ZuneArtworkImage(
                         (currentGradientArtist.isBlank() || currentGradientArtist.equals(resolvedArtistName, ignoreCase = true))
                     ) {
                         coroutineScope.launch {
-                            com.example.ui.theme.ZuneThemeColorController.onArtistArtworkDrawableLoaded(
-                                artistName = resolvedArtistName,
-                                sourceKey = cacheKey,
-                                drawable = state.result.drawable
-                            )
+                            try {
+                                com.example.ui.theme.ZuneThemeColorController.onArtistArtworkDrawableLoaded(
+                                    artistName = resolvedArtistName,
+                                    sourceKey = cacheKey,
+                                    drawable = state.result.drawable
+                                )
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
                         }
                     } else if (activeKey.isNotEmpty() && activeKey.equals(cacheKey, ignoreCase = true)) {
                         coroutineScope.launch {
-                            com.example.ui.theme.ZuneThemeColorController.onArtworkDrawableLoaded(
-                                sourceKey = cacheKey,
-                                drawable = state.result.drawable
-                            )
+                            try {
+                                com.example.ui.theme.ZuneThemeColorController.onArtworkDrawableLoaded(
+                                    sourceKey = cacheKey,
+                                    drawable = state.result.drawable
+                                )
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                 },

@@ -2,6 +2,8 @@ package com.example.data.player
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.SoundPool
 import android.media.audiofx.Virtualizer
@@ -43,14 +45,19 @@ data class AtmosphereEngineSnapshot(
     val activeAtmosphere: AtmosphereType = AtmosphereType.NONE,
     val isPlaying: Boolean = false,
     val isCollectingPacks: Boolean = false,
+    val isGenerativeLiveEngine: Boolean = false,
     val activePackName: String = "None",
-    val activeSourceQualityLabel: String = "44.1 kHz / 16-Bit 3D Binaural Surround Mastered Loops & Foley FX",
+    val activeSourceQualityLabel: String = "44.1 kHz / 16-Bit Live Generative Acoustic Engine",
     val primaryLoopTitle: String = "Off",
     val secondaryLoopTitle: String = "Off",
     val primaryEffectTitle: String = "Off",
     val secondaryEffectTitle: String = "Off",
     val lastTriggeredEffectLabel: String = "Ready",
     val activePatternLabel: String = "Organic Drift",
+    val activeWeatherIntensity: Float = 0.55f,
+    val liveLightningFlashNonce: Int = 0,
+    val liveLightningFlashStrength: Float = 0f,
+    val liveWaveCrestEnergy: Float = 0f,
     val lastTransitionVariant: AtmosphereTransitionVariant = AtmosphereTransitionVariant.NONE,
     val transitionVariationCount: Int = 0,
     val crossfadeMixBoost: Float = 0f,
@@ -101,6 +108,13 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
     private var stochasticPatternJob: Job? = null
     private var crossfadeSwellJob: Job? = null
     private var loopPrepareJob: Job? = null
+    private var generativeStreamJob: Job? = null
+
+    @Volatile
+    private var activeGenerativeSynth: LiveAtmosphereSynthesizer? = null
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
 
     @Volatile
     private var currentAtmosphere: AtmosphereType = AtmosphereType.NONE
@@ -254,7 +268,7 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
         val attrs = audioAttributes ?: return
         try {
             val sp = SoundPool.Builder()
-                .setMaxStreams(6)
+                .setMaxStreams(3)
                 .setAudioAttributes(attrs)
                 .build()
             sp.setOnLoadCompleteListener { _, sampleId, status ->
@@ -371,6 +385,16 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
             return
         }
 
+        if (atmosphere.usesLiveGenerativeEngine) {
+            if (previous == atmosphere && activeGenerativeSynth != null && generativeStreamJob?.isActive == true) {
+                updateMetadataSnapshot(atmosphere, isPlaying = true)
+                return
+            }
+            updateMetadataSnapshot(atmosphere, isPlaying = true)
+            startLiveGenerativeStream(atmosphere)
+            return
+        }
+
         if (previous == atmosphere && deckAPrimary != null) {
             applyCurrentMixToDecks()
             updateMetadataSnapshot(atmosphere, isPlaying = true)
@@ -383,10 +407,18 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
 
     fun setVolume(volume: Float) {
         masterVolume = volume.coerceIn(0.0f, 1.0f)
-        if (currentAtmosphere != AtmosphereType.NONE && deckAPrimary == null && masterVolume > 0.001f) {
-            startDualDeckLoops(currentAtmosphere)
-        } else if (masterVolume <= 0.001f) {
+        if (masterVolume <= 0.001f) {
             stop()
+            return
+        }
+        if (currentAtmosphere.usesLiveGenerativeEngine) {
+            if (activeGenerativeSynth == null || generativeStreamJob?.isActive != true) {
+                startLiveGenerativeStream(currentAtmosphere)
+            }
+            return
+        }
+        if (currentAtmosphere != AtmosphereType.NONE && deckAPrimary == null) {
+            startDualDeckLoops(currentAtmosphere)
         } else {
             applyCurrentMixToDecks()
         }
@@ -438,8 +470,29 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
             "Triggered varied Foley transition [#${newCount}]: ${chosenVariant.title} ($fxTitle) for ${type.name}"
         )
 
-        // Start a crossfade-coupled ambient swell envelope so the background loops bloom across the transition
+        // Start a crossfade-coupled ambient swell envelope so the background atmosphere blooms across the transition
         startTemporaryCrossfadeSwell(chosenVariant)
+
+        // When the live generative engine is active (Rain / Beach), inject the lightning strike
+        // or seventh-wave breaker directly into the real-time synthesizer instead of playing static WAVs.
+        if (type.usesLiveGenerativeEngine) {
+            val liveSynth = activeGenerativeSynth
+            if (liveSynth != null && liveSynth.atmosphere == type) {
+                val eventDesc = liveSynth.triggerOrganicHighlight(strong = !useSecondaryVariant)
+                val liveTel = liveSynth.snapshotTelemetry()
+                _snapshot.value = _snapshot.value.copy(
+                    lastTriggeredEffectLabel = eventDesc,
+                    activePatternLabel = liveTel.phaseLabel,
+                    activeWeatherIntensity = liveTel.normalizedIntensity,
+                    liveLightningFlashNonce = liveTel.lightningFlashNonce,
+                    liveLightningFlashStrength = liveTel.lightningFlashStrength,
+                    liveWaveCrestEnergy = liveTel.waveCrestEnergy
+                )
+            } else if (currentAtmosphere == type && masterVolume > 0.001f) {
+                startLiveGenerativeStream(type)
+            }
+            return chosenVariant
+        }
 
         val repo = packRepository ?: return chosenVariant
 
@@ -554,8 +607,208 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
         }
     }
 
+    /**
+     * Streams infinite, non-repeating 44.1 kHz 16-bit Stereo procedural audio directly to Android's
+     * [AudioTrack] for curated music-friendly atmospheres ([AtmosphereType.RAINING] & [AtmosphereType.BEACH_SIDE]).
+     * Eliminates static loop repetition and delivers natural rain swells, random lightning/thunder,
+     * and rolling multi-wave ocean surf that blend seamlessly with any song.
+     */
+    @Synchronized
+    private fun startLiveGenerativeStream(atmosphere: AtmosphereType) {
+        stopGenerativeStreamOnly()
+        loopPrepareJob?.cancel()
+        organicMicroEventsJob?.cancel()
+        stochasticPatternJob?.cancel()
+        releaseLoopDecksOnly()
+
+        val synth = GenerativeAtmosphereFactory.create(
+            atmosphere = atmosphere,
+            sampleRate = GenerativeAtmosphereFactory.SAMPLE_RATE
+        ) ?: return
+        activeGenerativeSynth = synth
+
+        val initialTel = synth.snapshotTelemetry()
+        _snapshot.value = _snapshot.value.copy(
+            activeAtmosphere = atmosphere,
+            isPlaying = true,
+            isGenerativeLiveEngine = true,
+            activePackName = if (atmosphere == AtmosphereType.RAINING) {
+                "Living Rainstorm & Random Lightning"
+            } else {
+                "Living Ocean Surf & Wave Sets"
+            },
+            activeSourceQualityLabel = "44.1 kHz Stereo • Real-Time Generative DSP (Non-Repeating)",
+            primaryLoopTitle = if (atmosphere == AtmosphereType.RAINING) {
+                "Dynamic Rain Curtain & Droplet Physics"
+            } else {
+                "Multi-Wave Coastal Surf & Receding Foam"
+            },
+            secondaryLoopTitle = if (atmosphere == AtmosphereType.RAINING) {
+                "Storm-Charge Random Lightning & Rolling Thunder"
+            } else {
+                "Ocean Tide Arc & Drifting Sea Breeze"
+            },
+            primaryEffectTitle = if (atmosphere == AtmosphereType.RAINING) {
+                "Trigger Lightning & Thunder"
+            } else {
+                "Trigger Seventh-Wave Set"
+            },
+            secondaryEffectTitle = if (atmosphere == AtmosphereType.RAINING) {
+                "Distant Sheet Lightning"
+            } else {
+                "Coastal Swell Surge"
+            },
+            activePatternLabel = initialTel.phaseLabel,
+            activeWeatherIntensity = initialTel.normalizedIntensity,
+            liveLightningFlashNonce = initialTel.lightningFlashNonce,
+            liveLightningFlashStrength = initialTel.lightningFlashStrength,
+            liveWaveCrestEnergy = initialTel.waveCrestEnergy
+        )
+
+        generativeStreamJob = engineScope.launch {
+            val sampleRate = GenerativeAtmosphereFactory.SAMPLE_RATE
+            val chunkFrames = 2048 // ~46.4 ms per block — silky smooth, low CPU
+            val leftBuf = FloatArray(chunkFrames)
+            val rightBuf = FloatArray(chunkFrames)
+            val pcmBuf = ShortArray(chunkFrames * 2)
+
+            val track = createLiveStereoAudioTrack(sampleRate, chunkFrames)
+            synchronized(deckLock) {
+                if (currentAtmosphere != atmosphere || masterVolume <= 0.001f || !isActive) {
+                    releaseAudioTrackSafely(track)
+                    return@launch
+                }
+                activeAudioTrack = track
+            }
+
+            try {
+                track?.play()
+            } catch (e: Exception) {
+                Log.w("AtmosphereAudioEngine", "AudioTrack.play() unavailable in current environment", e)
+            }
+
+            var smoothedGain = 0.0f // Smooth fade-in from silence (zero start pop!)
+            var lastPublishedNonce = initialTel.lightningFlashNonce
+            var blocksSinceTelemetry = 0
+
+            try {
+                while (isActive && currentAtmosphere == atmosphere && masterVolume > 0.001f) {
+                    val tel = synth.renderBlock(leftBuf, rightBuf, chunkFrames)
+
+                    val mixProfile = computeCurrentMixProfile()
+                    // Gentle perceptual curve tuned so rain/beach stay warm and musical under songs
+                    val targetGain = (mixProfile.effectiveMasterGain * 0.92f).coerceIn(0f, 1.0f)
+                    val gainStep = (targetGain - smoothedGain) / chunkFrames.toFloat()
+
+                    var outIdx = 0
+                    for (i in 0 until chunkFrames) {
+                        smoothedGain += gainStep
+                        val l = (leftBuf[i] * smoothedGain).coerceIn(-0.995f, 0.995f)
+                        val r = (rightBuf[i] * smoothedGain).coerceIn(-0.995f, 0.995f)
+                        pcmBuf[outIdx++] = (l * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                        pcmBuf[outIdx++] = (r * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                    }
+
+                    if (track != null) {
+                        val written = try {
+                            track.write(pcmBuf, 0, pcmBuf.size, AudioTrack.WRITE_BLOCKING)
+                        } catch (_: Exception) {
+                            -1
+                        }
+                        if (written < 0) {
+                            delay(45L)
+                        }
+                    } else {
+                        // Headless JVM fallback cadence
+                        delay(46L)
+                    }
+
+                    blocksSinceTelemetry++
+                    val lightningFired = tel.lightningFlashNonce != lastPublishedNonce
+                    if (lightningFired || blocksSinceTelemetry >= 4) {
+                        blocksSinceTelemetry = 0
+                        lastPublishedNonce = tel.lightningFlashNonce
+                        _snapshot.value = _snapshot.value.copy(
+                            activePatternLabel = tel.phaseLabel,
+                            activeWeatherIntensity = tel.normalizedIntensity,
+                            liveLightningFlashNonce = tel.lightningFlashNonce,
+                            liveLightningFlashStrength = tel.lightningFlashStrength,
+                            liveWaveCrestEnergy = tel.waveCrestEnergy,
+                            lastTriggeredEffectLabel = tel.lastEventLabel.ifBlank { _snapshot.value.lastTriggeredEffectLabel },
+                            crossfadeMixBoost = mixProfile.crossfadeBridgeBoost
+                        )
+                    }
+                }
+            } finally {
+                synchronized(deckLock) {
+                    if (activeAudioTrack === track) {
+                        activeAudioTrack = null
+                    }
+                    if (activeGenerativeSynth === synth) {
+                        activeGenerativeSynth = null
+                    }
+                }
+                releaseAudioTrackSafely(track)
+            }
+        }
+    }
+
+    private fun createLiveStereoAudioTrack(sampleRate: Int, chunkFrames: Int): AudioTrack? {
+        val attrs = audioAttributes ?: return null
+        return try {
+            val minBufBytes = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBufBytes <= 0) return null
+            val targetBufBytes = maxOf(minBufBytes * 2, chunkFrames * 4 * 3)
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .build()
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(targetBufBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Exception) {
+            Log.w("AtmosphereAudioEngine", "Live AudioTrack unavailable in current environment", e)
+            null
+        }
+    }
+
+    private fun releaseAudioTrackSafely(track: AudioTrack?) {
+        if (track == null) return
+        try {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+            }
+            track.flush()
+            track.stop()
+        } catch (_: Exception) {}
+        try {
+            track.release()
+        } catch (_: Exception) {}
+    }
+
+    private fun stopGenerativeStreamOnly() {
+        generativeStreamJob?.cancel()
+        generativeStreamJob = null
+        val oldTrack: AudioTrack?
+        synchronized(deckLock) {
+            oldTrack = activeAudioTrack
+            activeAudioTrack = null
+            activeGenerativeSynth = null
+        }
+        releaseAudioTrackSafely(oldTrack)
+    }
+
     @Synchronized
     private fun startDualDeckLoops(atmosphere: AtmosphereType) {
+        stopGenerativeStreamOnly()
         val repo = packRepository
         if (repo == null) {
             updateMetadataSnapshot(atmosphere, isPlaying = true)
@@ -647,8 +900,24 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
                 }
             }
             mp.setOnErrorListener { player, what, extra ->
-                Log.w("AtmosphereAudioEngine", "Loop deck error what=$what extra=$extra for ${audioFile.name}")
-                try { player.reset() } catch (_: Exception) {}
+                Log.w("AtmosphereAudioEngine", "Loop deck error what=$what extra=$extra for ${audioFile.name}; releasing MediaPlayer")
+                var virtToRelease: Virtualizer? = null
+                synchronized(deckLock) {
+                    if (deckAPrimary === player) {
+                        deckAPrimary = null
+                        virtToRelease = deckAVirtualizer
+                        deckAVirtualizer = null
+                    }
+                    if (deckBSecondary === player) {
+                        deckBSecondary = null
+                        if (virtToRelease == null) {
+                            virtToRelease = deckBVirtualizer
+                        }
+                        deckBVirtualizer = null
+                    }
+                }
+                try { virtToRelease?.release() } catch (_: Throwable) {}
+                try { player.release() } catch (_: Exception) {}
                 true
             }
             mp.prepareAsync()
@@ -853,6 +1122,17 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
                         secondaryEffectPlayer = null
                     }
                 }
+                fxMp.setOnErrorListener { player, what, extra ->
+                    Log.w("AtmosphereAudioEngine", "One-shot effect error what=$what extra=$extra for ${effectFile.name}; releasing MediaPlayer")
+                    try { player.release() } catch (_: Exception) {}
+                    if (oneShotEffectPlayer === player) {
+                        oneShotEffectPlayer = null
+                    }
+                    if (secondaryEffectPlayer === player) {
+                        secondaryEffectPlayer = null
+                    }
+                    true
+                }
                 fxMp.prepareAsync()
                 if (useSecondaryChannel) {
                     secondaryEffectPlayer = fxMp
@@ -883,17 +1163,31 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
         val statuses = packRepository?.queryAllPackStatuses() ?: _snapshot.value.packStatuses
         val statusForAtm = statuses[atmosphere]
         val defaultPattern = PATTERN_LABELS[atmosphere]?.firstOrNull() ?: "Pure Music Playback"
+        val isLiveGen = atmosphere.usesLiveGenerativeEngine
         _snapshot.value = _snapshot.value.copy(
             activeAtmosphere = atmosphere,
             isPlaying = isPlaying,
-            activePackName = desc?.packName ?: "Pure Music Playback",
-            activeSourceQualityLabel = statusForAtm?.activeSourceBadge
-                ?: "44.1 kHz / 16-Bit Binaural Stereo Mastered Loops & Foley FX",
+            isGenerativeLiveEngine = isLiveGen,
+            activePackName = when {
+                atmosphere == AtmosphereType.RAINING -> "Living Rainstorm & Random Lightning"
+                atmosphere == AtmosphereType.BEACH_SIDE -> "Living Ocean Surf & Wave Sets"
+                else -> desc?.packName ?: "Pure Music Playback"
+            },
+            activeSourceQualityLabel = if (isLiveGen) {
+                "44.1 kHz Stereo • Real-Time Generative DSP (Non-Repeating)"
+            } else {
+                statusForAtm?.activeSourceBadge
+                    ?: "44.1 kHz / 16-Bit Binaural Stereo Mastered Loops & Foley FX"
+            },
             primaryLoopTitle = desc?.primaryLoopTitle ?: "Off",
             secondaryLoopTitle = desc?.secondaryLoopTitle ?: "Off",
             primaryEffectTitle = desc?.primaryEffectTitle ?: "Off",
             secondaryEffectTitle = desc?.secondaryEffectTitle ?: "Off",
-            activePatternLabel = defaultPattern,
+            activePatternLabel = if (isLiveGen && activeGenerativeSynth?.atmosphere == atmosphere) {
+                activeGenerativeSynth?.snapshotTelemetry()?.phaseLabel ?: defaultPattern
+            } else {
+                defaultPattern
+            },
             packStatuses = statuses
         )
     }
@@ -934,6 +1228,7 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
 
     @Synchronized
     fun stop() {
+        stopGenerativeStreamOnly()
         loopPrepareJob?.cancel()
         loopPrepareJob = null
         organicMicroEventsJob?.cancel()
@@ -965,7 +1260,12 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
         try {
             oldFx2?.release()
         } catch (_: Exception) {}
-        _snapshot.value = _snapshot.value.copy(isPlaying = false, crossfadeMixBoost = 0f)
+        _snapshot.value = _snapshot.value.copy(
+            isPlaying = false,
+            crossfadeMixBoost = 0f,
+            liveLightningFlashStrength = 0f,
+            liveWaveCrestEnergy = 0f
+        )
     }
 
     /**

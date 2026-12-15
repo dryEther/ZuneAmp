@@ -145,7 +145,8 @@ data class PlayHistoryEntity(
     val viewCount: Int = 1,
     val lyrics: String = "",
     val skipCount: Int = 0,
-    val lastSkippedAt: Long = 0L
+    val lastSkippedAt: Long = 0L,
+    val userRating: Float = 0f
 ) {
     fun toModel(): Track = Track(
         id = ratingKey,
@@ -168,7 +169,8 @@ data class PlayHistoryEntity(
         lastViewedAt = playedAt,
         viewCount = viewCount,
         skipCount = skipCount,
-        lastSkippedAt = lastSkippedAt
+        lastSkippedAt = lastSkippedAt,
+        userRating = userRating
     )
 }
 
@@ -212,7 +214,11 @@ data class RecentlyPlayedMetadataCacheEntity(
     val playCount: Int = 1,
     val skipCount: Int = 0,
     val lastSkippedAt: Long = 0L,
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    val fileSizeBytes: Long = 0L,
+    val filePath: String = "",
+    val languageCode: String = "",
+    val userRating: Float = 0f
 ) {
     fun toModel(): Track = Track(
         id = ratingKey,
@@ -236,7 +242,11 @@ data class RecentlyPlayedMetadataCacheEntity(
         lastViewedAt = lastPlayedAt,
         viewCount = playCount,
         skipCount = skipCount,
-        lastSkippedAt = lastSkippedAt
+        lastSkippedAt = lastSkippedAt,
+        fileSizeBytes = fileSizeBytes,
+        filePath = filePath,
+        languageCode = languageCode,
+        userRating = userRating
     )
 }
 
@@ -269,7 +279,11 @@ fun Track.toRecentlyPlayedCacheEntity(
     playCount = playCountOverride,
     skipCount = skipCount,
     lastSkippedAt = lastSkippedAt,
-    cachedAt = System.currentTimeMillis()
+    cachedAt = System.currentTimeMillis(),
+    fileSizeBytes = fileSizeBytes,
+    filePath = filePath,
+    languageCode = languageCode,
+    userRating = userRating
 )
 
 /**
@@ -345,7 +359,11 @@ data class IndexedTrackEntity(
     val lastViewedAt: Long = 0L,
     val viewCount: Int = 0,
     val skipCount: Int = 0,
-    val lastSkippedAt: Long = 0L
+    val lastSkippedAt: Long = 0L,
+    val fileSizeBytes: Long = 0L,
+    val filePath: String = "",
+    val languageCode: String = "",
+    val userRating: Float = 0f
 ) {
     fun toModel(): Track = Track(
         id = ratingKey,
@@ -369,7 +387,11 @@ data class IndexedTrackEntity(
         lastViewedAt = lastViewedAt,
         viewCount = viewCount,
         skipCount = skipCount,
-        lastSkippedAt = lastSkippedAt
+        lastSkippedAt = lastSkippedAt,
+        fileSizeBytes = fileSizeBytes,
+        filePath = filePath,
+        languageCode = languageCode,
+        userRating = userRating
     )
 }
 
@@ -396,7 +418,11 @@ fun Track.toIndexedEntity(serverId: String, sectionId: String = "1"): IndexedTra
     lastViewedAt = lastViewedAt,
     viewCount = viewCount,
     skipCount = skipCount,
-    lastSkippedAt = lastSkippedAt
+    lastSkippedAt = lastSkippedAt,
+    fileSizeBytes = fileSizeBytes,
+    filePath = filePath,
+    languageCode = languageCode,
+    userRating = userRating
 )
 
 @Entity(
@@ -420,7 +446,8 @@ data class IndexedAlbumEntity(
     val trackCount: Int,
     val genre: String,
     val addedAt: Long = 0L,
-    val lastViewedAt: Long = 0L
+    val lastViewedAt: Long = 0L,
+    val userRating: Float = 0f
 ) {
     fun toModel(): Album = Album(
         id = ratingKey,
@@ -432,7 +459,8 @@ data class IndexedAlbumEntity(
         trackCount = trackCount,
         genre = genre,
         addedAt = addedAt,
-        lastViewedAt = lastViewedAt
+        lastViewedAt = lastViewedAt,
+        userRating = userRating
     )
 }
 
@@ -447,7 +475,8 @@ fun Album.toIndexedEntity(serverId: String, sectionId: String = "1"): IndexedAlb
     trackCount = trackCount,
     genre = genre,
     addedAt = addedAt,
-    lastViewedAt = lastViewedAt
+    lastViewedAt = lastViewedAt,
+    userRating = userRating
 )
 
 @Entity(
@@ -466,7 +495,8 @@ data class IndexedArtistEntity(
     val thumbUrl: String,
     val bio: String,
     val albumCount: Int,
-    val trackCount: Int
+    val trackCount: Int,
+    val userRating: Float = 0f
 ) {
     fun toModel(): Artist = Artist(
         id = ratingKey,
@@ -475,7 +505,8 @@ data class IndexedArtistEntity(
         thumbUrl = thumbUrl,
         bio = bio,
         albumCount = albumCount,
-        trackCount = trackCount
+        trackCount = trackCount,
+        userRating = userRating
     )
 }
 
@@ -487,5 +518,6 @@ fun Artist.toIndexedEntity(serverId: String, sectionId: String = "1"): IndexedAr
     thumbUrl = thumbUrl,
     bio = bio,
     albumCount = albumCount,
-    trackCount = trackCount
+    trackCount = trackCount,
+    userRating = userRating
 )

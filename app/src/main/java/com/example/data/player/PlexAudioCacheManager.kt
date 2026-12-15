@@ -19,11 +19,16 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.RandomAccessFile
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.NoRouteToHostException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -160,6 +165,101 @@ class PlexAudioCacheManager(
         }
 
         /**
+         * Returns `true` when [error] (or its causal chain) indicates that the target server host
+         * itself is unreachable (DNS failure, refused/timed-out TCP connect, no route to host,
+         * or TLS handshake failure) so the proxy can immediately skip all remaining bitrate
+         * variants on that same dead origin instead of burning the entire probe budget.
+         */
+        fun isHostLevelNetworkFailure(error: Throwable?): Boolean {
+            var cursor = error
+            var depth = 0
+            while (cursor != null && depth < 6) {
+                when (cursor) {
+                    is ConnectException,
+                    is SocketTimeoutException,
+                    is UnknownHostException,
+                    is NoRouteToHostException,
+                    is SSLHandshakeException,
+                    is SSLException,
+                    is SocketException -> return true
+                }
+                cursor = cursor.cause
+                depth++
+            }
+            return false
+        }
+
+        /**
+         * Selects up to [maxTotal] unique proxy candidates while guaranteeing that alternate server
+         * origins (e.g. Remote WAN / Plex Relay failover hosts) are NEVER crowded out by multiple
+         * bitrate step-downs on the primary (potentially unreachable LAN) host.
+         */
+        fun selectPrioritizedProxyCandidates(
+            primaryUrl: String,
+            rawCandidates: List<String>,
+            allowTranscodeCandidates: Boolean = true,
+            maxTotal: Int = 14
+        ): List<String> {
+            val selected = ArrayList<String>(maxTotal)
+            val seen = HashSet<String>()
+            val primaryTrim = primaryUrl.trim()
+            if (primaryTrim.isNotBlank() && seen.add(primaryTrim)) {
+                selected.add(primaryTrim)
+            }
+            val primaryOrigin = extractServerOrigin(primaryTrim).lowercase()
+
+            val expandedValid = ArrayList<String>(rawCandidates.size)
+            for (cand in rawCandidates) {
+                val expanded = expandCandidateUrl(cand, primaryTrim)
+                if (expanded.isBlank() || seen.contains(expanded)) continue
+                if (!allowTranscodeCandidates && expanded.contains("/music/:/transcode/", ignoreCase = true)) {
+                    continue
+                }
+                if (seen.add(expanded)) {
+                    expandedValid.add(expanded)
+                }
+            }
+
+            // Partition into primary-origin variants vs alternate-origin failover hosts
+            val sameOrigin = ArrayList<String>()
+            val altOriginFirstPerHost = LinkedHashMap<String, String>()
+            val altOriginRemainder = ArrayList<String>()
+            for (url in expandedValid) {
+                val origin = extractServerOrigin(url).lowercase()
+                if (origin.isNotBlank() && origin != primaryOrigin) {
+                    if (!altOriginFirstPerHost.containsKey(origin)) {
+                        altOriginFirstPerHost[origin] = url
+                    } else {
+                        altOriginRemainder.add(url)
+                    }
+                } else {
+                    sameOrigin.add(url)
+                }
+            }
+
+            // Interleave: allow up to 2 primary-origin variants first (e.g. step-down bitrate),
+            // then guarantee EVERY distinct alternate server origin gets a top slot, then fill remainder.
+            val earlySameCount = minOf(2, sameOrigin.size)
+            for (i in 0 until earlySameCount) {
+                if (selected.size >= maxTotal) break
+                selected.add(sameOrigin[i])
+            }
+            for (altUrl in altOriginFirstPerHost.values) {
+                if (selected.size >= maxTotal) break
+                selected.add(altUrl)
+            }
+            for (altExtra in altOriginRemainder) {
+                if (selected.size >= maxTotal) break
+                selected.add(altExtra)
+            }
+            for (i in earlySameCount until sameOrigin.size) {
+                if (selected.size >= maxTotal) break
+                selected.add(sameOrigin[i])
+            }
+            return selected
+        }
+
+        /**
          * Produces a deterministic fingerprint for a direct Plex media URL (path without ephemeral
          * session/token query parameters) so a partial head buffer is ONLY stitched onto the exact
          * same underlying audio file.
@@ -204,6 +304,27 @@ class PlexAudioCacheManager(
             return totalPart.toLongOrNull() ?: -1L
         }
 
+        internal fun safeUriQueryParameter(uri: Uri?, key: String): String? {
+            if (uri == null || !uri.isHierarchical) return null
+            return try {
+                uri.getQueryParameter(key)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        internal fun sanitizeHeaderValue(raw: String?, fallback: String = ""): String {
+            val cleaned = raw
+                ?.trim()
+                ?.filter { it == '\t' || it in '\u0020'..'\u007e' }
+                .orEmpty()
+            return if (cleaned.isNotEmpty() && !cleaned.equals("null", ignoreCase = true)) {
+                cleaned
+            } else {
+                fallback
+            }
+        }
+
         /**
          * Builds the Plex Universal Transcoder stop URL (`/music/:/transcode/universal/stop?session=...`)
          * for a `/music/:/transcode/` stream URL so Plex immediately frees the transcoder slot when
@@ -217,10 +338,10 @@ class PlexAudioCacheManager(
             val session = Regex("[?&]session=([^&]+)").find(raw)?.groupValues?.getOrNull(1)
                 ?: Regex("[?&]X-Plex-Session-Identifier=([^&]+)").find(raw)?.groupValues?.getOrNull(1)
                 ?: return null
-            val cleanSession = session.trim()
+            val cleanSession = sanitizeHeaderValue(session)
             if (cleanSession.isBlank()) return null
-            val token = Regex("[?&]X-Plex-Token=([^&]+)").find(raw)?.groupValues?.getOrNull(1).orEmpty()
-            val clientId = Regex("[?&]X-Plex-Client-Identifier=([^&]+)").find(raw)?.groupValues?.getOrNull(1).orEmpty()
+            val token = sanitizeHeaderValue(Regex("[?&]X-Plex-Token=([^&]+)").find(raw)?.groupValues?.getOrNull(1))
+            val clientId = sanitizeHeaderValue(Regex("[?&]X-Plex-Client-Identifier=([^&]+)").find(raw)?.groupValues?.getOrNull(1))
             val tokenParam = if (token.isNotBlank()) "&X-Plex-Token=$token" else ""
             val clientParam = if (clientId.isNotBlank()) "&X-Plex-Client-Identifier=$clientId" else ""
             return cleanSession to "$origin/music/:/transcode/universal/stop?session=$cleanSession$clientParam$tokenParam"
@@ -576,15 +697,22 @@ class PlexAudioCacheManager(
         }
         scope.launch {
             try {
-                val clientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
+                val clientId = sanitizeHeaderValue(
+                    com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context),
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
+                )
+                val safeSessionId = sanitizeHeaderValue(
+                    sessionId,
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_MEDIA_SESSION_ID
+                )
                 val req = Request.Builder()
                     .url(stopUrl)
                     .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
                     .header("X-Plex-Client-Identifier", clientId)
-                    .header("X-Plex-Session-Identifier", sessionId)
+                    .header("X-Plex-Session-Identifier", safeSessionId)
                     .build()
                 sessionControlHttpClient.newCall(req).execute().use { /* best-effort release */ }
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 
@@ -1046,15 +1174,19 @@ class PlexAudioCacheManager(
     }
 
     private fun ensureIsolatedCandidateTranscodeUrl(rawUrl: String, ratingKey: String): String {
-        if (!rawUrl.contains("/music/:/transcode/", ignoreCase = true)) return rawUrl
-        val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
+        val cleanRaw = rawUrl.trim()
+        if (cleanRaw.isBlank() || !cleanRaw.contains("/music/:/transcode/", ignoreCase = true)) return cleanRaw
+        val persistentSessionId = sanitizeHeaderValue(
+            com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context),
+            com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_MEDIA_SESSION_ID
+        )
         val safeKey = ratingKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(20).ifBlank { "trk" }
         val isolatedSession = "${persistentSessionId}_cand_${safeKey}_${candidateSessionCounter.incrementAndGet()}"
-        var updated = if (rawUrl.contains("session=")) {
-            rawUrl.replace(Regex("session=[^&]+"), "session=$isolatedSession")
+        var updated = if (cleanRaw.contains("session=")) {
+            cleanRaw.replace(Regex("session=[^&]+"), "session=$isolatedSession")
         } else {
-            val sep = if (rawUrl.contains("?")) "&" else "?"
-            "$rawUrl${sep}session=$isolatedSession"
+            val sep = if (cleanRaw.contains("?")) "&" else "?"
+            "$cleanRaw${sep}session=$isolatedSession"
         }
         updated = if (updated.contains("X-Plex-Session-Identifier=")) {
             updated.replace(Regex("X-Plex-Session-Identifier=[^&]+"), "X-Plex-Session-Identifier=$isolatedSession")
@@ -1084,25 +1216,26 @@ class PlexAudioCacheManager(
         }
         val isByteZero = rangeHeader.isNullOrBlank() || rangeHeader == "bytes=0-"
         val isPrimaryTranscode = primaryUrl.contains("/music/:/transcode/", ignoreCase = true)
-        val targetCandidates = mutableListOf<String>()
-        if (primaryUrl.isNotBlank()) targetCandidates.add(primaryUrl)
-        for (cand in candidateUrls) {
-            val expanded = expandCandidateUrl(cand, primaryUrl)
-            if (expanded.isBlank() || targetCandidates.contains(expanded)) continue
-            // CRITICAL FOR DIRECT PLAY SEEKING: When ExoPlayer sends a non-zero HTTP Range request for a
-            // direct file (e.g. FLAC seek), NEVER fall back to a /music/:/transcode/ URL because Plex
-            // ignores Range headers on transcodes and returns byte-0 of a different codec, breaking seeking!
-            if (!isByteZero && !isPrimaryTranscode && expanded.contains("/music/:/transcode/", ignoreCase = true)) {
-                continue
-            }
-            targetCandidates.add(expanded)
-            if (targetCandidates.size >= 8) break
-        }
+        val allowTranscodeCandidates = isByteZero || isPrimaryTranscode
+        // CRITICAL FOR DIRECT PLAY SEEKING: When ExoPlayer sends a non-zero HTTP Range request for a
+        // direct file (e.g. FLAC seek), NEVER fall back to a /music/:/transcode/ URL because Plex
+        // ignores Range headers on transcodes and returns byte-0 of a different codec, breaking seeking!
+        val targetCandidates = selectPrioritizedProxyCandidates(
+            primaryUrl = primaryUrl,
+            rawCandidates = candidateUrls,
+            allowTranscodeCandidates = allowTranscodeCandidates,
+            maxTotal = 14
+        ).toMutableList()
         if (targetCandidates.isEmpty() && ratingKey.isNotBlank()) {
             val fresh = onResolveFreshStreamUrl?.invoke(ratingKey)
             if (!fresh.isNullOrBlank()) targetCandidates.add(fresh)
         }
         if (targetCandidates.isEmpty()) {
+            PlaybackDiagnosticsLog.record(
+                DiagnosticCategory.ROUTE,
+                "Proxy aborted: no candidate stream URLs available for track $ratingKey",
+                isError = true
+            )
             try {
                 val errResponse = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 clientSocket.getOutputStream().write(errResponse.toByteArray(Charsets.UTF_8))
@@ -1117,6 +1250,7 @@ class PlexAudioCacheManager(
         var handledWithDirectResponse = false
         var prefixWasAlreadyCompleteEof = false
         val primaryOrigin = extractServerOrigin(primaryUrl)
+        val unreachableOrigins = HashSet<String>()
         val probeBudgetStartMs = System.currentTimeMillis()
 
         val rawPartialPrefix = if (isByteZero && !noCache && ratingKey.isNotBlank() && !isPrimaryTranscode) {
@@ -1143,24 +1277,39 @@ class PlexAudioCacheManager(
             isolateTranscodeSession: Boolean = false
         ): Boolean {
             if (clientSocket.isClosed || clientSocket.isOutputShutdown) return false
+            val candidateOriginKey = extractServerOrigin(rawCandidateUrl).lowercase()
+            if (candidateOriginKey.isNotBlank() && unreachableOrigins.contains(candidateOriginKey)) {
+                // Fast-fail: this host already timed out / refused connection on an earlier attempt
+                return false
+            }
             val candidateUrl = if (isolateTranscodeSession) {
                 ensureIsolatedCandidateTranscodeUrl(rawCandidateUrl, ratingKey)
             } else {
                 rawCandidateUrl
             }
+            val safeHost = PlaybackDiagnosticsLog.extractSafeHost(candidateUrl)
             val reqStartMs = System.currentTimeMillis()
             var call: Call? = null
             try {
-                val parsedUri = try { Uri.parse(candidateUrl) } catch (_: Exception) { null }
-                val persistentClientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
-                val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
-                val clientIdentifier = parsedUri?.getQueryParameter("X-Plex-Client-Identifier")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: persistentClientId
-                val sessionIdentifier = parsedUri?.getQueryParameter("X-Plex-Session-Identifier")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: parsedUri?.getQueryParameter("session")?.takeIf { it.isNotBlank() }
-                    ?: persistentSessionId
+                val parsedUri = try { Uri.parse(candidateUrl) } catch (_: Throwable) { null }
+                val persistentClientId = sanitizeHeaderValue(
+                    com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context),
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
+                )
+                val persistentSessionId = sanitizeHeaderValue(
+                    com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context),
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_MEDIA_SESSION_ID
+                )
+                val clientIdentifier = sanitizeHeaderValue(
+                    safeUriQueryParameter(parsedUri, "X-Plex-Client-Identifier"),
+                    persistentClientId
+                )
+                val sessionIdentifier = sanitizeHeaderValue(
+                    safeUriQueryParameter(parsedUri, "X-Plex-Session-Identifier")
+                        ?: safeUriQueryParameter(parsedUri, "session"),
+                    persistentSessionId
+                )
+                val safeDeviceModel = sanitizeHeaderValue(android.os.Build.MODEL, "Android")
 
                 val reqBuilder = Request.Builder()
                     .url(candidateUrl)
@@ -1170,12 +1319,12 @@ class PlexAudioCacheManager(
                     .header("X-Plex-Playback-Session-Id", sessionIdentifier)
                     .header("X-Plex-Platform", "Android")
                     .header("X-Plex-Product", "Zune Plexamp")
-                    .header("X-Plex-Device", android.os.Build.MODEL ?: "Android")
+                    .header("X-Plex-Device", safeDeviceModel)
                     .header("Accept", "*/*")
                     .header("Accept-Encoding", "identity")
 
-                val token = parsedUri?.getQueryParameter("X-Plex-Token")
-                if (!token.isNullOrBlank()) {
+                val token = sanitizeHeaderValue(safeUriQueryParameter(parsedUri, "X-Plex-Token"))
+                if (token.isNotEmpty()) {
                     reqBuilder.header("X-Plex-Token", token)
                 }
                 if (!requestRange.isNullOrBlank()) {
@@ -1225,8 +1374,14 @@ class PlexAudioCacheManager(
                     return true
                 }
                 if (!resp.isSuccessful) {
+                    val httpCode = resp.code
                     resp.close()
                     stopPlexTranscodeSessionAsync(candidateUrl)
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.ROUTE,
+                        "Host $safeHost returned HTTP $httpCode (${ttfbMs}ms)",
+                        isError = httpCode == 401 || httpCode == 403 || httpCode >= 500
+                    )
                     return false
                 }
                 if (requireExactRangeStart != null) {
@@ -1278,17 +1433,41 @@ class PlexAudioCacheManager(
                 successfulUrl = candidateUrl
                 val candidateOrigin = extractServerOrigin(candidateUrl)
                 if (candidateOrigin.isNotBlank() && primaryOrigin.isNotBlank() && !candidateOrigin.equals(primaryOrigin, ignoreCase = true)) {
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.ROUTE,
+                        "Recovered stream via alternate route $safeHost (${ttfbMs}ms)"
+                    )
                     onCandidateRouteRecovered?.invoke(candidateOrigin)
                 }
                 return true
             } catch (e: SocketTimeoutException) {
+                if (candidateOriginKey.isNotBlank()) unreachableOrigins.add(candidateOriginKey)
                 onSlowStreamDetected?.invoke(3500L)
                 stopPlexTranscodeSessionAsync(candidateUrl)
-                Log.w(TAG, "Candidate stream timed out on slow network: $candidateUrl")
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.ROUTE,
+                    "Host $safeHost timed out; skipping remaining variants on this host",
+                    isError = true
+                )
+                Log.w(TAG, "Candidate stream timed out on slow network: $safeHost")
                 return false
             } catch (e: Exception) {
+                if (isHostLevelNetworkFailure(e) && candidateOriginKey.isNotBlank()) {
+                    unreachableOrigins.add(candidateOriginKey)
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.ROUTE,
+                        "Host $safeHost unreachable (${e.javaClass.simpleName}: ${e.message?.take(60).orEmpty()}); skipping host",
+                        isError = true
+                    )
+                } else {
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.ROUTE,
+                        "Stream attempt failed on $safeHost (${e.javaClass.simpleName})",
+                        isError = false
+                    )
+                }
                 stopPlexTranscodeSessionAsync(candidateUrl)
-                Log.w(TAG, "Candidate stream attempt failed for: $candidateUrl (${e.message})")
+                Log.w(TAG, "Candidate stream attempt failed for: $safeHost (${e.message})")
                 return false
             } finally {
                 if (activeResponse == null && call != null) {
@@ -1364,6 +1543,12 @@ class PlexAudioCacheManager(
             val bodyBis = activeBufferedStream
             if (response == null || bodyBis == null) {
                 if (!handledWithDirectResponse && !clientSocket.isClosed) {
+                    val distinctTried = targetCandidates.map { PlaybackDiagnosticsLog.extractSafeHost(it) }.distinct()
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.ROUTE,
+                        "All ${targetCandidates.size} stream candidates failed across ${distinctTried.size} host(s): ${distinctTried.take(3).joinToString(", ")}",
+                        isError = true
+                    )
                     try {
                         out.write(
                             "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1579,11 +1764,15 @@ class PlexAudioCacheManager(
      * prefetches NEVER collide with or terminate the active foreground playback session on Plex.
      */
     internal fun ensureIsolatedPrefetchTranscodeUrl(rawUrl: String, ratingKey: String): String {
-        if (!rawUrl.contains("/music/:/transcode/", ignoreCase = true)) return rawUrl
-        val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
-        val safeKey = ratingKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
+        val cleanRaw = rawUrl.trim()
+        if (cleanRaw.isBlank() || !cleanRaw.contains("/music/:/transcode/", ignoreCase = true)) return cleanRaw
+        val persistentSessionId = sanitizeHeaderValue(
+            com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context),
+            com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_MEDIA_SESSION_ID
+        )
+        val safeKey = ratingKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "trk" }
         val isolatedSession = "${persistentSessionId}_pf_${safeKey}_${prefetchSessionCounter.incrementAndGet()}"
-        var updated = rawUrl
+        var updated = cleanRaw
         updated = if (updated.contains("session=")) {
             updated.replace(Regex("session=[^&]+"), "session=$isolatedSession")
         } else {
@@ -1680,16 +1869,25 @@ class PlexAudioCacheManager(
                             val startMs = System.currentTimeMillis()
                             val isTranscodeUrl = url.contains("/music/:/transcode/", ignoreCase = true)
                             try {
-                                val parsedUri = try { Uri.parse(url) } catch (_: Exception) { null }
-                                val persistentClientId = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
-                                val persistentSessionId = com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context)
-                                val clientIdentifier = parsedUri?.getQueryParameter("X-Plex-Client-Identifier")
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: persistentClientId
-                                val sessionIdentifier = parsedUri?.getQueryParameter("X-Plex-Session-Identifier")
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: parsedUri?.getQueryParameter("session")?.takeIf { it.isNotBlank() }
-                                    ?: persistentSessionId
+                                val parsedUri = try { Uri.parse(url) } catch (_: Throwable) { null }
+                                val persistentClientId = sanitizeHeaderValue(
+                                    com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context),
+                                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
+                                )
+                                val persistentSessionId = sanitizeHeaderValue(
+                                    com.example.data.local.PlexServerStorage.getOrCreatePersistentMediaSessionId(context),
+                                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_MEDIA_SESSION_ID
+                                )
+                                val clientIdentifier = sanitizeHeaderValue(
+                                    safeUriQueryParameter(parsedUri, "X-Plex-Client-Identifier"),
+                                    persistentClientId
+                                )
+                                val sessionIdentifier = sanitizeHeaderValue(
+                                    safeUriQueryParameter(parsedUri, "X-Plex-Session-Identifier")
+                                        ?: safeUriQueryParameter(parsedUri, "session"),
+                                    persistentSessionId
+                                )
+                                val safeDeviceModel = sanitizeHeaderValue(android.os.Build.MODEL, "Android")
 
                                 val reqBuilder = Request.Builder()
                                     .url(url)
@@ -1700,11 +1898,11 @@ class PlexAudioCacheManager(
                                     .header("X-Plex-Playback-Session-Id", sessionIdentifier)
                                     .header("X-Plex-Platform", "Android")
                                     .header("X-Plex-Product", "Zune Plexamp")
-                                    .header("X-Plex-Device", android.os.Build.MODEL ?: "Android")
+                                    .header("X-Plex-Device", safeDeviceModel)
                                     .header("Accept", "*/*")
                                     .header("Accept-Encoding", "identity")
-                                val token = parsedUri?.getQueryParameter("X-Plex-Token")
-                                if (!token.isNullOrBlank()) {
+                                val token = sanitizeHeaderValue(safeUriQueryParameter(parsedUri, "X-Plex-Token"))
+                                if (token.isNotEmpty()) {
                                     reqBuilder.header("X-Plex-Token", token)
                                 }
                                 if (isPartialPrefetch && !isTranscodeUrl) {

@@ -49,8 +49,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -62,6 +64,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.player.AudioTransientSnapshot
+import com.example.data.player.LiveAudioTransientBus
 import com.example.model.AppSkinMode
 import com.example.model.ProgressBarStyle
 import com.example.ui.theme.PlexGold
@@ -230,8 +234,9 @@ fun ZuneSmoothProgressBar(
     var anchorPositionMs by remember { mutableLongStateOf(positionMs.coerceIn(0L, safeDuration)) }
     var anchorRealtimeMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
 
-    // Continuous wave phase for Pixel Wavy style (read ONLY in Draw phase)
-    var wavePhase by remember { mutableFloatStateOf(0f) }
+    // Keyframe & audio-transient physics engine for WAVY style (read ONLY in Draw phase)
+    val wavyEngine = remember(trackKey) { WavyKeyframeEngine() }
+    var wavyDrawTick by remember { mutableLongStateOf(0L) }
 
     // Reset settle state when track changes
     LaunchedEffect(trackKey) {
@@ -240,6 +245,8 @@ fun ZuneSmoothProgressBar(
         anchorPositionMs = positionMs.coerceIn(0L, safeDuration)
         anchorRealtimeMs = SystemClock.elapsedRealtime()
         interpolatedPositionMs = anchorPositionMs
+        wavyEngine.reset()
+        wavyDrawTick = 0L
     }
 
     // Re-anchor when positionMs updates from player manager
@@ -266,34 +273,71 @@ fun ZuneSmoothProgressBar(
         }
     }
 
-    // Energy-efficient frame loop — updates state consumed exclusively inside drawWithCache
-    LaunchedEffect(isPlaying, isBuffering, isScrubbing, style, safeDuration) {
-        if (!isPlaying || isBuffering) return@LaunchedEffect
-        var lastRealtimeMs = SystemClock.elapsedRealtime()
-        val frameDelayMs = if (style == ProgressBarStyle.WAVY) 180L else 500L
-        val minPositionStepMs = if (style == ProgressBarStyle.WAVY) 150L else 350L
-        while (true) {
-            val now = SystemClock.elapsedRealtime()
-            val dtSeconds = ((now - lastRealtimeMs) / 1000f).coerceIn(0.01f, 0.60f)
-            lastRealtimeMs = now
+    // Frame loop: VSYNC 60/120fps for WAVY (GPU DrawScope only), low-power cadence for other styles
+    LaunchedEffect(isPlaying, isBuffering, isScrubbing, style, safeDuration, trackKey) {
+        if (style == ProgressBarStyle.WAVY) {
+            val activePlayback = isPlaying && !isBuffering
+            if (!activePlayback && !isScrubbing && wavyEngine.isSettled) return@LaunchedEffect
+            var lastFrameNanos = 0L
+            while (true) {
+                withFrameNanos { frameNanos ->
+                    val dtSec = if (lastFrameNanos == 0L) {
+                        0.016f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.065f)
+                    }
+                    lastFrameNanos = frameNanos
 
-            if (style == ProgressBarStyle.WAVY) {
-                wavePhase = (wavePhase + dtSeconds * 3.2f) % (2f * PI.toFloat())
-            }
+                    val liveTransient = if (activePlayback) {
+                        LiveAudioTransientBus.readFresh()
+                    } else {
+                        AudioTransientSnapshot()
+                    }
+                    wavyEngine.step(
+                        dtSec = dtSec,
+                        isPlaying = activePlayback,
+                        isScrubbing = isScrubbing,
+                        snapshot = liveTransient,
+                        fallbackBands = currentVisualizerBands
+                    )
+                    wavyDrawTick = frameNanos
 
-            if (!isScrubbing) {
-                val targetPos = if (settledFraction >= 0f && (now - settledRealtimeMs) < 3500L) {
-                    val baseMs = (settledFraction * safeDuration).toLong()
-                    (baseMs + (now - settledRealtimeMs)).coerceIn(0L, safeDuration)
-                } else {
-                    val elapsedSinceAnchor = (now - anchorRealtimeMs).coerceAtLeast(0L)
-                    (anchorPositionMs + elapsedSinceAnchor).coerceIn(0L, safeDuration)
+                    if (activePlayback && !isScrubbing) {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val targetPos = if (settledFraction >= 0f && (nowMs - settledRealtimeMs) < 3500L) {
+                            val baseMs = (settledFraction * safeDuration).toLong()
+                            (baseMs + (nowMs - settledRealtimeMs)).coerceIn(0L, safeDuration)
+                        } else {
+                            val elapsedSinceAnchor = (nowMs - anchorRealtimeMs).coerceAtLeast(0L)
+                            (anchorPositionMs + elapsedSinceAnchor).coerceIn(0L, safeDuration)
+                        }
+                        if (abs(targetPos - interpolatedPositionMs) >= 45L) {
+                            interpolatedPositionMs = targetPos
+                        }
+                    }
                 }
-                if (abs(targetPos - interpolatedPositionMs) >= minPositionStepMs) {
-                    interpolatedPositionMs = targetPos
+                if (!activePlayback && !isScrubbing && wavyEngine.isSettled) {
+                    break
                 }
             }
-            kotlinx.coroutines.delay(frameDelayMs)
+        } else {
+            if (!isPlaying || isBuffering) return@LaunchedEffect
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                if (!isScrubbing) {
+                    val targetPos = if (settledFraction >= 0f && (now - settledRealtimeMs) < 3500L) {
+                        val baseMs = (settledFraction * safeDuration).toLong()
+                        (baseMs + (now - settledRealtimeMs)).coerceIn(0L, safeDuration)
+                    } else {
+                        val elapsedSinceAnchor = (now - anchorRealtimeMs).coerceAtLeast(0L)
+                        (anchorPositionMs + elapsedSinceAnchor).coerceIn(0L, safeDuration)
+                    }
+                    if (abs(targetPos - interpolatedPositionMs) >= 350L) {
+                        interpolatedPositionMs = targetPos
+                    }
+                }
+                kotlinx.coroutines.delay(500L)
+            }
         }
     }
 
@@ -326,22 +370,11 @@ fun ZuneSmoothProgressBar(
         }
     }
 
-    // Smooth visual animations for thumb scale and Pixel wave amplitude (read inside DrawScope)
+    // Smooth visual animation for thumb scale (read inside DrawScope)
     val scrubScaleState = animateFloatAsState(
         targetValue = if (isScrubbing) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "scrub_scale"
-    )
-
-    val waveAmplitudeState = animateFloatAsState(
-        targetValue = when {
-            style != ProgressBarStyle.WAVY -> 0f
-            isScrubbing -> 1.15f
-            isPlaying && !isBuffering -> 1.0f
-            else -> 0.0f
-        },
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "wave_amplitude"
     )
 
     val activeSkinMode = ZuneThemeColorController.activeSkinMode
@@ -375,8 +408,9 @@ fun ZuneSmoothProgressBar(
         }
     }
 
-    // Reusable Path instance so WAVY mode allocates zero objects during 60/120fps drawing
+    // Reusable Path instances so WAVY mode allocates zero objects during 60/120fps drawing
     val reusableWavePath = remember { Path() }
+    val reusableHarmonicPath = remember { Path() }
 
     val density = LocalDensity.current
     val horizontalPadPx = with(density) { 10.dp.toPx() }
@@ -388,8 +422,8 @@ fun ZuneSmoothProgressBar(
                 .fillMaxWidth()
                 .height(48.dp)
                 .graphicsLayer {
-                    // Dedicated hardware RenderNode layer isolates 60/120fps draw invalidations
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    // Use Compose's automatic RenderNode layer without forcing an extra offscreen FBO
+                    compositingStrategy = CompositingStrategy.Auto
                 }
                 .semantics(mergeDescendants = true) {
                     progressBarRangeInfo = ProgressBarRangeInfo(
@@ -452,6 +486,20 @@ fun ZuneSmoothProgressBar(
                             startX = leftX,
                             endX = rightX
                         )
+                        val harmonicBrush = Brush.horizontalGradient(
+                            colors = listOf(
+                                glowColor.copy(alpha = 0.62f),
+                                primaryColor.copy(alpha = 0.48f),
+                                cyanColor.copy(alpha = 0.68f)
+                            ),
+                            startX = leftX,
+                            endX = rightX
+                        )
+                        val transientSheenBrush = Brush.horizontalGradient(
+                            colors = listOf(primaryColor, goldColor, cyanColor),
+                            startX = leftX,
+                            endX = rightX
+                        )
 
                         val baseSimpleStrokePx = 4.dp.toPx()
                         val extraSimpleStrokePx = 2.5.dp.toPx()
@@ -460,20 +508,24 @@ fun ZuneSmoothProgressBar(
                         val extraThumbRadiusPx = 3.5.dp.toPx()
                         val innerThumbInsetPx = 2.5.dp.toPx()
 
-                        val maxWaveBaseAmpPx = 5.5.dp.toPx()
+                        val maxWaveBaseAmpPx = 5.4.dp.toPx()
+                        val maxWaveClampPx = (size.height * 0.41f).coerceAtLeast(8.dp.toPx())
                         val wavelengthPx = 28.dp.toPx()
-                        val baseWaveStrokePx = 3.5.dp.toPx()
-                        val extraWaveStrokePx = 1.2.dp.toPx()
+                        val baseWaveStrokePx = 3.4.dp.toPx()
+                        val extraWaveStrokePx = 1.25.dp.toPx()
+                        val harmonicStrokePx = 2.0.dp.toPx()
                         val thumbGapPx = 7.dp.toPx()
                         val unplayedWaveStrokePx = 3.dp.toPx()
-                        val waveStepPx = 3.dp.toPx().coerceAtLeast(2.5f)
-                        val edgeTaperPx = 12.dp.toPx()
-                        val waveGlowAddPx = 5.dp.toPx()
+                        val waveStepPx = 2.6.dp.toPx().coerceAtLeast(2.2f)
+                        val edgeTaperPx = 15.dp.toPx()
+                        val waveGlowAddPx = 5.2.dp.toPx()
                         val basePillWidthPx = 4.5.dp.toPx()
                         val extraPillWidthPx = 2.5.dp.toPx()
                         val basePillHeightPx = 18.dp.toPx()
                         val extraPillHeightPx = 7.dp.toPx()
-                        val pillHaloAddPx = 6.dp.toPx()
+                        val pillPulseHeightPx = 3.2.dp.toPx()
+                        val pillHaloAddPx = 6.5.dp.toPx()
+                        val sparkMaxRadiusPx = 6.dp.toPx()
 
                         val barCount = frequencySamples.size
                         val slotWidth = trackWidth / barCount.toFloat()
@@ -545,9 +597,18 @@ fun ZuneSmoothProgressBar(
                                 }
 
                                 ProgressBarStyle.WAVY -> {
-                                    val waveAmp = maxWaveBaseAmpPx * waveAmplitudeState.value
-                                    val currentPhase = wavePhase
-                                    val strokePx = baseWaveStrokePx + scrubScale * extraWaveStrokePx
+                                    // Subscribe GPU draw pass only to 60/120fps VSYNC ticks (zero recompositions)
+                                    @Suppress("UNUSED_VARIABLE")
+                                    val frameTick = wavyDrawTick
+
+                                    val engageAmp = wavyEngine.engageAmplitude
+                                    val transientLvl = wavyEngine.smoothedTransient
+                                    val rmsLvl = wavyEngine.smoothedRms
+                                    val bassLvl = wavyEngine.smoothedBass
+                                    val pillPulse = wavyEngine.playheadPulseValue
+                                    val strokePx = baseWaveStrokePx +
+                                        scrubScale * extraWaveStrokePx +
+                                        transientLvl * 0.65f
 
                                     val unplayedStartX = (playheadX + thumbGapPx).coerceAtMost(rightX)
                                     if (unplayedStartX < rightX) {
@@ -558,11 +619,22 @@ fun ZuneSmoothProgressBar(
                                             strokeWidth = unplayedWaveStrokePx,
                                             cap = StrokeCap.Round
                                         )
+                                        // Subtle kinetic light bleed ahead of the playhead on strong beats
+                                        if (pillPulse > 0.04f) {
+                                            val bleedEndX = (unplayedStartX + (rightX - unplayedStartX).coerceAtMost(24.dp.toPx() * pillPulse))
+                                            drawLine(
+                                                color = glowColor.copy(alpha = 0.24f * pillPulse),
+                                                start = Offset(unplayedStartX, centerY),
+                                                end = Offset(bleedEndX, centerY),
+                                                strokeWidth = unplayedWaveStrokePx + 1.5f,
+                                                cap = StrokeCap.Round
+                                            )
+                                        }
                                     }
 
                                     val playedEndX = (playheadX - thumbGapPx * 0.6f).coerceAtLeast(leftX)
                                     if (playedEndX > leftX + 1f) {
-                                        if (waveAmp <= 0.4f) {
+                                        if (engageAmp <= 0.015f) {
                                             drawLine(
                                                 brush = activeBrush,
                                                 start = Offset(leftX, centerY),
@@ -571,52 +643,160 @@ fun ZuneSmoothProgressBar(
                                                 cap = StrokeCap.Round
                                             )
                                         } else {
+                                            // Build C1-continuous quadratic Bézier midpoint splines (zero per-frame allocations)
                                             reusableWavePath.reset()
-                                            var x = leftX
-                                            var isFirst = true
-                                            while (x <= playedEndX) {
-                                                val distFromStart = (x - leftX).coerceAtLeast(0f)
-                                                val distFromEnd = (playedEndX - x).coerceAtLeast(0f)
-                                                val taper = (minOf(distFromStart, distFromEnd) / edgeTaperPx).coerceIn(0.15f, 1f)
-                                                val angle = ((x - leftX) / wavelengthPx) * (2f * PI.toFloat()) - currentPhase
-                                                val y = centerY + sin(angle) * waveAmp * taper
-                                                if (isFirst) {
-                                                    reusableWavePath.moveTo(x, y)
-                                                    isFirst = false
-                                                } else {
-                                                    reusableWavePath.lineTo(x, y)
-                                                }
+                                            reusableHarmonicPath.reset()
+
+                                            val firstPrimaryY = centerY + wavyEngine.evaluatePrimaryOffsetPx(
+                                                x = leftX,
+                                                leftX = leftX,
+                                                playedEndX = playedEndX,
+                                                wavelengthPx = wavelengthPx,
+                                                baseMaxAmpPx = maxWaveBaseAmpPx,
+                                                edgeTaperPx = edgeTaperPx
+                                            ).coerceIn(-maxWaveClampPx, maxWaveClampPx)
+                                            val firstGhostY = centerY + wavyEngine.evaluateHarmonicGhostOffsetPx(
+                                                x = leftX,
+                                                leftX = leftX,
+                                                playedEndX = playedEndX,
+                                                wavelengthPx = wavelengthPx,
+                                                baseMaxAmpPx = maxWaveBaseAmpPx,
+                                                edgeTaperPx = edgeTaperPx
+                                            ).coerceIn(-maxWaveClampPx, maxWaveClampPx)
+
+                                            reusableWavePath.moveTo(leftX, firstPrimaryY)
+                                            reusableHarmonicPath.moveTo(leftX, firstGhostY)
+
+                                            var prevX = leftX
+                                            var prevPrimaryY = firstPrimaryY
+                                            var prevGhostY = firstGhostY
+                                            var x = leftX + waveStepPx
+                                            while (x < playedEndX) {
+                                                val pY = centerY + wavyEngine.evaluatePrimaryOffsetPx(
+                                                    x = x,
+                                                    leftX = leftX,
+                                                    playedEndX = playedEndX,
+                                                    wavelengthPx = wavelengthPx,
+                                                    baseMaxAmpPx = maxWaveBaseAmpPx,
+                                                    edgeTaperPx = edgeTaperPx
+                                                ).coerceIn(-maxWaveClampPx, maxWaveClampPx)
+                                                val gY = centerY + wavyEngine.evaluateHarmonicGhostOffsetPx(
+                                                    x = x,
+                                                    leftX = leftX,
+                                                    playedEndX = playedEndX,
+                                                    wavelengthPx = wavelengthPx,
+                                                    baseMaxAmpPx = maxWaveBaseAmpPx,
+                                                    edgeTaperPx = edgeTaperPx
+                                                ).coerceIn(-maxWaveClampPx, maxWaveClampPx)
+
+                                                val midX = (prevX + x) * 0.5f
+                                                reusableWavePath.quadraticTo(prevX, prevPrimaryY, midX, (prevPrimaryY + pY) * 0.5f)
+                                                reusableHarmonicPath.quadraticTo(prevX, prevGhostY, midX, (prevGhostY + gY) * 0.5f)
+
+                                                prevX = x
+                                                prevPrimaryY = pY
+                                                prevGhostY = gY
                                                 x += waveStepPx
                                             }
-                                            val finalAngle = ((playedEndX - leftX) / wavelengthPx) * (2f * PI.toFloat()) - currentPhase
-                                            val finalY = centerY + sin(finalAngle) * waveAmp * 0.25f
-                                            reusableWavePath.lineTo(playedEndX, finalY)
+                                            // Smoothly land on playedEndX (raised-cosine taper returns cleanly to centerY)
+                                            reusableWavePath.quadraticTo(prevX, prevPrimaryY, playedEndX, centerY)
+                                            reusableHarmonicPath.quadraticTo(prevX, prevGhostY, playedEndX, centerY)
 
+                                            // 1. Luminous secondary harmonic ghost trail driven by bass & transients
+                                            val ghostAlpha = ((0.14f + bassLvl * 0.16f + transientLvl * 0.22f) * engageAmp.coerceIn(0f, 1f))
+                                                .coerceIn(0f, 0.48f)
+                                            if (ghostAlpha > 0.02f) {
+                                                drawPath(
+                                                    path = reusableHarmonicPath,
+                                                    brush = harmonicBrush,
+                                                    style = Stroke(
+                                                        width = harmonicStrokePx + transientLvl * 1.1f,
+                                                        cap = StrokeCap.Round,
+                                                        join = StrokeJoin.Round
+                                                    ),
+                                                    alpha = ghostAlpha
+                                                )
+                                            }
+
+                                            // 2. Dynamic transient-reactive bloom glow behind primary wave
+                                            val glowWidth = strokePx + waveGlowAddPx * (0.85f + rmsLvl * 0.35f + transientLvl * 0.70f)
+                                            val glowAlpha = (0.18f + rmsLvl * 0.09f + transientLvl * 0.22f + scrubScale * 0.10f)
+                                                .coerceIn(0.14f, 0.54f)
                                             drawPath(
                                                 path = reusableWavePath,
                                                 brush = activeBrush,
-                                                style = Stroke(width = strokePx + waveGlowAddPx, cap = StrokeCap.Round),
-                                                alpha = 0.22f
+                                                style = Stroke(
+                                                    width = glowWidth,
+                                                    cap = StrokeCap.Round,
+                                                    join = StrokeJoin.Round
+                                                ),
+                                                alpha = glowAlpha
                                             )
+
+                                            // 3. Primary razor-smooth Bézier gradient wave
                                             drawPath(
                                                 path = reusableWavePath,
                                                 brush = activeBrush,
-                                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                                style = Stroke(
+                                                    width = strokePx,
+                                                    cap = StrokeCap.Round,
+                                                    join = StrokeJoin.Round
+                                                )
                                             )
+
+                                            // 4. Crisp transient crest highlight sheen on sharp audio attacks
+                                            val sheenAlpha = (transientLvl * 0.54f).coerceIn(0f, 0.56f)
+                                            if (sheenAlpha > 0.03f) {
+                                                drawPath(
+                                                    path = reusableWavePath,
+                                                    brush = transientSheenBrush,
+                                                    style = Stroke(
+                                                        width = (strokePx * 0.72f).coerceAtLeast(1.8f),
+                                                        cap = StrokeCap.Round,
+                                                        join = StrokeJoin.Round
+                                                    ),
+                                                    alpha = sheenAlpha
+                                                )
+                                            }
+
+                                            // 5. Traveling transient ripple crest glow riding the strongest active beat packet
+                                            val leadNormX = wavyEngine.leadRippleNormX
+                                            val leadEnergy = wavyEngine.leadRippleEnergy
+                                            if (leadNormX in 0.05f..0.96f && leadEnergy > 0.08f && (playedEndX - leftX) > edgeTaperPx * 1.5f) {
+                                                val sparkX = leftX + (playedEndX - leftX) * leadNormX
+                                                val sparkY = centerY + wavyEngine.evaluatePrimaryOffsetPx(
+                                                    x = sparkX,
+                                                    leftX = leftX,
+                                                    playedEndX = playedEndX,
+                                                    wavelengthPx = wavelengthPx,
+                                                    baseMaxAmpPx = maxWaveBaseAmpPx,
+                                                    edgeTaperPx = edgeTaperPx
+                                                ).coerceIn(-maxWaveClampPx, maxWaveClampPx)
+                                                val sparkTint = lerp(goldColor, cyanColor, wavyEngine.leadRippleSparkle)
+                                                drawCircle(
+                                                    color = sparkTint.copy(alpha = (0.34f * leadEnergy).coerceIn(0f, 0.42f)),
+                                                    radius = sparkMaxRadiusPx * (0.55f + leadEnergy * 0.65f),
+                                                    center = Offset(sparkX, sparkY)
+                                                )
+                                            }
                                         }
                                     }
 
-                                    val pillWidth = basePillWidthPx + scrubScale * extraPillWidthPx
-                                    val pillHeight = basePillHeightPx + scrubScale * extraPillHeightPx
-                                    if (scrubScale > 0.01f) {
+                                    // 6. Living playhead pill (breathes subtly on transient hits + expands on scrub)
+                                    val pillWidth = basePillWidthPx + scrubScale * extraPillWidthPx + pillPulse * 0.9f
+                                    val pillHeight = basePillHeightPx + scrubScale * extraPillHeightPx + pillPulse * pillPulseHeightPx
+                                    val haloStrength = maxOf(scrubScale, pillPulse * 0.85f)
+                                    if (haloStrength > 0.02f) {
+                                        val haloPad = pillHaloAddPx * (0.65f + haloStrength * 0.55f)
+                                        val haloColor = lerp(glowColor, cyanColor, pillPulse * 0.35f)
                                         drawRoundRect(
-                                            color = glowColor.copy(alpha = 0.35f * scrubScale),
+                                            color = haloColor.copy(alpha = (0.36f * haloStrength).coerceIn(0f, 0.44f)),
                                             topLeft = Offset(
-                                                playheadX - (pillWidth + pillHaloAddPx) / 2f,
-                                                centerY - (pillHeight + pillHaloAddPx) / 2f
+                                                playheadX - (pillWidth + haloPad) / 2f,
+                                                centerY - (pillHeight + haloPad) / 2f
                                             ),
-                                            size = Size(pillWidth + pillHaloAddPx, pillHeight + pillHaloAddPx),
-                                            cornerRadius = CornerRadius(pillWidth, pillWidth)
+                                            size = Size(pillWidth + haloPad, pillHeight + haloPad),
+                                            cornerRadius = CornerRadius(pillWidth + haloPad * 0.5f, pillWidth + haloPad * 0.5f)
                                         )
                                     }
                                     drawRoundRect(
@@ -894,20 +1074,53 @@ private fun ProgressBarMiniPreview(
                     strokeWidth = 2.5.dp.toPx(),
                     cap = StrokeCap.Round
                 )
-                previewPath.reset()
-                val amp = 4.dp.toPx()
+                val endX = splitX - 3.dp.toPx()
+                val amp = 4.2.dp.toPx()
                 val waveLen = 14.dp.toPx()
+                val taperPx = 7.dp.toPx()
+
+                // Secondary harmonic ghost preview
+                previewPath.reset()
+                var gx = 4f
+                var prevGx = gx
+                var prevGy = midY
+                previewPath.moveTo(gx, midY)
+                gx += 2f
+                while (gx < endX) {
+                    val taper = WavyKeyframeEngine.raisedCosineEdgeTaper(gx, 4f, endX, taperPx)
+                    val gy = midY + sin(((gx - 4f) / (waveLen * 1.18f)) * (2f * PI.toFloat()) - 0.9f) * amp * 0.72f * taper
+                    previewPath.quadraticTo(prevGx, prevGy, (prevGx + gx) * 0.5f, (prevGy + gy) * 0.5f)
+                    prevGx = gx
+                    prevGy = gy
+                    gx += 2f
+                }
+                previewPath.quadraticTo(prevGx, prevGy, endX, midY)
+                drawPath(
+                    path = previewPath,
+                    color = accentColor.copy(alpha = if (isSelected) 0.38f else 0.22f),
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+
+                // Primary smooth Bézier preview wave
+                previewPath.reset()
                 var x = 4f
+                var prevX = x
+                var prevY = midY
                 previewPath.moveTo(x, midY)
-                while (x <= splitX - 3.dp.toPx()) {
-                    val y = midY + sin(((x - 4f) / waveLen) * (2f * PI.toFloat())) * amp
-                    previewPath.lineTo(x, y)
+                x += 2f
+                while (x < endX) {
+                    val taper = WavyKeyframeEngine.raisedCosineEdgeTaper(x, 4f, endX, taperPx)
+                    val y = midY + sin(((x - 4f) / waveLen) * (2f * PI.toFloat())) * amp * taper
+                    previewPath.quadraticTo(prevX, prevY, (prevX + x) * 0.5f, (prevY + y) * 0.5f)
+                    prevX = x
+                    prevY = y
                     x += 2f
                 }
+                previewPath.quadraticTo(prevX, prevY, endX, midY)
                 drawPath(
                     path = previewPath,
                     brush = Brush.horizontalGradient(listOf(activeColor, accentColor)),
-                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawRoundRect(
                     color = ZuneWhite,

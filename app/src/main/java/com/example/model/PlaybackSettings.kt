@@ -1,6 +1,7 @@
 package com.example.model
 
 import androidx.compose.runtime.Immutable
+import com.example.data.player.ReplayGainMode
 
 /**
  * Defines the switchable visual & acoustic skin modes of the player.
@@ -51,11 +52,12 @@ enum class AtmosphereType(
 ) {
     NONE("none", "none", "pure music playback", "Off", 0f, "Crisp Focus", linkedSkin = null, iconEmoji = "🎵"),
 
-    // ZuneAmp Classic Nature Atmospheres
-    RAINING("raining", "raining", "rain with dynamic lightning & thunder", "Rain", 14f, "Rain Mist Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌧️"),
-    BEACH_SIDE("beach", "beach side", "ocean waves with tidal swell", "Beach", 10f, "Tidal Haze Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌊"),
-    FIREPLACE("fireplace", "fireplace", "crackling hearth with ember sparks", "Fire", 8.5f, "Hearth Bokeh Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🔥"),
-    NIGHT_FOREST("forest", "night forest", "crickets & wind with firefly aura", "Forest", 12f, "Canopy Mist Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌲"),
+    // ZuneAmp Classic Live Generative Nature Atmospheres (curated for seamless music blending)
+    RAINING("raining", "raining", "living rainstorm with dynamic swells & random lightning", "Rain", 14f, "Rain Mist Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌧️"),
+    BEACH_SIDE("beach", "beach side", "living ocean surf with wave sets, foam & sea breeze", "Beach", 10f, "Tidal Haze Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌊"),
+    // Legacy enum entries retained only for serialization backward-compatibility; excluded from Classic UI
+    FIREPLACE("fireplace", "fireplace", "legacy hearth", "Fire", 8.5f, "Hearth Bokeh Blur", linkedSkin = null, iconEmoji = "🔥"),
+    NIGHT_FOREST("forest", "night forest", "legacy forest", "Forest", 12f, "Canopy Mist Blur", linkedSkin = null, iconEmoji = "🌲"),
 
     // DuneAmp Arrakis 3D Binaural Atmospheres
     CORIOLIS_SPICE_STORM(
@@ -101,10 +103,12 @@ enum class AtmosphereType(
 
     /**
      * Maps this atmosphere to its counterpart when switching between [AppSkinMode.ZUNE_CLASSIC]
-     * and [AppSkinMode.DUNE_ARRAKIS] so skin-linked atmospheres stay strictly paired with their skin.
+     * and [AppSkinMode.DUNE_ARRAKIS] so skin-linked atmospheres stay strictly paired with their skin,
+     * and retires legacy Classic Fire/Forest selections cleanly.
      */
     fun mapToSkin(targetSkin: AppSkinMode): AtmosphereType {
-        if (this == NONE || this.linkedSkin == targetSkin) return this
+        if (this == NONE) return NONE
+        if (this.linkedSkin == targetSkin) return this
         return when (targetSkin) {
             AppSkinMode.DUNE_ARRAKIS -> when (this) {
                 RAINING -> CORIOLIS_SPICE_STORM
@@ -114,18 +118,22 @@ enum class AtmosphereType(
                 else -> this
             }
             AppSkinMode.ZUNE_CLASSIC -> when (this) {
-                CORIOLIS_SPICE_STORM -> RAINING
-                SIETCH_WATER_CAVERN -> BEACH_SIDE
-                THUMPER_SHAI_HULUD -> FIREPLACE
-                ORNITHOPTER_COCKPIT -> NIGHT_FOREST
+                CORIOLIS_SPICE_STORM, THUMPER_SHAI_HULUD -> RAINING
+                SIETCH_WATER_CAVERN, ORNITHOPTER_COCKPIT -> BEACH_SIDE
+                FIREPLACE, NIGHT_FOREST -> NONE
                 else -> this
             }
         }
     }
 
+    val usesLiveGenerativeEngine: Boolean
+        get() = this == RAINING || this == BEACH_SIDE
+
     companion object {
         /**
-         * Returns [NONE] plus the 4 atmospheres strictly linked to [skinMode].
+         * Returns [NONE] plus the curated atmospheres strictly linked to [skinMode].
+         * In [AppSkinMode.ZUNE_CLASSIC], only [RAINING] and [BEACH_SIDE] are offered because
+         * water-based broadband atmospheres blend naturally with every genre of music.
          */
         fun entriesForSkin(skinMode: AppSkinMode): List<AtmosphereType> {
             return entries.filter { it == NONE || it.linkedSkin == skinMode }
@@ -670,7 +678,9 @@ data class PlaybackSettings(
     val activeSkinMode: AppSkinMode = AppSkinMode.ZUNE_CLASSIC,
     val installedSkinPackIds: Set<String> = emptySet(),
     val parametricEq: ParametricEqConfig = ParametricEqConfig(),
-    val zuneEffectLevel: Int = 0 // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
+    val zuneEffectLevel: Int = 0, // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
+    val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
+    val autoEqPerDeviceEnabled: Boolean = false
 ) {
     val zuneEffectEnabled: Boolean
         get() = zuneEffectLevel > 0

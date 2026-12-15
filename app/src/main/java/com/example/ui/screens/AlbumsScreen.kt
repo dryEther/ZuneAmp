@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -199,6 +200,7 @@ fun AlbumsScreen(
     albums: List<Album>,
     recentlyAddedAlbums: List<Album> = emptyList(),
     onAlbumSelected: (Album) -> Unit,
+    onArtistSelected: ((Album) -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -445,7 +447,8 @@ fun AlbumsScreen(
                         AlbumGridTile(
                             album = album,
                             showAddedBadge = false,
-                            onClick = { onAlbumSelected(album) }
+                            onClick = { onAlbumSelected(album) },
+                            onArtistClick = onArtistSelected?.let { openArtist -> { openArtist(album) } }
                         )
                     }
                 }
@@ -457,7 +460,8 @@ fun AlbumsScreen(
                     AlbumGridTile(
                         album = album,
                         showAddedBadge = sortMode == "recent_added",
-                        onClick = { onAlbumSelected(album) }
+                        onClick = { onAlbumSelected(album) },
+                        onArtistClick = onArtistSelected?.let { openArtist -> { openArtist(album) } }
                     )
                 }
             }
@@ -511,7 +515,8 @@ fun AlbumsScreen(
 fun AlbumGridTile(
     album: Album,
     showAddedBadge: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onArtistClick: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -588,7 +593,18 @@ fun AlbumGridTile(
             style = MaterialTheme.typography.bodySmall,
             color = ZuneTextSecondary,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .then(
+                    if (onArtistClick != null && album.artist.isNotBlank()) {
+                        Modifier.clickable { onArtistClick() }
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(vertical = 2.dp)
+                .testTag("album_tile_artist_${album.id}")
         )
 
         Text(

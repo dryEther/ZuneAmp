@@ -738,17 +738,20 @@ class ExampleUnitTest {
         val backdropModeBlur = when (com.example.ui.screens.ZuneNowPlayingMode.BACKDROP) {
             com.example.ui.screens.ZuneNowPlayingMode.BACKDROP -> 12f
             com.example.ui.screens.ZuneNowPlayingMode.COVER -> 20f
-            com.example.ui.screens.ZuneNowPlayingMode.LYRICS -> 28f
+            com.example.ui.screens.ZuneNowPlayingMode.LYRICS,
+            com.example.ui.screens.ZuneNowPlayingMode.VIDEO -> 28f
         }
         val coverModeBlur = when (com.example.ui.screens.ZuneNowPlayingMode.COVER) {
             com.example.ui.screens.ZuneNowPlayingMode.BACKDROP -> 12f
             com.example.ui.screens.ZuneNowPlayingMode.COVER -> 20f
-            com.example.ui.screens.ZuneNowPlayingMode.LYRICS -> 28f
+            com.example.ui.screens.ZuneNowPlayingMode.LYRICS,
+            com.example.ui.screens.ZuneNowPlayingMode.VIDEO -> 28f
         }
         val lyricsModeBlur = when (com.example.ui.screens.ZuneNowPlayingMode.LYRICS) {
             com.example.ui.screens.ZuneNowPlayingMode.BACKDROP -> 12f
             com.example.ui.screens.ZuneNowPlayingMode.COVER -> 20f
-            com.example.ui.screens.ZuneNowPlayingMode.LYRICS -> 28f
+            com.example.ui.screens.ZuneNowPlayingMode.LYRICS,
+            com.example.ui.screens.ZuneNowPlayingMode.VIDEO -> 28f
         }
         assertEquals(12f, backdropModeBlur, 0.01f)
         assertEquals(20f, coverModeBlur, 0.01f)

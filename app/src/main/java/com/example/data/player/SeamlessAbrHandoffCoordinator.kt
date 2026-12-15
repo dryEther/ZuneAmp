@@ -3,14 +3,21 @@ package com.example.data.player
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import android.os.Handler
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import com.example.model.AbrTransitionPhase
 import com.example.model.AbrTransitionState
 import com.example.model.AudioQualityTier
@@ -48,6 +55,7 @@ class SeamlessAbrHandoffCoordinator(
         private const val STANDBY_PREPARE_TIMEOUT_MS = 7_500L
         private const val CROSSFADE_STEPS = 10
         private const val CROSSFADE_STEP_MS = 16L // 160ms smooth equal-power cosine handoff
+        private const val CODEC_PRESSURE_COOLDOWN_MS = 60_000L
     }
 
     @Volatile
@@ -57,12 +65,27 @@ class SeamlessAbrHandoffCoordinator(
     private var standbyPlayer: ExoPlayer? = null
 
     @Volatile
+    private var codecPressureCooldownUntilMs: Long = 0L
+
+    @Volatile
     var isHandoffInProgress: Boolean = false
         private set
 
     @Volatile
     var isCrossfadingNow: Boolean = false
         private set
+
+    /**
+     * Suppresses dual-deck standby creation temporarily when the OS MediaResourceManager
+     * reclaims a MediaCodec or rejects a secondary decoder, protecting primary playback.
+     */
+    fun recordCodecPressureCooldown(nowMs: Long = android.os.SystemClock.elapsedRealtime()) {
+        codecPressureCooldownUntilMs = maxOf(codecPressureCooldownUntilMs, nowMs + CODEC_PRESSURE_COOLDOWN_MS)
+    }
+
+    fun isInCodecPressureCooldown(nowMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        return nowMs < codecPressureCooldownUntilMs
+    }
 
     /**
      * Cancels any in-flight standby pre-buffer and releases the standby deck immediately.
@@ -123,6 +146,11 @@ class SeamlessAbrHandoffCoordinator(
         onHandoffAborted: () -> Unit
     ) {
         if (isHandoffInProgress) return
+        if (isInCodecPressureCooldown()) {
+            Log.i(TAG, "Deferring dual-deck ABR handoff during MediaCodec pressure cooldown")
+            onHandoffAborted()
+            return
+        }
         isHandoffInProgress = true
 
         handoffJob = scope.launch {
@@ -170,12 +198,9 @@ class SeamlessAbrHandoffCoordinator(
                     .setUsage(C.USAGE_MEDIA)
                     .build()
 
-                val builder = if (parametricEqDspController != null) {
-                    ExoPlayer.Builder(context, parametricEqDspController.createRenderersFactory(context))
-                } else {
-                    ExoPlayer.Builder(context)
-                }
-                val created = builder
+                val renderersFactory = parametricEqDspController?.createRenderersFactory(context)
+                    ?: createAudioOnlyRenderersFactory(context)
+                val created = ExoPlayer.Builder(context, renderersFactory)
                     .setMediaSourceFactory(mediaSourceFactory)
                     .setLoadControl(standbyLoadControl)
                     .setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
@@ -189,7 +214,11 @@ class SeamlessAbrHandoffCoordinator(
                 created.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
                         standbyError = true
-                        Log.w(TAG, "Standby ABR deck failed for $targetTier: ${error.errorCodeName}")
+                        val action = MediaCodecRecoveryPolicy.classify(error)
+                        if (action != MediaCodecRecoveryPolicy.RecoveryAction.STANDARD_STREAM_FALLBACK) {
+                            recordCodecPressureCooldown()
+                        }
+                        Log.w(TAG, "Standby ABR deck failed for $targetTier: ${error.errorCodeName} (action=$action)")
                     }
                 })
 
@@ -340,5 +369,31 @@ class SeamlessAbrHandoffCoordinator(
                 onTransitionStateChanged(AbrTransitionState(phase = AbrTransitionPhase.IDLE, targetTier = null))
             }
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createAudioOnlyRenderersFactory(context: Context): DefaultRenderersFactory {
+        return object : DefaultRenderersFactory(context) {
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: ArrayList<Renderer>
+            ) {
+                // Audio-only standby deck
+            }
+
+            override fun buildCameraMotionRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                out: ArrayList<Renderer>
+            ) {
+                // Audio-only standby deck
+            }
+        }.setEnableDecoderFallback(true)
     }
 }

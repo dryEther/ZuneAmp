@@ -469,16 +469,6 @@ class FavoriteAlbumsLyricsPrefetchWorker(
                                             artist = trk.artist,
                                             isSynced = resolved.hasSyncedLines
                                         )
-                                        // Ensure the track is also present in cached_recently_played_metadata for offline durability
-                                        val existingCache = dao.getCachedRecentlyPlayedByKey(key)
-                                        if (existingCache == null) {
-                                            dao.upsertCachedRecentlyPlayed(
-                                                trk.copy(lyrics = resolved.text).toRecentlyPlayedCacheEntity(
-                                                    serverId = serverId,
-                                                    sectionId = defaultSectionId
-                                                )
-                                            )
-                                        }
                                         val doneCount = newlyPrefetched.incrementAndGet()
                                         if (resolved.hasSyncedLines) {
                                             newlySynced.incrementAndGet()

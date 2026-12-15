@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.data.player.ReplayGainMode
 import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
 import com.example.model.DjMode
@@ -58,6 +59,8 @@ class PlaybackSettingsStorage(context: Context) {
         private const val KEY_PARAMETRIC_EQ_CONFIG = "parametric_eq_config_v1"
         private const val KEY_ZUNE_EFFECT_ENABLED = "zune_effect_enabled_v1"
         private const val KEY_ZUNE_EFFECT_LEVEL = "zune_effect_level_v1"
+        private const val KEY_REPLAY_GAIN_MODE = "replay_gain_mode_v1"
+        private const val KEY_AUTO_EQ_PER_DEVICE_ENABLED = "auto_eq_per_device_enabled_v1"
         private const val KEY_MIGRATED_SMART_MOBILE_ABR_V1 = "migrated_smart_mobile_abr_v1"
     }
 
@@ -129,6 +132,11 @@ class PlaybackSettingsStorage(context: Context) {
             rawParametricEq
         }
 
+        val replayGainMode = ReplayGainMode.fromId(
+            prefs.getString(KEY_REPLAY_GAIN_MODE, ReplayGainMode.TRACK.id)
+        )
+        val autoEqPerDeviceEnabled = prefs.getBoolean(KEY_AUTO_EQ_PER_DEVICE_ENABLED, false)
+
         return PlaybackSettings(
             crossfadeEnabled = crossfadeEnabled,
             crossfadeDurationSeconds = crossfadeDuration.coerceIn(2, 12),
@@ -163,7 +171,9 @@ class PlaybackSettingsStorage(context: Context) {
             activeSkinMode = activeSkinMode,
             installedSkinPackIds = installedPackIds,
             parametricEq = parametricEq,
-            zuneEffectLevel = zuneEffectLevel
+            zuneEffectLevel = zuneEffectLevel,
+            replayGainMode = replayGainMode,
+            autoEqPerDeviceEnabled = autoEqPerDeviceEnabled
         )
     }
 
@@ -203,6 +213,8 @@ class PlaybackSettingsStorage(context: Context) {
             .putString(KEY_PARAMETRIC_EQ_CONFIG, settings.parametricEq.serialize())
             .putInt(KEY_ZUNE_EFFECT_LEVEL, settings.zuneEffectLevel.coerceIn(0, 2))
             .putBoolean(KEY_ZUNE_EFFECT_ENABLED, settings.zuneEffectLevel > 0)
+            .putString(KEY_REPLAY_GAIN_MODE, settings.replayGainMode.id)
+            .putBoolean(KEY_AUTO_EQ_PER_DEVICE_ENABLED, settings.autoEqPerDeviceEnabled)
             .commit()
     }
 

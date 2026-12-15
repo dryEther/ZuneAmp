@@ -107,6 +107,8 @@ fun RecentlyAddedScreen(
     onAlbumSelected: (Album) -> Unit,
     onPlayAlbum: (Album) -> Unit = { onAlbumSelected(it) },
     onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
     onRescanLibrary: (() -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
@@ -522,6 +524,13 @@ fun RecentlyAddedScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        com.example.ui.components.TrackQueueActionMenuButton(
+                                            track = track,
+                                            onPlayNext = onPlayNext,
+                                            onAddToQueue = onAddToQueue,
+                                            buttonSize = 32.dp,
+                                            testTagPrefix = "recent_added_queue_menu"
+                                        )
                                     }
                                 }
                             }

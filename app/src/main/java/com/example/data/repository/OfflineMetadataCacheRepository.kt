@@ -548,9 +548,56 @@ class OfflineMetadataCacheRepository(
             artist = artist,
             isSynced = isSynced
         )
+        val detectedLang = com.example.data.player.SongLanguageDetector.detectFromTrack(
+            track = Track(
+                id = ratingKey,
+                ratingKey = ratingKey,
+                title = title,
+                artist = artist,
+                album = "",
+                durationMs = 0L,
+                streamUrl = "",
+                thumbUrl = "",
+                lyrics = lyrics
+            ),
+            extraLyrics = lyrics
+        )
+        if (detectedLang.isKnown && detectedLang.confidence >= 0.75f) {
+            plexDao.saveTrackLanguageEverywhere(
+                ratingKey = ratingKey,
+                languageCode = detectedLang.code,
+                artist = artist
+            )
+        }
         if (ratingKey.isNotBlank()) {
             libraryCacheManager?.getTrackMetadata(ratingKey)?.let { existing ->
-                libraryCacheManager.putTrackMetadata(existing.copy(lyrics = lyrics))
+                val updatedLang = if (detectedLang.isKnown && detectedLang.confidence >= 0.75f) {
+                    detectedLang.code
+                } else {
+                    existing.languageCode
+                }
+                libraryCacheManager.putTrackMetadata(
+                    existing.copy(lyrics = lyrics, languageCode = updatedLang)
+                )
+            }
+        }
+    }
+
+    suspend fun saveTrackLanguage(
+        ratingKey: String,
+        languageCode: String,
+        artist: String = ""
+    ) {
+        val normalized = com.example.data.player.SongLanguageDetector.normalizeCode(languageCode)
+        if (normalized.isBlank()) return
+        plexDao.saveTrackLanguageEverywhere(
+            ratingKey = ratingKey,
+            languageCode = normalized,
+            artist = artist
+        )
+        if (ratingKey.isNotBlank()) {
+            libraryCacheManager?.getTrackMetadata(ratingKey)?.let { existing ->
+                libraryCacheManager.putTrackMetadata(existing.copy(languageCode = normalized))
             }
         }
     }
@@ -611,27 +658,13 @@ class OfflineMetadataCacheRepository(
             )
         )
 
-        // Save all album tracks to indexed_tracks and cache
+        // Save all album tracks to indexed_tracks and disk LRU metadata cache without polluting
+        // cached_recently_played_metadata (visiting an album must never mark its tracks as played).
         if (tracks.isNotEmpty()) {
-            val now = System.currentTimeMillis()
             val entities = tracks.map { trk ->
                 trk.toIndexedEntity(effectiveServerId, sectionId)
             }
             plexDao.upsertIndexedTracks(entities)
-
-            // Cache in recently played metadata so offline quickmix and search pick it up
-            val cacheEntities = tracks.map { trk ->
-                trk.toRecentlyPlayedCacheEntity(
-                    serverId = effectiveServerId,
-                    sectionId = sectionId,
-                    playedAt = now,
-                    playCountOverride = trk.viewCount.coerceAtLeast(1)
-                )
-            }
-            plexDao.upsertCachedRecentlyPlayedBatch(cacheEntities)
-            plexDao.trimCachedRecentlyPlayedToLruLimit(
-                com.example.data.local.LibraryCacheManager.DEFAULT_MAX_ROOM_METADATA_CACHE_ENTRIES
-            )
             libraryCacheManager?.putTrackMetadataBatch(tracks)
 
             // Preload artist art once if available
@@ -648,6 +681,15 @@ class OfflineMetadataCacheRepository(
             val albumMetaKey = com.example.data.remote.OnlineArtworkClient.albumCacheKey(album.artist, album.title)
             com.example.data.remote.OnlineArtworkClient.cacheArtworkToDiskLocally(effectiveAlbumThumb, metaKey = albumMetaKey)
         }
+    }
+
+    /**
+     * Removes any tracks from `cached_recently_played_metadata` that were previously inserted
+     * merely from visiting an album or syncing an unplayed catalog (zero server plays and absent
+     * from local `play_history`).
+     */
+    suspend fun pruneUnplayedVisitedTracks() {
+        plexDao.pruneUnplayedVisitedTracksFromMetadataCache()
     }
 
     /**

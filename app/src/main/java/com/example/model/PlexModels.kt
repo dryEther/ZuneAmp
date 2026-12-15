@@ -27,7 +27,15 @@ data class Track(
     val viewCount: Int = 0,
     val skipCount: Int = 0,
     val lastSkippedAt: Long = 0L,
-    val smartShuffleReason: String = ""
+    val smartShuffleReason: String = "",
+    val fileSizeBytes: Long = 0L,
+    val filePath: String = "",
+    val languageCode: String = "",
+    val gainDb: Float? = null,
+    val albumGainDb: Float? = null,
+    val loudnessLufs: Float? = null,
+    val peakAmplitude: Float? = null,
+    val userRating: Float = 0f
 )
 
 @Immutable
@@ -43,7 +51,8 @@ data class Album(
     val isPinned: Boolean = false,
     val isFavorite: Boolean = false,
     val addedAt: Long = 0L,
-    val lastViewedAt: Long = 0L
+    val lastViewedAt: Long = 0L,
+    val userRating: Float = 0f
 )
 
 @Immutable
@@ -55,7 +64,8 @@ data class Artist(
     val bio: String = "",
     val albumCount: Int = 0,
     val trackCount: Int = 0,
-    val isPinned: Boolean = false
+    val isPinned: Boolean = false,
+    val userRating: Float = 0f
 )
 
 @Immutable
@@ -264,5 +274,9 @@ data class PlaybackState(
     val bufferedAheadMs: Long = 0L,
     val networkStabilityScore: Float = 1.0f,
     val isSurvivalBufferingActive: Boolean = false,
-    val queueBufferStates: Map<String, TrackBufferVisualState> = emptyMap()
+    val queueBufferStates: Map<String, TrackBufferVisualState> = emptyMap(),
+    val replayGainLabel: String = "",
+    val mixSampledCatalogSize: Int = 0,
+    val mixAutoRefillActive: Boolean = false,
+    val playbackErrorBanner: String = ""
 )

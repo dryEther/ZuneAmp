@@ -154,6 +154,9 @@ fun PlexServerScreen(
     appUpdateState: com.example.model.AppUpdateUiState? = null,
     onCheckForAppUpdates: () -> Unit = {},
     onOpenAppUpdateChangelog: () -> Unit = {},
+    savedDeviceAudioProfiles: List<com.example.model.DeviceAudioProfile> = emptyList(),
+    onDeleteDeviceAudioProfile: (String) -> Unit = {},
+    onClearAllDeviceAudioProfiles: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -515,7 +518,10 @@ fun PlexServerScreen(
                         playbackSettings = playbackSettings,
                         usbDacSnapshot = usbDacSnapshot,
                         onUpdatePlaybackSettings = onUpdatePlaybackSettings,
-                        onOpenPlaybackSettings = onOpenPlaybackSettings
+                        onOpenPlaybackSettings = onOpenPlaybackSettings,
+                        savedDeviceAudioProfiles = savedDeviceAudioProfiles,
+                        onDeleteDeviceAudioProfile = onDeleteDeviceAudioProfile,
+                        onClearAllDeviceAudioProfiles = onClearAllDeviceAudioProfiles
                     )
                 }
             }

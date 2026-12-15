@@ -251,9 +251,13 @@ object OnlineArtworkClient {
             val requestBuilder = originalRequest.newBuilder()
                 .removeHeader(HEADER_META_KEY)
                 .removeHeader(HEADER_STAGE)
-                .url(rewrittenUrl)
                 .header("User-Agent", "ZuneMusicPlayer/1.0 (Android)")
                 .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
+            try {
+                requestBuilder.url(rewrittenUrl)
+            } catch (_: IllegalArgumentException) {
+                requestBuilder.url(originalRequest.url)
+            }
 
             val token = sanitizeAsciiHeaderValue(activePlexToken)
             if (isLikelyPlexUrl(rewrittenUrl) && token.isNotEmpty()) {
@@ -267,39 +271,54 @@ object OnlineArtworkClient {
             if (!response.isSuccessful && isLikelyPlexUrl(rewrittenUrl) && !rewrittenUrl.contains("/photo/:/transcode")) {
                 val targetDim = if (stage == ArtworkResolutionStage.LOW_RES) 96 else 600
                 val transcodeUrl = buildPlexPhotoTranscodeUrl(rewrittenUrl, width = targetDim, height = targetDim)
-                if (transcodeUrl != null) {
-                    response.close()
-                    val fallbackRequest = originalRequest.newBuilder()
-                        .removeHeader(HEADER_META_KEY)
-                        .removeHeader(HEADER_STAGE)
-                        .url(transcodeUrl)
-                        .header("User-Agent", "ZuneMusicPlayer/1.0 (Android)")
-                        .apply {
-                            if (token.isNotEmpty()) header("X-Plex-Token", token)
-                        }
-                        .build()
-                    response = chain.proceed(fallbackRequest)
+                if (!transcodeUrl.isNullOrBlank()) {
+                    val fallbackRequest = try {
+                        originalRequest.newBuilder()
+                            .removeHeader(HEADER_META_KEY)
+                            .removeHeader(HEADER_STAGE)
+                            .url(transcodeUrl)
+                            .header("User-Agent", "ZuneMusicPlayer/1.0 (Android)")
+                            .apply {
+                                if (token.isNotEmpty()) header("X-Plex-Token", token)
+                            }
+                            .build()
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                    if (fallbackRequest != null) {
+                        response.close()
+                        response = chain.proceed(fallbackRequest)
+                    }
                 }
             }
 
-            // 3. Write-Through into persistent ArtworkDiskLruCache (single pass, no CPU re-encode on network thread)
+            // 3. Write-Through into persistent ArtworkDiskLruCache (single pass, skip non-image/oversized payloads)
             if (response.isSuccessful && lru != null) {
                 val body = response.body
                 if (body != null) {
                     val contentType = body.contentType()
-                    val bytes = body.bytes()
-                    if (bytes.isNotEmpty()) {
-                        val primaryCacheKey = metaKey.ifEmpty { urlCacheKey }
-                        lru.put(
-                            logicalKey = primaryCacheKey,
-                            stage = stage,
-                            bytes = bytes,
-                            generateLowResIfFull = false
-                        )
+                    val mimeType = contentType?.type.orEmpty().lowercase(Locale.US)
+                    val contentLen = body.contentLength()
+                    val isLikelyImage = mimeType.isEmpty() || mimeType == "image" || mimeType == "application"
+                    if (isLikelyImage && contentLen <= 20L * 1024L * 1024L) {
+                        val bytes = try {
+                            body.bytes()
+                        } catch (_: Throwable) {
+                            ByteArray(0)
+                        }
+                        if (bytes.isNotEmpty() && bytes.size <= 20 * 1024 * 1024) {
+                            val primaryCacheKey = metaKey.ifEmpty { urlCacheKey }
+                            lru.put(
+                                logicalKey = primaryCacheKey,
+                                stage = stage,
+                                bytes = bytes,
+                                generateLowResIfFull = false
+                            )
+                        }
+                        return response.newBuilder()
+                            .body(bytes.toResponseBody(contentType))
+                            .build()
                     }
-                    return response.newBuilder()
-                        .body(bytes.toResponseBody(contentType))
-                        .build()
                 }
             }
 
@@ -373,6 +392,7 @@ object OnlineArtworkClient {
 
         return try {
             val uri = Uri.parse(trimmed)
+            if (!uri.isHierarchical) return trimmed
             val encodedPath = uri.encodedPath ?: return trimmed
             if (!encodedPath.startsWith("/library/") && !encodedPath.startsWith("/photo/")) {
                 return trimmed
@@ -406,7 +426,7 @@ object OnlineArtworkClient {
                     "$effectiveBase$encodedPath"
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             trimmed
         }
     }

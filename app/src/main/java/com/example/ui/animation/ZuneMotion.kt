@@ -56,7 +56,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -451,12 +454,15 @@ fun Modifier.zuneCascadedSlideIn(
 fun Modifier.zuneTilt(
     scaleDown: Float = 0.95f,
     maxTiltDegrees: Float = 7f,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null
 ): Modifier = composed {
     var isPressed by remember { mutableStateOf(false) }
     var tiltX by remember { mutableFloatStateOf(0f) }
     var tiltY by remember { mutableFloatStateOf(0f) }
     val currentOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+    val currentOnLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
+    val haptic = LocalHapticFeedback.current
 
     val animatedScale by animateFloatAsState(
         targetValue = if (isPressed) scaleDown else 1f,
@@ -501,10 +507,31 @@ fun Modifier.zuneTilt(
                 }
                 isPressed = true
 
-                val up = waitForUpOrCancellation()
-                isPressed = false
-                if (up != null && !up.isConsumed) {
-                    currentOnClick?.invoke()
+                val longClickHandler = currentOnLongClick
+                if (longClickHandler != null) {
+                    var triggeredLongClick = false
+                    val up = try {
+                        withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                            waitForUpOrCancellation()
+                        }
+                    } catch (_: PointerEventTimeoutCancellationException) {
+                        triggeredLongClick = true
+                        isPressed = false
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        longClickHandler.invoke()
+                        waitForUpOrCancellation()?.consume()
+                        null
+                    }
+                    isPressed = false
+                    if (!triggeredLongClick && up != null && !up.isConsumed) {
+                        currentOnClick?.invoke()
+                    }
+                } else {
+                    val up = waitForUpOrCancellation()
+                    isPressed = false
+                    if (up != null && !up.isConsumed) {
+                        currentOnClick?.invoke()
+                    }
                 }
             }
         }
@@ -763,19 +790,15 @@ fun rememberAnimatedPlayerBackdropBlur(
  * without rebuilding GPU RenderEffects on sub-pixel float steps.
  */
 fun Modifier.zuneAtmosphereBackdropBlur(blurRadiusDp: Float): Modifier {
-    val quantizedRadius = blurRadiusDp.coerceIn(0f, 36f).roundToInt().toFloat()
+    val quantizedRadius = (((blurRadiusDp.coerceIn(0f, 24f) / 4f).roundToInt()) * 4).toFloat()
     if (quantizedRadius <= 0.5f) return this
-    val edgeScaleCompensation = 1f + (quantizedRadius / 240f)
-    return this
-        .graphicsLayer {
-            this.compositingStrategy = CompositingStrategy.Offscreen
-            this.scaleX = edgeScaleCompensation
-            this.scaleY = edgeScaleCompensation
-        }
-        .blur(
-            radius = quantizedRadius.dp,
-            edgeTreatment = BlurredEdgeTreatment.Rectangle
-        )
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+        return this
+    }
+    return this.blur(
+        radius = quantizedRadius.dp,
+        edgeTreatment = BlurredEdgeTreatment.Rectangle
+    )
 }
 
 /**
@@ -1045,10 +1068,11 @@ enum class ZuneHorizontalGestureIntent {
 data class ZuneHorizontalContentZone(
     val id: String,
     val pageIndex: Int,
-    val boundsInRoot: Rect,
+    val boundsInRoot: Rect = Rect.Zero,
     val kind: ZuneHorizontalContentKind,
     val canScrollBackward: () -> Boolean,
-    val canScrollForward: () -> Boolean
+    val canScrollForward: () -> Boolean,
+    val boundsProvider: () -> Rect = { boundsInRoot }
 )
 
 /**
@@ -1058,6 +1082,7 @@ data class ZuneHorizontalContentZone(
  */
 class ZuneHorizontalContentRegistry {
     private val zones = LinkedHashMap<String, ZuneHorizontalContentZone>()
+    private val activePointerZones = LinkedHashMap<Long, String>()
 
     fun registerOrUpdateZone(zone: ZuneHorizontalContentZone) {
         zones[zone.id] = zone
@@ -1065,24 +1090,50 @@ class ZuneHorizontalContentRegistry {
 
     fun unregisterZone(id: String) {
         zones.remove(id)
+        val stalePointers = activePointerZones.entries
+            .filter { it.value == id }
+            .map { it.key }
+        stalePointers.forEach { activePointerZones.remove(it) }
+    }
+
+    fun markPointerDownInZone(pointerIdValue: Long, zoneId: String) {
+        activePointerZones[pointerIdValue] = zoneId
+    }
+
+    fun clearPointerDownInZone(pointerIdValue: Long, zoneId: String) {
+        if (activePointerZones[pointerIdValue] == zoneId) {
+            activePointerZones.remove(pointerIdValue)
+        }
+    }
+
+    /**
+     * Returns the registered horizontal content zone on [activePageIndex] that directly received
+     * Compose's native pointer-down hit-test for [pointerIdValue], immune to LazyColumn scroll or
+     * graphicsLayer coordinate drift.
+     */
+    fun findTouchedZone(pointerIdValue: Long, activePageIndex: Int): ZuneHorizontalContentZone? {
+        val zoneId = activePointerZones[pointerIdValue] ?: return null
+        val zone = zones[zoneId] ?: return null
+        return if (zone.pageIndex == activePageIndex) zone else null
     }
 
     fun clearAll() {
         zones.clear()
+        activePointerZones.clear()
     }
 
     /**
      * Finds the deepest / most recently registered horizontal content zone on [activePageIndex]
-     * whose root bounds contain [rootPosition].
+     * whose live root bounds contain [rootPosition].
      */
     fun findZoneAt(rootPosition: Offset, activePageIndex: Int): ZuneHorizontalContentZone? {
         var matched: ZuneHorizontalContentZone? = null
         for (zone in zones.values) {
-            if (zone.pageIndex == activePageIndex &&
-                !zone.boundsInRoot.isEmpty &&
-                zone.boundsInRoot.contains(rootPosition)
-            ) {
-                matched = zone
+            if (zone.pageIndex == activePageIndex) {
+                val liveBounds = zone.boundsProvider()
+                if (!liveBounds.isEmpty && liveBounds.contains(rootPosition)) {
+                    matched = zone
+                }
             }
         }
         return matched
@@ -1199,28 +1250,64 @@ fun Modifier.zuneHorizontalContentRegion(
     val registry = LocalZuneHorizontalContentRegistry.current
     val pageIndex = LocalZunePivotPageIndex.current
     val zoneKey = remember(pageIndex, id) { "p${pageIndex}_$id" }
+    val latestCanBackward by androidx.compose.runtime.rememberUpdatedState(canScrollBackward)
+    val latestCanForward by androidx.compose.runtime.rememberUpdatedState(canScrollForward)
+    val coordinatesRef = remember(zoneKey) { arrayOfNulls<LayoutCoordinates>(1) }
 
-    DisposableEffect(registry, zoneKey) {
-        onDispose {
-            registry?.unregisterZone(zoneKey)
-        }
-    }
-
-    this.onGloballyPositioned { coordinates ->
+    DisposableEffect(registry, zoneKey, pageIndex, kind) {
         if (registry != null) {
-            val bounds = if (coordinates.isAttached) coordinates.boundsInRoot() else Rect.Zero
             registry.registerOrUpdateZone(
                 ZuneHorizontalContentZone(
                     id = zoneKey,
                     pageIndex = pageIndex,
-                    boundsInRoot = bounds,
                     kind = kind,
-                    canScrollBackward = canScrollBackward,
-                    canScrollForward = canScrollForward
+                    canScrollBackward = { latestCanBackward() },
+                    canScrollForward = { latestCanForward() },
+                    boundsProvider = {
+                        coordinatesRef[0]?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                    }
                 )
             )
         }
+        onDispose {
+            coordinatesRef[0] = null
+            registry?.unregisterZone(zoneKey)
+        }
     }
+
+    this
+        .onGloballyPositioned { coordinates ->
+            coordinatesRef[0] = coordinates
+            if (registry != null) {
+                registry.registerOrUpdateZone(
+                    ZuneHorizontalContentZone(
+                        id = zoneKey,
+                        pageIndex = pageIndex,
+                        boundsInRoot = if (coordinates.isAttached) coordinates.boundsInRoot() else Rect.Zero,
+                        kind = kind,
+                        canScrollBackward = { latestCanBackward() },
+                        canScrollForward = { latestCanForward() },
+                        boundsProvider = {
+                            coordinatesRef[0]?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero
+                        }
+                    )
+                )
+            }
+        }
+        .pointerInput(registry, zoneKey) {
+            if (registry == null) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                registry.markPointerDownInZone(down.id.value, zoneKey)
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    registry.clearPointerDownInZone(down.id.value, zoneKey)
+                }
+            }
+        }
 }
 
 /**
@@ -1401,7 +1488,7 @@ fun Modifier.zuneDirectionalPagerInterceptor(
         }
         .pointerInput(pagerState, maxPagesPerFlick, contentRegistry) {
             var activeSettleJob: kotlinx.coroutines.Job? = null
-            val edgeBezelPx = 22.dp.toPx()
+            val edgeBezelPx = 10.dp.toPx()
 
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -1415,9 +1502,9 @@ fun Modifier.zuneDirectionalPagerInterceptor(
 
                 val downRootPos = pagerCoordinates?.takeIf { it.isAttached }?.localToRoot(down.position)
                     ?: down.position
-                val hitZone = contentRegistry?.findZoneAt(downRootPos, startPage)
-                val initialCanScrollBackward = hitZone?.canScrollBackward?.invoke() ?: false
-                val initialCanScrollForward = hitZone?.canScrollForward?.invoke() ?: false
+                var hitZone = contentRegistry?.findZoneAt(downRootPos, startPage)
+                var initialCanScrollBackward = hitZone?.canScrollBackward?.invoke() ?: false
+                var initialCanScrollForward = hitZone?.canScrollForward?.invoke() ?: false
 
                 var gestureIntent = ZuneHorizontalGestureIntent.UNDECIDED
                 var wasScrollingContent = false
@@ -1439,6 +1526,19 @@ fun Modifier.zuneDirectionalPagerInterceptor(
                     lastX = change.position.x
 
                     if (gestureIntent == ZuneHorizontalGestureIntent.UNDECIDED) {
+                        val touchedZone = contentRegistry?.findTouchedZone(down.id.value, startPage)
+                        if (touchedZone != null && touchedZone.id != hitZone?.id) {
+                            hitZone = touchedZone
+                            initialCanScrollBackward = touchedZone.canScrollBackward()
+                            initialCanScrollForward = touchedZone.canScrollForward()
+                        } else if (hitZone == null) {
+                            val liveHit = contentRegistry?.findZoneAt(downRootPos, startPage)
+                            if (liveHit != null) {
+                                hitZone = liveHit
+                                initialCanScrollBackward = liveHit.canScrollBackward()
+                                initialCanScrollForward = liveHit.canScrollForward()
+                            }
+                        }
                         val liveCanBackward = initialCanScrollBackward || (hitZone?.canScrollBackward?.invoke() == true)
                         val liveCanForward = initialCanScrollForward || (hitZone?.canScrollForward?.invoke() == true)
                         gestureIntent = resolveZuneHorizontalGestureIntent(

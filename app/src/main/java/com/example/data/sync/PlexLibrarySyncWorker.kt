@@ -685,6 +685,7 @@ class PlexLibrarySyncWorker(
                         val completedAt = System.currentTimeMillis()
                         dao.syncRecentlyPlayedMetadataCacheFromIndexedTracks(serverId, completedAt)
                         dao.syncTopIndexedTracksIntoMetadataCache(serverId, completedAt)
+                        dao.pruneUnplayedVisitedTracksFromMetadataCache()
                         dao.syncListeningHabitsFromRecentlyPlayedCache(completedAt)
 
                         dao.updateServerLastSynced(serverId, completedAt)
@@ -989,11 +990,13 @@ class PlexLibrarySyncWorker(
                 // Synthesize albums/artists once after track indexing, cross-fill artwork, and enrich missing covers via Internet
                 dao.backfillAlbumsFromTracks(serverId)
                 dao.backfillArtistsFromTracks(serverId)
+                runCatching { dao.propagateArtistLanguagesForServer(serverId) }
                 enrichMissingArtworkFromInternet(dao, maxArtists = 25, maxAlbums = 30, maxTracks = 30)
 
                 val completedAt = System.currentTimeMillis()
                 dao.syncRecentlyPlayedMetadataCacheFromIndexedTracks(serverId, completedAt)
                 dao.syncTopIndexedTracksIntoMetadataCache(serverId, completedAt)
+                dao.pruneUnplayedVisitedTracksFromMetadataCache()
                 dao.syncListeningHabitsFromRecentlyPlayedCache(completedAt)
 
                 dao.updateServerLastSynced(serverId, completedAt)

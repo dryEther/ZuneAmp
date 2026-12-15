@@ -43,7 +43,7 @@ fun resolveNowPlayingEdgeSwipeAction(
     }
 
     // 1. Swipe DOWN from top region -> Minimize Now Playing
-    val topZoneMaxY = if (currentMode == ZuneNowPlayingMode.LYRICS) {
+    val topZoneMaxY = if (currentMode == ZuneNowPlayingMode.LYRICS || currentMode == ZuneNowPlayingMode.VIDEO) {
         heightPx * 0.24f
     } else {
         heightPx * 0.42f
@@ -77,7 +77,7 @@ fun isNowPlayingTopSwipeZone(
     currentMode: ZuneNowPlayingMode
 ): Boolean {
     if (heightPx <= 0f) return false
-    val maxY = if (currentMode == ZuneNowPlayingMode.LYRICS) {
+    val maxY = if (currentMode == ZuneNowPlayingMode.LYRICS || currentMode == ZuneNowPlayingMode.VIDEO) {
         heightPx * 0.24f
     } else {
         heightPx * 0.42f

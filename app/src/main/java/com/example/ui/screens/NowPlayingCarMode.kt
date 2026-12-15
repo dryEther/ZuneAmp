@@ -297,6 +297,37 @@ internal fun NowPlayingCarModeOverlay(
                             color = ZuneWhite.copy(alpha = 0.86f)
                         )
                     }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ZuneCyan.copy(alpha = 0.12f))
+                            .border(
+                                width = 0.8.dp,
+                                color = ZuneCyan.copy(alpha = 0.42f),
+                                shape = RoundedCornerShape(50)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .testTag("car_mode_android_auto_badge")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(ZuneCyan)
+                        )
+                        Text(
+                            text = stringResource(R.string.android_auto_ready_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            color = ZuneCyan
+                        )
+                    }
                 }
 
                 // High-contrast, generous Exit Car Mode button

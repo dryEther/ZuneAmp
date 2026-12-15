@@ -103,6 +103,9 @@ class OpenAiCompatibleClient(
                 if (digest.genreDistribution.isNotEmpty()) {
                     appendLine("AVAILABLE_TOP_GENRES: ${digest.genreDistribution.joinToString(", ") { it.first }}")
                 }
+                if (digest.languageDistribution.isNotEmpty()) {
+                    appendLine("AVAILABLE_LANGUAGES: ${digest.languageDistribution.joinToString(", ") { "${it.first} (${it.second}%)" }}")
+                }
                 if (digest.topArtistNodes.isNotEmpty()) {
                     appendLine("TOP_ARTISTS: ${digest.topArtistNodes.take(15).joinToString(", ") { it.canonicalName }}")
                 }
@@ -201,6 +204,7 @@ class OpenAiCompatibleClient(
                 includeMultiArtistCredits = json.optBoolean("include_multi_artist_credits", true),
                 genres = json.optStringList("genres"),
                 decades = json.optDecadeList("decades"),
+                languages = json.optStringList("languages"),
                 moodKeywords = json.optStringList("mood_keywords"),
                 preferFavorites = json.optBoolean("prefer_favorites", false),
                 maxTracks = json.optInt("max_tracks", 35).coerceIn(5, 100)

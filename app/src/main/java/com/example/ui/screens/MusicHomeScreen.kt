@@ -56,11 +56,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.local.FavoriteTrackEntity
 import com.example.data.local.PinnedItemEntity
 import com.example.data.local.PlayHistoryEntity
@@ -123,6 +125,8 @@ fun MusicHomeScreen(
     cachedRecentlyPlayedArtists: List<Artist> = emptyList(),
     onToggleOfflineBrowse: () -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
     onNavigateSection: (PivotSection) -> Unit,
     onSelectAlbum: (Album) -> Unit,
     onSelectArtist: (Artist) -> Unit,
@@ -136,10 +140,15 @@ fun MusicHomeScreen(
     appUpdateState: com.example.model.AppUpdateUiState? = null,
     onOpenAppUpdateChangelog: () -> Unit = {},
     onDismissAppUpdateBanner: () -> Unit = {},
+    smartPlaylists: List<com.example.model.SmartPlaylistBundle> = emptyList(),
+    isRefreshingSmartPlaylists: Boolean = false,
+    onRefreshSmartPlaylists: () -> Unit = {},
+    onSaveSmartPlaylist: (com.example.model.SmartPlaylistBundle) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDuneSkin = ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     var universalQuery by rememberSaveable { mutableStateOf("") }
+    var activeSmartPlaylist by remember { mutableStateOf<com.example.model.SmartPlaylistBundle?>(null) }
     val kineticState = rememberZuneKineticScrollState()
     val kineticFling = rememberZuneKineticFlingBehavior(kineticState)
 
@@ -393,10 +402,31 @@ fun MusicHomeScreen(
                     tracks = matchedTracks,
                     onSelectArtist = onSelectArtist,
                     onSelectAlbum = onSelectAlbum,
-                    onPlayTrack = onPlayTrack
+                    onPlayTrack = onPlayTrack,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue
                 )
             }
         } else {
+            // 0. Living "MADE FOR NOW" Auto-Updating Smart Playlists Carousel with Generative Art
+            if (smartPlaylists.isNotEmpty() || isRefreshingSmartPlaylists) {
+                item(key = "home_smart_playlists_carousel") {
+                    com.example.ui.components.SmartPlaylistsCarousel(
+                        bundles = smartPlaylists,
+                        isRefreshing = isRefreshingSmartPlaylists,
+                        skinMode = ZuneThemeColorController.activeSkinMode,
+                        onOpenBundle = { activeSmartPlaylist = it },
+                        onPlayBundle = { bundle ->
+                            bundle.tracks.firstOrNull()?.let { first ->
+                                onPlayTrack(first, bundle.tracks)
+                            }
+                        },
+                        onRefreshBundles = onRefreshSmartPlaylists,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
+                    )
+                }
+            }
+
             // 1. Zune "RECENTLY PLAYED" Filmstrip (Plexamp + Local Spins)
             item(key = "home_recently_played") {
                 val recentPlayedListState = rememberLazyListState()
@@ -494,7 +524,9 @@ fun MusicHomeScreen(
                                     track = trackMatch,
                                     badgeText = if (trackMatch.viewCount > 0) "${trackMatch.viewCount}×" else "CACHED",
                                     badgeColor = PlexGold,
-                                    onClick = { onPlayTrack(trackMatch, combinedRecentlyPlayed) }
+                                    onClick = { onPlayTrack(trackMatch, combinedRecentlyPlayed) },
+                                    onPlayNext = { onPlayNext(trackMatch) },
+                                    onAddToQueue = { onAddToQueue(trackMatch) }
                                 )
                             }
                         }
@@ -813,7 +845,9 @@ fun MusicHomeScreen(
                                     track = trk,
                                     badgeText = "NEW",
                                     badgeColor = ZunePink,
-                                    onClick = { onPlayTrack(trk, effectiveNewTracks) }
+                                    onClick = { onPlayTrack(trk, effectiveNewTracks) },
+                                    onPlayNext = { onPlayNext(trk) },
+                                    onAddToQueue = { onAddToQueue(trk) }
                                 )
                             }
                         }
@@ -821,7 +855,7 @@ fun MusicHomeScreen(
                 }
             }
 
-            // 3. Quick Mixes (Plexamp Sonic Adventure & Smart Stations)
+            // 3. Radio Stations (Instant Plexamp-Style Radio Mixes)
             item(key = "home_sonic_mixes") {
                 val sonicMixesListState = rememberLazyListState()
                 Column(modifier = Modifier.padding(top = 20.dp)) {
@@ -834,14 +868,14 @@ fun MusicHomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "sonic mix",
+                            text = stringResource(R.string.radio_stations_section_title),
                             style = MaterialTheme.typography.headlineMedium,
                             color = ZuneWhite,
                             fontWeight = FontWeight.Light,
                             letterSpacing = (-0.5).sp
                         )
                         Text(
-                            text = "PLEXAMP SMART STATIONS",
+                            text = stringResource(R.string.radio_stations_section_badge),
                             style = MaterialTheme.typography.labelSmall,
                             color = ZunePink,
                             fontWeight = FontWeight.Bold,
@@ -855,6 +889,7 @@ fun MusicHomeScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .zuneHorizontalCarousel(
                                     state = sonicMixesListState,
                                     id = "home_sonic_mixes_row"
@@ -882,7 +917,7 @@ fun MusicHomeScreen(
                             color = ZuneSurfaceVariant
                         ) {
                             Text(
-                                text = "Sonic Mix stations (Smart Shuffle, Library Radio, Fresh Crates, Heavy Rotation) automatically populate as soon as your Plex library or offline cache loads.",
+                                text = stringResource(R.string.radio_stations_empty_message),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ZuneTextSecondary,
                                 modifier = Modifier.padding(14.dp)
@@ -1083,6 +1118,23 @@ fun MusicHomeScreen(
         }
         }
     }
+
+    val openedSmartBundle = activeSmartPlaylist
+    if (openedSmartBundle != null) {
+        val freshVersion = smartPlaylists.firstOrNull { it.id == openedSmartBundle.id } ?: openedSmartBundle
+        com.example.ui.components.SmartPlaylistDetailDialog(
+            bundle = freshVersion,
+            skinMode = ZuneThemeColorController.activeSkinMode,
+            onDismiss = { activeSmartPlaylist = null },
+            onPlayTrack = onPlayTrack,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onSaveAsPlaylist = {
+                onSaveSmartPlaylist(it)
+            },
+            onRefresh = onRefreshSmartPlaylists
+        )
+    }
 }
 
 @Composable
@@ -1093,7 +1145,9 @@ private fun UniversalSearchResultsSection(
     tracks: List<Track>,
     onSelectArtist: (Artist) -> Unit,
     onSelectAlbum: (Album) -> Unit,
-    onPlayTrack: (Track, List<Track>) -> Unit
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -1312,6 +1366,13 @@ private fun UniversalSearchResultsSection(
                             style = MaterialTheme.typography.labelSmall,
                             color = ZuneTextTertiary
                         )
+                        com.example.ui.components.TrackQueueActionMenuButton(
+                            track = track,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            buttonSize = 36.dp,
+                            testTagPrefix = "search_track_queue_menu"
+                        )
                     }
                 }
             }
@@ -1324,7 +1385,9 @@ private fun ZuneTrackTile(
     track: Track,
     badgeText: String,
     badgeColor: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -1378,6 +1441,25 @@ private fun ZuneTrackTile(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                 )
+            }
+
+            if (onPlayNext != null && onAddToQueue != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(ZuneDarkBackground.copy(alpha = 0.72f))
+                ) {
+                    com.example.ui.components.TrackQueueActionMenuButton(
+                        track = track,
+                        onPlayNext = { onPlayNext() },
+                        onAddToQueue = { onAddToQueue() },
+                        iconTint = ZuneWhite,
+                        buttonSize = 30.dp,
+                        testTagPrefix = "home_tile_queue_menu"
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(5.dp))
@@ -1853,8 +1935,16 @@ private fun DuneArrakisFieldDeckHudCard(
                     letterSpacing = 1.1.sp
                 )
                 Spacer(modifier = Modifier.height(5.dp))
+                val duneAtmospheresState = rememberLazyListState()
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    state = duneAtmospheresState,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zuneHorizontalCarousel(
+                            state = duneAtmospheresState,
+                            id = "home_dune_atmospheres_row"
+                        )
                 ) {
                     items(
                         items = duneAtmospheres,
@@ -1960,7 +2050,7 @@ fun QuickMixCard(
                     verticalAlignment = Alignment.Top
                 ) {
                     Text(
-                        text = if (isDuneSkin) "SPICE MELANGE FLOW" else "SONIC FLOW",
+                        text = if (isDuneSkin) "SPICE MELANGE FLOW" else stringResource(R.string.radio_stations_card_badge),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
                         color = if (isDuneSkin) DunePoisonBlue else ZuneWhite.copy(alpha = 0.8f),
@@ -1987,7 +2077,7 @@ fun QuickMixCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play Mix",
+                            contentDescription = stringResource(R.string.radio_stations_play_cd),
                             tint = if (isDuneSkin) DunePoisonBlue else ZuneWhite,
                             modifier = Modifier.size(20.dp)
                         )

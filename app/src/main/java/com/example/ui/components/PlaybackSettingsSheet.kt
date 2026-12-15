@@ -81,7 +81,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.core.content.ContextCompat
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.data.player.AtmosphereEngineSnapshot
+import com.example.data.player.PlaybackDiagnosticsLog
+import com.example.data.player.PlaybackDiagnosticsSnapshot
 import com.example.data.player.UsbDacSignalSnapshot
 import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
@@ -121,7 +129,14 @@ fun PlaybackSettingsSheet(
     atmosphereSnapshot: AtmosphereEngineSnapshot = AtmosphereEngineSnapshot(),
     onCollectAtmospherePacks: () -> Unit = {},
     onPreviewSecondaryEffect: () -> Unit = {},
-    onDownloadAndEnableSkinPack: ((String) -> Unit)? = null
+    onDownloadAndEnableSkinPack: ((String) -> Unit)? = null,
+    playbackDiagnostics: PlaybackDiagnosticsSnapshot = PlaybackDiagnosticsSnapshot(),
+    isHealingServerRoute: Boolean = false,
+    onHealServerRoute: () -> Unit = {},
+    onClearDiagnostics: () -> Unit = {},
+    savedDeviceAudioProfiles: List<com.example.model.DeviceAudioProfile> = emptyList(),
+    onDeleteDeviceAudioProfile: (String) -> Unit = {},
+    onClearAllDeviceAudioProfiles: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -328,6 +343,19 @@ fun PlaybackSettingsSheet(
                 onOpenEditor = { showGraphicalPeq = true }
             )
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            AutoEqPerDeviceCard(
+                settings = settings,
+                usbDacSnapshot = usbDacSnapshot,
+                savedProfiles = savedDeviceAudioProfiles,
+                onToggleEnabled = { enabled ->
+                    onUpdateSettings(settings.copy(autoEqPerDeviceEnabled = enabled))
+                },
+                onDeleteProfile = onDeleteDeviceAudioProfile,
+                onClearAllProfiles = onClearAllDeviceAudioProfiles
+            )
+
             Spacer(modifier = Modifier.height(18.dp))
 
             // =========================================================================
@@ -501,13 +529,16 @@ fun PlaybackSettingsSheet(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            val crossfadeMixText = if (settings.crossfadeEnabled) {
-                                "Crossfade Mix: ${settings.crossfadeDurationSeconds}s Bridge Swell • ${atmosphereSnapshot.activePatternLabel}"
+                            val isLiveGen = settings.selectedAtmosphere.usesLiveGenerativeEngine
+                            val statusPrefix = if (isLiveGen) {
+                                "LIVE GENERATIVE (${(atmosphereSnapshot.activeWeatherIntensity * 100).roundToInt()}%)"
+                            } else if (settings.crossfadeEnabled) {
+                                "Crossfade Mix: ${settings.crossfadeDurationSeconds}s Bridge Swell"
                             } else {
-                                "Track Boundary Mix • ${atmosphereSnapshot.activePatternLabel}"
+                                "Track Boundary Mix"
                             }
                             Text(
-                                text = crossfadeMixText,
+                                text = "$statusPrefix • ${atmosphereSnapshot.activePatternLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ZuneCyan,
                                 modifier = Modifier
@@ -520,24 +551,37 @@ fun PlaybackSettingsSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val triggerButtonLabel = when (settings.selectedAtmosphere) {
+                                    AtmosphereType.RAINING -> "Trigger Lightning"
+                                    AtmosphereType.BEACH_SIDE -> "Trigger Wave Set"
+                                    else -> "Preview Variation"
+                                }
                                 TextButton(
                                     onClick = onTestTransition,
                                     modifier = Modifier.testTag("test_transition_effect_button")
                                 ) {
                                     Text(
-                                        text = "Preview Variation",
+                                        text = triggerButtonLabel,
                                         color = ZunePink,
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                 }
-                                TextButton(
-                                    onClick = onCollectAtmospherePacks,
-                                    modifier = Modifier.testTag("collect_atmosphere_packs_button")
-                                ) {
+                                if (!isLiveGen) {
+                                    TextButton(
+                                        onClick = onCollectAtmospherePacks,
+                                        modifier = Modifier.testTag("collect_atmosphere_packs_button")
+                                    ) {
+                                        Text(
+                                            text = if (atmosphereSnapshot.isCollectingPacks) "Updating Audio…" else "Refresh Audio",
+                                            color = ZuneTextSecondary,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                } else {
                                     Text(
-                                        text = if (atmosphereSnapshot.isCollectingPacks) "Updating Audio…" else "Refresh Audio",
-                                        color = ZuneTextSecondary,
-                                        style = MaterialTheme.typography.labelMedium
+                                        text = "Non-repeating 44.1 kHz",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuneTextTertiary
                                     )
                                 }
                             }
@@ -638,6 +682,96 @@ fun PlaybackSettingsSheet(
                         },
                         switchTestTag = "smart_shuffle_toggle_switch"
                     )
+
+                    SheetDivider()
+
+                    // Row 3: ReplayGain / Loudness Normalization (auto-bypassed in Bit-Perfect mode)
+                    val isBitPerfectActive = settings.isEffectiveBitPerfect(usbDacSnapshot.isUsbDacConnected)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("replay_gain_settings_section"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ZuneCyan.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = "ReplayGain Loudness Normalization",
+                                    tint = if (isBitPerfectActive) ZuneTextTertiary else ZuneCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ReplayGain Normalization",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isBitPerfectActive) {
+                                        "Bypassed automatically while Bit-Perfect audio is active"
+                                    } else {
+                                        "Keep shuffled playlists & albums volume-balanced"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isBitPerfectActive) PlexGold else ZuneTextSecondary
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 48.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            com.example.data.player.ReplayGainMode.entries.forEach { mode ->
+                                val isSelected = settings.replayGainMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                isSelected && isBitPerfectActive -> ZuneSurfaceHighlight
+                                                isSelected -> ZuneCyan.copy(alpha = 0.24f)
+                                                else -> ZuneSurfaceVariant
+                                            }
+                                        )
+                                        .clickable {
+                                            onUpdateSettings(settings.copy(replayGainMode = mode))
+                                        }
+                                        .padding(vertical = 8.dp)
+                                        .testTag("replay_gain_mode_${mode.id}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = when {
+                                            isSelected && isBitPerfectActive -> ZuneTextSecondary
+                                            isSelected -> ZuneCyan
+                                            else -> ZuneTextSecondary
+                                        },
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     SheetDivider()
 
@@ -985,6 +1119,24 @@ fun PlaybackSettingsSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // =========================================================================
+            // 4. CAR & MOBILE PLAYBACK DIAGNOSTICS
+            // =========================================================================
+            SheetSectionHeader(title = stringResource(com.example.R.string.diagnostics_section_title))
+            PlaybackDiagnosticsCard(
+                snapshot = playbackDiagnostics,
+                isHealingServerRoute = isHealingServerRoute,
+                onHealServerRoute = onHealServerRoute,
+                onClearDiagnostics = onClearDiagnostics,
+                onCopyReport = {
+                    val report = PlaybackDiagnosticsLog.formatShareableReport()
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("ZuneAmp Diagnostics", report))
+                }
+            )
+
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
@@ -1098,6 +1250,254 @@ private fun SheetToggleRow(
                 uncheckedTrackColor = ZuneSurfaceHighlight
             ),
             modifier = Modifier.testTag(switchTestTag)
+        )
+    }
+}
+
+@Composable
+private fun PlaybackDiagnosticsCard(
+    snapshot: PlaybackDiagnosticsSnapshot,
+    isHealingServerRoute: Boolean,
+    onHealServerRoute: () -> Unit,
+    onClearDiagnostics: () -> Unit,
+    onCopyReport: () -> Unit
+) {
+    var copiedFeedback by remember { mutableStateOf(false) }
+    val timeFmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ZuneSurface),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("playback_diagnostics_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Live status summary chips
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticStatusChip(
+                    label = "NETWORK",
+                    value = snapshot.networkLabel.ifBlank { "Unknown" },
+                    accent = if (snapshot.networkLabel.contains("Cell", ignoreCase = true) || snapshot.networkLabel.contains("Mobile", ignoreCase = true)) PlexGold else ZuneCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                DiagnosticStatusChip(
+                    label = "SERVER ROUTE",
+                    value = snapshot.activeServerRouteType.ifBlank { "Pending" },
+                    accent = when (snapshot.activeServerRouteType) {
+                        "Local LAN" -> ZuneAmber
+                        "Remote WAN" -> ZuneGreen
+                        "Plex Relay" -> ZuneCyan
+                        else -> ZuneTextSecondary
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticStatusChip(
+                    label = "HOST",
+                    value = snapshot.activeServerHost.ifBlank { "None" },
+                    accent = ZuneTextSecondary,
+                    modifier = Modifier.weight(1.2f)
+                )
+                DiagnosticStatusChip(
+                    label = "AUDIO OUTPUT",
+                    value = snapshot.audioOutputLabel.ifBlank { "Default" },
+                    accent = ZunePink,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (snapshot.lastErrorSummary.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ZunePink.copy(alpha = 0.14f))
+                        .border(1.dp, ZunePink.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("diagnostics_last_error_box")
+                ) {
+                    Text(
+                        text = snapshot.lastErrorSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneWhite,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+            }
+
+            // Action row: Heal Route + Copy Report + Clear
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZuneCyan.copy(alpha = 0.20f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isHealingServerRoute) { onHealServerRoute() }
+                        .testTag("diagnostics_heal_route_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .border(1.dp, ZuneCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isHealingServerRoute) {
+                                stringResource(com.example.R.string.diagnostics_healing_route)
+                            } else {
+                                stringResource(com.example.R.string.diagnostics_heal_route)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ZuneCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZuneSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onCopyReport()
+                            copiedFeedback = true
+                        }
+                        .testTag("diagnostics_copy_report_button")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (copiedFeedback) {
+                                stringResource(com.example.R.string.diagnostics_report_copied)
+                            } else {
+                                stringResource(com.example.R.string.diagnostics_copy_report)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (copiedFeedback) ZuneGreen else ZuneWhite,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (snapshot.recentEvents.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            copiedFeedback = false
+                            onClearDiagnostics()
+                        },
+                        modifier = Modifier.testTag("diagnostics_clear_log_button")
+                    ) {
+                        Text(
+                            text = stringResource(com.example.R.string.diagnostics_clear_log),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary
+                        )
+                    }
+                }
+            }
+
+            // Recent diagnostic event log (token-redacted, newest first)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .padding(10.dp)
+                    .testTag("diagnostics_event_log_box")
+            ) {
+                val recent = snapshot.recentEvents.takeLast(14).asReversed()
+                if (recent.isEmpty()) {
+                    Text(
+                        text = stringResource(com.example.R.string.diagnostics_no_events),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuneTextTertiary,
+                        fontSize = 11.sp
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        recent.forEach { entry ->
+                            val ts = remember(entry.timestampMs) { timeFmt.format(java.util.Date(entry.timestampMs)) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "$ts ${entry.category.label}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    color = if (entry.isError) ZunePink else ZuneCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = entry.message,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    lineHeight = 13.sp,
+                                    color = if (entry.isError) ZuneWhite else ZuneTextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticStatusChip(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(ZuneSurfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = ZuneTextTertiary,
+            fontSize = 9.sp,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = accent,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

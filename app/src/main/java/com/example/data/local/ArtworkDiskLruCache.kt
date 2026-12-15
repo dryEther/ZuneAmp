@@ -446,6 +446,9 @@ class ArtworkDiskLruCache(
          * when already compact (<= 24 KB) or when running in headless JVM unit tests.
          */
         internal fun createLowResThumbnailBytes(fullResBytes: ByteArray): ByteArray? {
+            if (fullResBytes.isEmpty() || fullResBytes.size > 24 * 1024 * 1024) return null
+            var decoded: Bitmap? = null
+            var scaled: Bitmap? = null
             return try {
                 val boundsOptions = BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
@@ -453,7 +456,7 @@ class ArtworkDiskLruCache(
                 BitmapFactory.decodeByteArray(fullResBytes, 0, fullResBytes.size, boundsOptions)
                 val width = boundsOptions.outWidth
                 val height = boundsOptions.outHeight
-                if (width <= 0 || height <= 0) {
+                if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
                     return if (fullResBytes.size <= 32 * 1024) fullResBytes else null
                 }
 
@@ -467,24 +470,29 @@ class ArtworkDiskLruCache(
                     inSampleSize = sampleSize
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
-                val decoded = BitmapFactory.decodeByteArray(fullResBytes, 0, fullResBytes.size, decodeOptions)
+                decoded = BitmapFactory.decodeByteArray(fullResBytes, 0, fullResBytes.size, decodeOptions)
+                    ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
                     ?: return if (fullResBytes.size <= 32 * 1024) fullResBytes else null
 
-                val scaled = if (decoded.width > targetDim || decoded.height > targetDim) {
+                scaled = if (decoded.width > targetDim || decoded.height > targetDim) {
                     Bitmap.createScaledBitmap(decoded, targetDim, targetDim, true)
                 } else {
                     decoded
                 }
+                if (scaled.isRecycled) return null
 
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
-                if (scaled !== decoded) {
-                    scaled.recycle()
-                }
-                decoded.recycle()
                 out.toByteArray().takeIf { it.isNotEmpty() }
             } catch (_: Throwable) {
                 if (fullResBytes.size <= 32 * 1024) fullResBytes else null
+            } finally {
+                if (scaled != null && scaled !== decoded && !scaled.isRecycled) {
+                    runCatching { scaled.recycle() }
+                }
+                if (decoded != null && !decoded.isRecycled) {
+                    runCatching { decoded.recycle() }
+                }
             }
         }
     }

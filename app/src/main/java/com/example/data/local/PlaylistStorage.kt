@@ -199,6 +199,9 @@ class PlaylistStorage(context: Context) {
             put("addedAt", addedAt)
             put("lastViewedAt", lastViewedAt)
             put("viewCount", viewCount)
+            put("fileSizeBytes", fileSizeBytes)
+            put("filePath", filePath)
+            put("languageCode", languageCode)
         }
     }
 
@@ -226,7 +229,10 @@ class PlaylistStorage(context: Context) {
             lyrics = optString("lyrics", ""),
             addedAt = optLong("addedAt", 0L),
             lastViewedAt = optLong("lastViewedAt", 0L),
-            viewCount = optInt("viewCount", 0)
+            viewCount = optInt("viewCount", 0),
+            fileSizeBytes = optLong("fileSizeBytes", 0L),
+            filePath = optString("filePath", ""),
+            languageCode = optString("languageCode", "")
         )
     }
 }

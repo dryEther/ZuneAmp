@@ -72,6 +72,8 @@ import com.example.ui.theme.ZuneTextSecondary
 import com.example.ui.theme.ZuneTextTertiary
 import com.example.ui.theme.ZuneWhite
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import kotlin.math.roundToInt
 
@@ -83,7 +85,11 @@ fun ArtistDetailScreen(
     onBack: () -> Unit,
     onAlbumSelected: (Album) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
     onTogglePin: () -> Unit,
+    onRateArtist: (Artist, Float) -> Unit = { _, _ -> },
+    onRateTrack: (Track, Float) -> Unit = { _, _ -> },
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     isTransitioning: Boolean = false,
     isRefreshing: Boolean = false,
@@ -91,6 +97,7 @@ fun ArtistDetailScreen(
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
+    var trackForRatingDialog by remember { mutableStateOf<Track?>(null) }
     val listState = rememberLazyListState()
     val kineticState = rememberZuneKineticScrollState()
     val kineticFling = rememberZuneKineticFlingBehavior(kineticState)
@@ -304,6 +311,25 @@ fun ArtistDetailScreen(
                         letterSpacing = (-1).sp
                     )
                 }
+            }
+        }
+
+        // Artist Plex Rating Bar
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 2.dp)
+            ) {
+                com.example.ui.components.PlexStarRatingBar(
+                    userRating = artist.userRating,
+                    onRate = { newRating -> onRateArtist(artist, newRating) },
+                    starSize = 22.dp,
+                    touchTargetSize = 48.dp,
+                    showNumericLabel = true,
+                    testTagPrefix = "artist_detail_rating"
+                )
             }
         }
 
@@ -530,10 +556,27 @@ fun ArtistDetailScreen(
                     )
                 }
 
+                if (track.userRating > 0f) {
+                    com.example.ui.components.PlexRatingCompactBadge(
+                        userRating = track.userRating,
+                        onClick = { trackForRatingDialog = track },
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                }
+
                 Text(
                     text = formatTime(track.durationMs),
                     style = MaterialTheme.typography.bodySmall,
                     color = ZuneTextTertiary
+                )
+
+                com.example.ui.components.TrackQueueActionMenuButton(
+                    track = track,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onRateTrack = { trackForRatingDialog = it },
+                    buttonSize = 36.dp,
+                    testTagPrefix = "artist_track_queue_menu"
                 )
             }
         }
@@ -547,6 +590,20 @@ fun ArtistDetailScreen(
                 )
             }
         }
+        }
+
+        val targetRateTrack = trackForRatingDialog
+        if (targetRateTrack != null) {
+            val liveTrack = artistTracks.firstOrNull {
+                it.ratingKey == targetRateTrack.ratingKey || it.id == targetRateTrack.id
+            } ?: targetRateTrack
+            com.example.ui.components.PlexRatingPickerDialog(
+                title = liveTrack.title,
+                subtitle = "${liveTrack.artist} • ${liveTrack.album}",
+                currentRating = liveTrack.userRating,
+                onRate = { newRating -> onRateTrack(liveTrack, newRating) },
+                onDismiss = { trackForRatingDialog = null }
+            )
         }
     }
 }

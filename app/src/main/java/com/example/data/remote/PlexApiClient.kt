@@ -30,6 +30,8 @@ open class PlexApiClient {
 
     private val client: OkHttpClient = buildOkHttpClient(connectTimeoutSec = 15L, readTimeoutSec = 60L)
     private val probeClient: OkHttpClient = buildOkHttpClient(connectTimeoutSec = 4L, readTimeoutSec = 8L)
+    private val sonicNearestCache = java.util.concurrent.ConcurrentHashMap<String, List<Track>>()
+    private val sonicUnsupportedServers = java.util.Collections.synchronizedSet(HashSet<String>())
 
     val clientIdentifier: String
         get() = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier()
@@ -609,6 +611,14 @@ open class PlexApiClient {
      *    for the artist's high-res `art` backdrop.
      * Returns the fully qualified Plex URL with token or null.
      */
+    private fun sanitizePlexHeader(raw: String?, fallback: String = ""): String {
+        val cleaned = raw
+            ?.trim()
+            ?.filter { it == '\t' || it in '\u0020'..'\u007e' }
+            .orEmpty()
+        return cleaned.ifEmpty { fallback }
+    }
+
     open suspend fun fetchArtistBackdrop(
         serverUrl: String,
         token: String,
@@ -617,18 +627,24 @@ open class PlexApiClient {
         sectionId: String = ""
     ): String? = withContext(Dispatchers.IO) {
         val cleanUrl = normalizeServerUrl(serverUrl)
-        val cleanToken = token.trim()
+        val cleanToken = sanitizePlexHeader(token)
         if (cleanUrl.isEmpty() || cleanToken.isEmpty()) return@withContext null
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return@withContext null
+        val safeClientId = sanitizePlexHeader(
+            clientIdentifier,
+            com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
+        )
 
         // 1. Try track metadata if trackRatingKey is provided
-        if (trackRatingKey.isNotEmpty()) {
+        val cleanTrackKey = trackRatingKey.trim()
+        if (cleanTrackKey.isNotEmpty()) {
             try {
-                val trackMetaUrl = "$cleanUrl/library/metadata/$trackRatingKey?includeChildren=0"
+                val trackMetaUrl = "$cleanUrl/library/metadata/${Uri.encode(cleanTrackKey)}?includeChildren=0"
                 val request = Request.Builder()
                     .url(trackMetaUrl)
                     .header("X-Plex-Token", cleanToken)
                     .header("Accept", "application/json")
-                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .header("X-Plex-Client-Identifier", safeClientId)
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
@@ -639,7 +655,7 @@ open class PlexApiClient {
                         }
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
 
         // 2. Query Plex library for the artist by name to extract the artist's high-res backdrop ('art')
@@ -647,8 +663,9 @@ open class PlexApiClient {
         if (trimmedArtist.isNotEmpty() && !isGenericPlaceholderName(trimmedArtist)) {
             val candidateUrls = mutableListOf<String>()
             val encodedName = Uri.encode(trimmedArtist)
-            if (sectionId.isNotEmpty()) {
-                candidateUrls.add("$cleanUrl/library/sections/$sectionId/all?type=8&title=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
+            val cleanSectionId = sectionId.trim()
+            if (cleanSectionId.isNotEmpty()) {
+                candidateUrls.add("$cleanUrl/library/sections/${Uri.encode(cleanSectionId)}/all?type=8&title=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
             }
             candidateUrls.add("$cleanUrl/search?type=8&query=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
 
@@ -658,7 +675,7 @@ open class PlexApiClient {
                         .url(queryUrl)
                         .header("X-Plex-Token", cleanToken)
                         .header("Accept", "application/json")
-                        .header("X-Plex-Client-Identifier", clientIdentifier)
+                        .header("X-Plex-Client-Identifier", safeClientId)
                         .build()
                     client.newCall(request).execute().use { response ->
                         if (response.isSuccessful) {
@@ -669,7 +686,7 @@ open class PlexApiClient {
                             }
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (_: Throwable) {}
             }
         }
 
@@ -738,24 +755,31 @@ open class PlexApiClient {
         sectionId: String = ""
     ): ArtistBioResult? = withContext(Dispatchers.IO) {
         val cleanUrl = normalizeServerUrl(serverUrl)
-        val cleanToken = token.trim()
+        val cleanToken = sanitizePlexHeader(token)
         val trimmedArtist = artistName.trim()
         if (trimmedArtist.isEmpty() || isGenericPlaceholderName(trimmedArtist)) return@withContext null
+        val safeClientId = sanitizePlexHeader(
+            clientIdentifier,
+            com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
+        )
 
         var plexGenres: List<String> = emptyList()
         var plexCountry = ""
 
-        if (cleanUrl.isNotEmpty() && cleanToken.isNotEmpty()) {
+        if (cleanUrl.isNotEmpty() && cleanToken.isNotEmpty() &&
+            (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://"))
+        ) {
             // 1. Resolve artistRatingKey (grandparentRatingKey) from track metadata
             var artistRatingKey = ""
-            if (trackRatingKey.isNotBlank()) {
+            val cleanTrackKey = trackRatingKey.trim()
+            if (cleanTrackKey.isNotBlank()) {
                 try {
-                    val trackMetaUrl = "$cleanUrl/library/metadata/$trackRatingKey?includeChildren=0"
+                    val trackMetaUrl = "$cleanUrl/library/metadata/${Uri.encode(cleanTrackKey)}?includeChildren=0"
                     val req = Request.Builder()
                         .url(trackMetaUrl)
                         .header("X-Plex-Token", cleanToken)
                         .header("Accept", "application/json")
-                        .header("X-Plex-Client-Identifier", clientIdentifier)
+                        .header("X-Plex-Client-Identifier", safeClientId)
                         .build()
                     client.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) {
@@ -769,7 +793,7 @@ open class PlexApiClient {
                             }
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (_: Throwable) {}
             }
 
             // 2. If we have an artist ratingKey, fetch full Plex artist metadata (summary included)
@@ -784,9 +808,10 @@ open class PlexApiClient {
 
             // 3. Fallback Plex search by artist name (type=8)
             val encodedName = Uri.encode(trimmedArtist)
+            val cleanSectionId = sectionId.trim()
             val searchUrls = buildList {
-                if (sectionId.isNotBlank()) {
-                    add("$cleanUrl/library/sections/$sectionId/all?type=8&title=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
+                if (cleanSectionId.isNotBlank()) {
+                    add("$cleanUrl/library/sections/${Uri.encode(cleanSectionId)}/all?type=8&title=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
                 }
                 add("$cleanUrl/search?type=8&query=$encodedName&X-Plex-Container-Start=0&X-Plex-Container-Size=5")
             }
@@ -796,7 +821,7 @@ open class PlexApiClient {
                         .url(url)
                         .header("X-Plex-Token", cleanToken)
                         .header("Accept", "application/json")
-                        .header("X-Plex-Client-Identifier", clientIdentifier)
+                        .header("X-Plex-Client-Identifier", safeClientId)
                         .build()
                     val matchedKey = client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
@@ -1098,6 +1123,83 @@ open class PlexApiClient {
         } catch (t: Throwable) {
             emptyList()
         }
+    }
+
+    /**
+     * Queries Plex Sonic Analysis for tracks that are acoustically nearest to [ratingKey]
+     * via `GET /library/metadata/{ratingKey}/nearest`.
+     *
+     * Gracefully returns an empty list if the server does not have Sonic Analysis enabled
+     * (e.g., non-Plex-Pass server or un-analyzed library), caching negative capability per
+     * server session so fallback to local + ListenBrainz intelligence stays instantaneous.
+     */
+    open suspend fun fetchSonicallySimilarTracks(
+        serverUrl: String,
+        token: String,
+        ratingKey: String,
+        limit: Int = 25,
+        maxDistance: Float? = null
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = ratingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) {
+            return@withContext emptyList()
+        }
+        val cacheKey = "$cleanUrl::$cleanKey::$limit"
+        sonicNearestCache[cacheKey]?.let { return@withContext it }
+        if (sonicUnsupportedServers.contains(cleanUrl)) {
+            return@withContext emptyList()
+        }
+
+        try {
+            val clampedLimit = limit.coerceIn(5, 60)
+            val distanceParam = if (maxDistance != null && maxDistance > 0f) {
+                "&maxDistance=${"%.2f".format(java.util.Locale.US, maxDistance)}"
+            } else {
+                ""
+            }
+            val url = "$cleanUrl/library/metadata/$cleanKey/nearest?limit=$clampedLimit$distanceParam&excludeFields=summary,lyrics"
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Plex-Token", cleanToken)
+                .header("Accept", "application/json")
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .build()
+
+            probeClient.newCall(request).execute().use { response ->
+                when {
+                    response.code == 404 || response.code == 400 || response.code == 501 -> {
+                        // Server endpoint unavailable or Sonic Analysis not enabled
+                        sonicUnsupportedServers.add(cleanUrl)
+                        emptyList()
+                    }
+                    !response.isSuccessful -> emptyList()
+                    else -> {
+                        val charStream = response.body?.charStream() ?: return@use emptyList()
+                        val tracks = parseTracksStreaming(charStream, cleanUrl, cleanToken, 0).items
+                            .filter { it.ratingKey.ifBlank { it.id } != cleanKey }
+                        if (sonicNearestCache.size > 120) {
+                            sonicNearestCache.clear()
+                        }
+                        sonicNearestCache[cacheKey] = tracks
+                        tracks
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun isSonicLikelySupported(serverUrl: String): Boolean {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        return cleanUrl.isNotBlank() && !sonicUnsupportedServers.contains(cleanUrl)
+    }
+
+    fun resetSonicCapabilityCache() {
+        sonicUnsupportedServers.clear()
+        sonicNearestCache.clear()
     }
 
     /**
@@ -1459,6 +1561,7 @@ open class PlexApiClient {
         var art = ""
         var childCount = 1
         var leafCount = 0
+        var userRating = 0f
 
         reader.beginObject()
         while (reader.hasNext()) {
@@ -1470,6 +1573,10 @@ open class PlexApiClient {
                 "art" -> art = nextStringSafe(reader)
                 "childCount" -> childCount = nextIntSafe(reader, 1)
                 "leafCount" -> leafCount = nextIntSafe(reader, 0)
+                "userRating" -> {
+                    val parsed = nextStringSafe(reader).toFloatOrNull() ?: 0f
+                    userRating = com.example.model.PlexRating.normalizePlexRating(parsed)
+                }
                 else -> reader.skipValue()
             }
         }
@@ -1492,7 +1599,8 @@ open class PlexApiClient {
             thumbUrl = thumbUrl,
             bio = "",
             albumCount = childCount.coerceAtLeast(1),
-            trackCount = leafCount
+            trackCount = leafCount,
+            userRating = userRating
         )
     }
 
@@ -1560,6 +1668,7 @@ open class PlexApiClient {
         var genre = "Music"
         var addedAt = 0L
         var lastViewedAt = 0L
+        var userRating = 0f
 
         reader.beginObject()
         while (reader.hasNext()) {
@@ -1605,6 +1714,10 @@ open class PlexApiClient {
                 }
                 "addedAt" -> addedAt = nextLongSafe(reader, 0L)
                 "lastViewedAt" -> lastViewedAt = nextLongSafe(reader, 0L)
+                "userRating" -> {
+                    val parsed = nextStringSafe(reader).toFloatOrNull() ?: 0f
+                    userRating = com.example.model.PlexRating.normalizePlexRating(parsed)
+                }
                 else -> reader.skipValue()
             }
         }
@@ -1633,7 +1746,8 @@ open class PlexApiClient {
             trackCount = trackCount,
             genre = genre,
             addedAt = addedAt,
-            lastViewedAt = lastViewedAt
+            lastViewedAt = lastViewedAt,
+            userRating = userRating
         )
     }
 
@@ -1717,10 +1831,17 @@ open class PlexApiClient {
         var grandparentThumb = ""
         var genre = "Music"
         var partKey = ""
+        var fileSizeBytes = 0L
+        var filePath = ""
         var audioCodec = ""
         var bitRateVal = 0
         var bitDepthVal = 0
         var samplingRateVal = 0
+        var streamGainDb: Float? = null
+        var streamAlbumGainDb: Float? = null
+        var streamLoudnessLufs: Float? = null
+        var streamPeakAmplitude: Float? = null
+        var userRating = 0f
 
         reader.beginObject()
         while (reader.hasNext()) {
@@ -1737,6 +1858,10 @@ open class PlexApiClient {
                 "addedAt" -> addedAt = nextLongSafe(reader, 0L)
                 "lastViewedAt" -> lastViewedAt = nextLongSafe(reader, 0L)
                 "viewCount" -> viewCount = nextIntSafe(reader, 0)
+                "userRating" -> {
+                    val parsed = nextStringSafe(reader).toFloatOrNull() ?: 0f
+                    userRating = com.example.model.PlexRating.normalizePlexRating(parsed)
+                }
                 "thumb" -> thumb = nextStringSafe(reader)
                 "parentThumb" -> parentThumb = nextStringSafe(reader)
                 "art" -> art = nextStringSafe(reader)
@@ -1769,6 +1894,18 @@ open class PlexApiClient {
                                                                         partKey = k
                                                                     }
                                                                 }
+                                                                "size" -> {
+                                                                    val sz = nextLongSafe(reader, 0L)
+                                                                    if (sz > fileSizeBytes) {
+                                                                        fileSizeBytes = sz
+                                                                    }
+                                                                }
+                                                                "file" -> {
+                                                                    val fp = nextStringSafe(reader)
+                                                                    if (filePath.isEmpty() && fp.isNotEmpty()) {
+                                                                        filePath = fp
+                                                                    }
+                                                                }
                                                                 "Stream" -> {
                                                                     if (reader.peek() == JsonToken.BEGIN_ARRAY) {
                                                                         reader.beginArray()
@@ -1788,6 +1925,22 @@ open class PlexApiClient {
                                                                                         "bitrate" -> {
                                                                                             val br = nextIntSafe(reader, 0)
                                                                                             if (bitRateVal <= 0 && br > 0) bitRateVal = br
+                                                                                        }
+                                                                                        "gain" -> {
+                                                                                            val parsed = nextStringSafe(reader).toFloatOrNull()
+                                                                                            if (parsed != null && parsed.isFinite()) streamGainDb = parsed
+                                                                                        }
+                                                                                        "albumGain" -> {
+                                                                                            val parsed = nextStringSafe(reader).toFloatOrNull()
+                                                                                            if (parsed != null && parsed.isFinite()) streamAlbumGainDb = parsed
+                                                                                        }
+                                                                                        "loudness" -> {
+                                                                                            val parsed = nextStringSafe(reader).toFloatOrNull()
+                                                                                            if (parsed != null && parsed.isFinite()) streamLoudnessLufs = parsed
+                                                                                        }
+                                                                                        "peak" -> {
+                                                                                            val parsed = nextStringSafe(reader).toFloatOrNull()
+                                                                                            if (parsed != null && parsed.isFinite()) streamPeakAmplitude = parsed
                                                                                         }
                                                                                         else -> reader.skipValue()
                                                                                     }
@@ -1852,10 +2005,19 @@ open class PlexApiClient {
 
         val safePartKey = if (partKey.isNotEmpty()) Uri.encode(partKey, "/:") else ""
 
-        val persistentSessionId = "${clientIdentifier}_media_session"
-        val universalTranscodeUrl = "$cleanUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$effectiveKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=1&maxAudioBitrate=320&audioCodec=mp3&session=$persistentSessionId&X-Plex-Session-Identifier=$persistentSessionId&X-Plex-Platform=Chrome&X-Plex-Product=Plex%20Web&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$cleanToken&X-Plex-Client-Identifier=$clientIdentifier"
+        val safeClientId = sanitizePlexHeader(
+            clientIdentifier,
+            com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
+        )
+        val persistentSessionId = "${safeClientId}_media_session"
+        val encodedKey = Uri.encode(effectiveKey)
+        val universalTranscodeUrl = if (cleanUrl.isNotEmpty()) {
+            "$cleanUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$encodedKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=1&maxAudioBitrate=320&audioCodec=mp3&session=$persistentSessionId&X-Plex-Session-Identifier=$persistentSessionId&X-Plex-Platform=Chrome&X-Plex-Product=Plex%20Web&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$cleanToken&X-Plex-Client-Identifier=$safeClientId"
+        } else {
+            ""
+        }
 
-        val streamUrl = if (safePartKey.isNotEmpty()) {
+        val streamUrl = if (safePartKey.isNotEmpty() && cleanUrl.isNotEmpty()) {
             "$cleanUrl$safePartKey?X-Plex-Token=$cleanToken"
         } else {
             universalTranscodeUrl
@@ -1887,7 +2049,7 @@ open class PlexApiClient {
         }
         val bitrate = if (baseBitrate.isNotEmpty()) "$depthAndRatePrefix$baseBitrate" else depthAndRatePrefix.removeSuffix(" • ")
 
-        return Track(
+        val parsedTrack = Track(
             id = effectiveKey,
             ratingKey = effectiveKey,
             parentRatingKey = parentRatingKey,
@@ -1906,8 +2068,21 @@ open class PlexApiClient {
             lyrics = "",
             addedAt = addedAt,
             lastViewedAt = lastViewedAt,
-            viewCount = viewCount
+            viewCount = viewCount,
+            fileSizeBytes = fileSizeBytes,
+            filePath = filePath,
+            gainDb = streamGainDb,
+            albumGainDb = streamAlbumGainDb,
+            loudnessLufs = streamLoudnessLufs,
+            peakAmplitude = streamPeakAmplitude,
+            userRating = userRating
         )
+        val detectedLang = com.example.data.player.SongLanguageDetector.detectLanguageCode(parsedTrack)
+        return if (detectedLang.isNotBlank()) {
+            parsedTrack.copy(languageCode = detectedLang)
+        } else {
+            parsedTrack
+        }
     }
 
     private fun nextStringSafe(reader: JsonReader, defaultVal: String = ""): String {
@@ -2265,6 +2440,105 @@ open class PlexApiClient {
                         source = if (isSynced) "Plex Server (Synced)" else "Plex Server"
                     )
                 } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Syncs a user rating (0..10 scale; <= 0 clears rating via `-1`) to the Plex Media Server
+     * using the official Plex `/:/rate` endpoint for Tracks, Albums, or Artists.
+     */
+    open suspend fun setItemRating(
+        serverUrl: String,
+        token: String,
+        ratingKey: String,
+        userRating: Float
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = ratingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) return@withContext false
+
+        val endpointUrl = com.example.model.PlexRating.buildRateEndpointUrl(
+            cleanServerUrl = cleanUrl,
+            ratingKey = cleanKey,
+            plexRating = userRating
+        )
+
+        try {
+            val emptyBody = ByteArray(0).toRequestBody(null)
+            val putRequest = Request.Builder()
+                .url(endpointUrl)
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("X-Plex-Product", "Zune for Plexamp")
+                .header("X-Plex-Device", "Android")
+                .header("Accept", "application/json")
+                .put(emptyBody)
+                .build()
+
+            probeClient.newCall(putRequest).execute().use { response ->
+                if (response.isSuccessful) return@withContext true
+                // Older Plex Media Server builds sometimes accept GET on /:/rate if PUT returns 405
+                if (response.code == 405) {
+                    val getRequest = Request.Builder()
+                        .url(endpointUrl)
+                        .header("X-Plex-Token", cleanToken)
+                        .header("X-Plex-Client-Identifier", clientIdentifier)
+                        .header("X-Plex-Product", "Zune for Plexamp")
+                        .header("X-Plex-Device", "Android")
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+                    probeClient.newCall(getRequest).execute().use { fallbackResponse ->
+                        return@withContext fallbackResponse.isSuccessful
+                    }
+                }
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Fetches the live [userRating] (0..10 scale, 0f if unrated) for a single Plex metadata item
+     * directly from `/library/metadata/{ratingKey}`. Returns null if unreachable.
+     */
+    open suspend fun fetchItemUserRating(
+        serverUrl: String,
+        token: String,
+        ratingKey: String
+    ): Float? = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = ratingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) return@withContext null
+
+        try {
+            val request = Request.Builder()
+                .url("$cleanUrl/library/metadata/$cleanKey")
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .build()
+
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                val json = JSONObject(body)
+                val mc = json.optJSONObject("MediaContainer") ?: return@withContext null
+                val arr = mc.optJSONArray("Metadata") ?: return@withContext null
+                if (arr.length() == 0) return@withContext null
+                val item = arr.getJSONObject(0)
+                val rawRating = if (item.has("userRating") && !item.isNull("userRating")) {
+                    item.optDouble("userRating", 0.0).toFloat()
+                } else {
+                    0f
+                }
+                com.example.model.PlexRating.normalizePlexRating(rawRating)
             }
         } catch (_: Exception) {
             null

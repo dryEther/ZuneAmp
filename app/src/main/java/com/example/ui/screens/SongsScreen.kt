@@ -65,6 +65,7 @@ import com.example.model.Playlist
 import com.example.model.Track
 import com.example.ui.animation.rememberZuneKineticFlingBehavior
 import com.example.ui.animation.rememberZuneKineticScrollState
+import com.example.ui.animation.zuneHorizontalCarousel
 import com.example.ui.animation.zuneKineticScrollContainer
 import com.example.ui.animation.zuneTilt
 import androidx.compose.runtime.mutableIntStateOf
@@ -133,10 +134,15 @@ private fun buildSongsCatalogSnapshot(
             if (recentlyPlayedTracks.isNotEmpty() && searchQuery.isBlank()) {
                 recentlyPlayedTracks
             } else {
-                tracks.filter { it.lastViewedAt > 0L }.sortedByDescending { it.lastViewedAt }.ifEmpty { tracks }
+                tracks
+                    .filter { it.lastViewedAt > 0L || it.viewCount > 0 }
+                    .sortedByDescending { it.lastViewedAt }
             }
         }
         "favorites" -> tracks.filter { it.isFavorite }
+        "top_rated" -> tracks
+            .filter { it.userRating >= 6f }
+            .sortedWith(compareByDescending<Track> { it.userRating }.thenBy { it.title.lowercase() })
         else -> tracks.sortedByZuneKey { it.title }
     }
 
@@ -194,7 +200,8 @@ private data class SongsCatalogCacheKey(
     val recentPlayedSize: Int,
     val searchQuery: String,
     val filterMode: String,
-    val topItemsCount: Int
+    val topItemsCount: Int,
+    val topRatedStamp: Int = 0
 )
 
 @Volatile
@@ -208,6 +215,9 @@ private fun resolveOrBuildSongsCatalogSnapshot(
     filterMode: String,
     topItemsCount: Int
 ): SongsCatalogSnapshot {
+    val topRatedStamp = if (filterMode == "top_rated") {
+        tracks.sumOf { (it.userRating * 2f).toInt() }
+    } else 0
     val key = SongsCatalogCacheKey(
         size = tracks.size,
         firstId = tracks.firstOrNull()?.id.orEmpty(),
@@ -216,7 +226,8 @@ private fun resolveOrBuildSongsCatalogSnapshot(
         recentPlayedSize = recentlyPlayedTracks.size,
         searchQuery = searchQuery,
         filterMode = filterMode,
-        topItemsCount = topItemsCount
+        topItemsCount = topItemsCount,
+        topRatedStamp = topRatedStamp
     )
     cachedSongsSnapshotEntry?.let { (cachedKey, snapshot) ->
         if (cachedKey == key) return snapshot
@@ -252,8 +263,12 @@ fun SongsScreen(
     onRescanLibrary: (() -> Unit)? = null,
     onSearchQueryChange: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
+    onOpenAlbumForTrack: ((Track) -> Unit)? = null,
     onSmartShuffle: ((List<Track>) -> Unit)? = null,
     onToggleFavorite: (Track) -> Unit,
+    onRateTrack: ((Track, Float) -> Unit)? = null,
     activeDjMode: DjMode = DjMode.OFF,
     onSelectDjMode: ((DjMode) -> Unit)? = null,
     playlists: List<Playlist> = emptyList(),
@@ -264,11 +279,12 @@ fun SongsScreen(
     onRefresh: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var filterMode by rememberSaveable { mutableStateOf("az") } // "az", "smart_shuffle", "recent_added", "recent_played", "favorites"
+    var filterMode by rememberSaveable { mutableStateOf("az") } // "az", "smart_shuffle", "top_rated", "recent_added", "recent_played", "favorites"
     var isJumpGridVisible by remember { mutableStateOf(false) }
     var pendingJumpLetter by remember { mutableStateOf<Char?>(null) }
     var pendingJumpNonce by remember { mutableIntStateOf(0) }
     var trackForAddToPlaylistDialog by remember { mutableStateOf<Track?>(null) }
+    var trackForRatingDialog by remember { mutableStateOf<Track?>(null) }
     val listState = rememberLazyListState()
     val kineticState = rememberZuneKineticScrollState()
     val kineticFling = rememberZuneKineticFlingBehavior(kineticState)
@@ -278,6 +294,7 @@ fun SongsScreen(
         listOf(
             "az" to "a–z",
             "smart_shuffle" to "smart shuffle ★",
+            "top_rated" to "top rated ★",
             "recent_added" to "recently added",
             "recent_played" to "recently played",
             "favorites" to "loved ♥"
@@ -286,7 +303,10 @@ fun SongsScreen(
 
     val topItemsCount = if (isIndexing) 5 else 4
     val isLargeCatalog = tracks.size > 250
-    val fullCacheKey = remember(tracks.size, tracks.firstOrNull()?.id, tracks.lastOrNull()?.id, recentlyAddedTracks.size, recentlyPlayedTracks.size, searchQuery, filterMode, topItemsCount) {
+    val topRatedStamp = if (filterMode == "top_rated") {
+        tracks.sumOf { (it.userRating * 2f).toInt() }
+    } else 0
+    val fullCacheKey = remember(tracks.size, tracks.firstOrNull()?.id, tracks.lastOrNull()?.id, recentlyAddedTracks.size, recentlyPlayedTracks.size, searchQuery, filterMode, topItemsCount, topRatedStamp) {
         SongsCatalogCacheKey(
             size = tracks.size,
             firstId = tracks.firstOrNull()?.id.orEmpty(),
@@ -295,7 +315,8 @@ fun SongsScreen(
             recentPlayedSize = recentlyPlayedTracks.size,
             searchQuery = searchQuery,
             filterMode = filterMode,
-            topItemsCount = topItemsCount
+            topItemsCount = topItemsCount,
+            topRatedStamp = topRatedStamp
         )
     }
 
@@ -674,10 +695,16 @@ fun SongsScreen(
                             isCurrent = isCurrent,
                             isPlaying = isPlaying && isCurrent,
                             onClick = { onPlayTrack(track, activeTracks) },
+                            onLongClick = onOpenAlbumForTrack?.let { openAlbum -> { openAlbum(track) } },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onAddToPlaylist = if (onAddTrackToPlaylist != null) {
                                 { trackForAddToPlaylistDialog = track }
-                            } else null
+                            } else null,
+                            onRateTrack = if (onRateTrack != null) {
+                                { trackForRatingDialog = track }
+                            } else null,
+                            onPlayNext = { onPlayNext(track) },
+                            onAddToQueue = { onAddToQueue(track) }
                         )
                     }
                 }
@@ -693,10 +720,16 @@ fun SongsScreen(
                         isCurrent = isCurrent,
                         isPlaying = isPlaying && isCurrent,
                         onClick = { onPlayTrack(track, activeTracks) },
+                        onLongClick = onOpenAlbumForTrack?.let { openAlbum -> { openAlbum(track) } },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onAddToPlaylist = if (onAddTrackToPlaylist != null) {
                             { trackForAddToPlaylistDialog = track }
-                        } else null
+                        } else null,
+                        onRateTrack = if (onRateTrack != null) {
+                            { trackForRatingDialog = track }
+                        } else null,
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToQueue = { onAddToQueue(track) }
                     )
                 }
             }
@@ -797,6 +830,20 @@ fun SongsScreen(
                 onDismiss = { trackForAddToPlaylistDialog = null }
             )
         }
+
+        val targetRateTrack = trackForRatingDialog
+        if (targetRateTrack != null && onRateTrack != null) {
+            val liveTrack = tracks.firstOrNull {
+                it.ratingKey == targetRateTrack.ratingKey || it.id == targetRateTrack.id
+            } ?: targetRateTrack
+            com.example.ui.components.PlexRatingPickerDialog(
+                title = liveTrack.title,
+                subtitle = "${liveTrack.artist} • ${liveTrack.album}",
+                currentRating = liveTrack.userRating,
+                onRate = { newRating -> onRateTrack(liveTrack, newRating) },
+                onDismiss = { trackForRatingDialog = null }
+            )
+        }
     }
 }
 
@@ -894,9 +941,17 @@ fun ZuneGuestDjConsoleStrip(
 
             Spacer(modifier = Modifier.height(6.dp))
 
+            val djModeListState = rememberLazyListState()
             LazyRow(
+                state = djModeListState,
                 contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zuneHorizontalCarousel(
+                        state = djModeListState,
+                        id = "songs_dj_modes_row"
+                    )
             ) {
                 items(DjMode.entries, key = { it.id }) { mode ->
                     val isSelected = mode == activeDjMode
@@ -947,13 +1002,17 @@ fun SongItemRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onToggleFavorite: () -> Unit,
-    onAddToPlaylist: (() -> Unit)? = null
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRateTrack: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .zuneTilt(scaleDown = 0.97f, onClick = onClick)
+            .zuneTilt(scaleDown = 0.97f, onClick = onClick, onLongClick = onLongClick)
             .background(if (isCurrent) ZuneSurfaceHighlight.copy(alpha = 0.5f) else Color.Transparent)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .testTag("song_item_${track.id}"),
@@ -1043,6 +1102,14 @@ fun SongItemRow(
             }
         }
 
+        if (track.userRating > 0f) {
+            com.example.ui.components.PlexRatingCompactBadge(
+                userRating = track.userRating,
+                onClick = onRateTrack,
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        }
+
         if (onAddToPlaylist != null) {
             IconButton(
                 onClick = onAddToPlaylist,
@@ -1079,5 +1146,18 @@ fun SongItemRow(
             style = MaterialTheme.typography.bodySmall,
             color = ZuneTextTertiary
         )
+
+        if (onPlayNext != null && onAddToQueue != null) {
+            com.example.ui.components.TrackQueueActionMenuButton(
+                track = track,
+                onPlayNext = { onPlayNext() },
+                onAddToQueue = { onAddToQueue() },
+                onAddToPlaylist = onAddToPlaylist?.let { add -> { add() } },
+                onGoToAlbum = onLongClick?.let { openAlb -> { openAlb() } },
+                onRateTrack = onRateTrack?.let { rate -> { rate() } },
+                buttonSize = 36.dp,
+                testTagPrefix = "song_queue_menu"
+            )
+        }
     }
 }

@@ -648,16 +648,22 @@ object ZuneThemeColorController {
                 } else null)
 
             if (albumDiskFile != null && albumDiskFile.exists()) {
-                val bmp = decodeSampledBitmap(albumDiskFile.readBytes(), targetDim = 64)
+                val bmp = decodeSampledBitmapFromFile(albumDiskFile, targetDim = 64)
                 if (bmp != null) {
-                    val palette = ZuneArtworkColorExtractor.extractArtistGradientPaletteFromBitmap(
-                        bitmap = bmp,
-                        artistName = cleanArtist,
-                        sourceKey = lookupKey
-                    )
-                    if (palette != null) {
-                        val blurred = ZuneArtworkColorExtractor.createBlurredBackdropImageBitmap(bmp)
-                        return@withContext palette to blurred
+                    try {
+                        val palette = ZuneArtworkColorExtractor.extractArtistGradientPaletteFromBitmap(
+                            bitmap = bmp,
+                            artistName = cleanArtist,
+                            sourceKey = lookupKey
+                        )
+                        if (palette != null) {
+                            val blurred = ZuneArtworkColorExtractor.createBlurredBackdropImageBitmap(bmp)
+                            return@withContext palette to blurred
+                        }
+                    } finally {
+                        if (!bmp.isRecycled) {
+                            runCatching { bmp.recycle() }
+                        }
                     }
                 }
             }
@@ -702,16 +708,22 @@ object ZuneThemeColorController {
                 } else null)
 
             if (fallbackDiskFile != null && fallbackDiskFile.exists()) {
-                val bmp = decodeSampledBitmap(fallbackDiskFile.readBytes(), targetDim = 64)
+                val bmp = decodeSampledBitmapFromFile(fallbackDiskFile, targetDim = 64)
                 if (bmp != null) {
-                    val palette = ZuneArtworkColorExtractor.extractArtistGradientPaletteFromBitmap(
-                        bitmap = bmp,
-                        artistName = cleanArtist,
-                        sourceKey = lookupKey
-                    )
-                    if (palette != null) {
-                        val blurred = ZuneArtworkColorExtractor.createBlurredBackdropImageBitmap(bmp)
-                        return@withContext palette to blurred
+                    try {
+                        val palette = ZuneArtworkColorExtractor.extractArtistGradientPaletteFromBitmap(
+                            bitmap = bmp,
+                            artistName = cleanArtist,
+                            sourceKey = lookupKey
+                        )
+                        if (palette != null) {
+                            val blurred = ZuneArtworkColorExtractor.createBlurredBackdropImageBitmap(bmp)
+                            return@withContext palette to blurred
+                        }
+                    } finally {
+                        if (!bmp.isRecycled) {
+                            runCatching { bmp.recycle() }
+                        }
                     }
                 }
             }
@@ -805,14 +817,20 @@ object ZuneThemeColorController {
                 } else null)
 
             if (diskFile != null && diskFile.exists()) {
-                val bmp = decodeSampledBitmap(diskFile.readBytes(), targetDim = 64)
+                val bmp = decodeSampledBitmapFromFile(diskFile, targetDim = 64)
                 if (bmp != null) {
-                    val palette = ZuneArtworkColorExtractor.extractArtistGradientPaletteFromBitmap(
-                        bitmap = bmp,
-                        artistName = cleanArtist,
-                        sourceKey = lookupKey
-                    )
-                    if (palette != null) return@withContext palette
+                    try {
+                        val palette = ZuneArtworkColorExtractor.extractArtistGradientPaletteFromBitmap(
+                            bitmap = bmp,
+                            artistName = cleanArtist,
+                            sourceKey = lookupKey
+                        )
+                        if (palette != null) return@withContext palette
+                    } finally {
+                        if (!bmp.isRecycled) {
+                            runCatching { bmp.recycle() }
+                        }
+                    }
                 }
             }
 
@@ -946,10 +964,16 @@ object ZuneThemeColorController {
                 ?: OnlineArtworkClient.getDiskCachedFileByUrl(cleanUrl, ArtworkResolutionStage.FULL_RES)
 
             if (diskFile != null && diskFile.exists()) {
-                val bmp = decodeSampledBitmap(diskFile.readBytes(), targetDim = 64)
+                val bmp = decodeSampledBitmapFromFile(diskFile, targetDim = 64)
                 if (bmp != null) {
-                    val palette = ZuneArtworkColorExtractor.extractPaletteFromBitmap(bmp, effectiveKey)
-                    if (palette != null) return@withContext palette
+                    try {
+                        val palette = ZuneArtworkColorExtractor.extractPaletteFromBitmap(bmp, effectiveKey)
+                        if (palette != null) return@withContext palette
+                    } finally {
+                        if (!bmp.isRecycled) {
+                            runCatching { bmp.recycle() }
+                        }
+                    }
                 }
             }
 
@@ -987,15 +1011,76 @@ object ZuneThemeColorController {
         }
     }
 
-    private fun decodeSampledBitmap(bytes: ByteArray, targetDim: Int): Bitmap? {
-        if (bytes.isEmpty()) return null
+    private const val MAX_DECODE_FILE_BYTES = 24L * 1024L * 1024L
+    private const val MAX_DECODE_DIMENSION = 16384
+    private const val MIN_IMAGE_HEADER_BYTES = 12
+
+    private fun hasValidImageHeader(header: ByteArray, length: Int): Boolean {
+        if (length < MIN_IMAGE_HEADER_BYTES || header.size < MIN_IMAGE_HEADER_BYTES) return false
+        val b0 = header[0].toInt() and 0xFF
+        val b1 = header[1].toInt() and 0xFF
+        val b2 = header[2].toInt() and 0xFF
+        val b3 = header[3].toInt() and 0xFF
+        // JPEG: FF D8 FF
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 &&
+            (header[4].toInt() and 0xFF) == 0x0D &&
+            (header[5].toInt() and 0xFF) == 0x0A &&
+            (header[6].toInt() and 0xFF) == 0x1A &&
+            (header[7].toInt() and 0xFF) == 0x0A
+        ) return true
+        // GIF87a / GIF89a
+        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38 &&
+            ((header[4].toInt() and 0xFF) == 0x37 || (header[4].toInt() and 0xFF) == 0x39) &&
+            (header[5].toInt() and 0xFF) == 0x61
+        ) return true
+        // WebP: RIFF....WEBP
+        if (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+            (header[8].toInt() and 0xFF) == 0x57 &&
+            (header[9].toInt() and 0xFF) == 0x45 &&
+            (header[10].toInt() and 0xFF) == 0x42 &&
+            (header[11].toInt() and 0xFF) == 0x50
+        ) return true
+        // BMP: BM
+        if (b0 == 0x42 && b1 == 0x4D) return true
+        // HEIF / AVIF / ISOBMFF: ....ftyp
+        if ((header[4].toInt() and 0xFF) == 0x66 &&
+            (header[5].toInt() and 0xFF) == 0x74 &&
+            (header[6].toInt() and 0xFF) == 0x79 &&
+            (header[7].toInt() and 0xFF) == 0x70
+        ) return true
+        return false
+    }
+
+    internal fun decodeSampledBitmapFromFile(file: java.io.File?, targetDim: Int = 64): Bitmap? {
+        if (file == null) return null
+        val safeTarget = targetDim.coerceIn(16, 512)
         return try {
+            if (!file.exists() || !file.isFile || !file.canRead()) return null
+            val fileLength = file.length()
+            if (fileLength < MIN_IMAGE_HEADER_BYTES || fileLength > MAX_DECODE_FILE_BYTES) return null
+            val header = ByteArray(MIN_IMAGE_HEADER_BYTES)
+            val bytesRead = java.io.FileInputStream(file).use { fis ->
+                var total = 0
+                while (total < MIN_IMAGE_HEADER_BYTES) {
+                    val read = fis.read(header, total, MIN_IMAGE_HEADER_BYTES - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                total
+            }
+            if (!hasValidImageHeader(header, bytesRead)) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val outW = bounds.outWidth
+            val outH = bounds.outHeight
+            if (outW <= 0 || outH <= 0 || outW > MAX_DECODE_DIMENSION || outH > MAX_DECODE_DIMENSION) {
+                return null
+            }
             var sampleSize = 1
-            while (bounds.outWidth / (sampleSize * 2) >= targetDim &&
-                bounds.outHeight / (sampleSize * 2) >= targetDim
+            while (outW / (sampleSize * 2) >= safeTarget &&
+                outH / (sampleSize * 2) >= safeTarget
             ) {
                 sampleSize *= 2
             }
@@ -1003,7 +1088,43 @@ object ZuneThemeColorController {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+            if (decoded.isRecycled || decoded.width <= 0 || decoded.height <= 0) {
+                return null
+            }
+            decoded
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun decodeSampledBitmap(bytes: ByteArray?, targetDim: Int): Bitmap? {
+        if (bytes == null || bytes.size < MIN_IMAGE_HEADER_BYTES || bytes.size > MAX_DECODE_FILE_BYTES) return null
+        if (!hasValidImageHeader(bytes, bytes.size)) return null
+        val safeTarget = targetDim.coerceIn(16, 512)
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val outW = bounds.outWidth
+            val outH = bounds.outHeight
+            if (outW <= 0 || outH <= 0 || outW > MAX_DECODE_DIMENSION || outH > MAX_DECODE_DIMENSION) {
+                return null
+            }
+            var sampleSize = 1
+            while (outW / (sampleSize * 2) >= safeTarget &&
+                outH / (sampleSize * 2) >= safeTarget
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+            if (decoded.isRecycled || decoded.width <= 0 || decoded.height <= 0) {
+                return null
+            }
+            decoded
         } catch (_: Throwable) {
             null
         }
@@ -1021,30 +1142,52 @@ object ZuneThemeColorController {
 object ZuneArtworkColorExtractor {
     private const val NUM_HUE_BUCKETS = 36 // 10-degree hue bins
 
-    fun drawableToSampledBitmap(drawable: Drawable, maxDim: Int = 64): Bitmap? {
+    private fun isHardwareBitmap(bitmap: Bitmap): Boolean {
+        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+    }
+
+    fun drawableToSampledBitmap(drawable: Drawable?, maxDim: Int = 64): Bitmap? {
+        if (drawable == null) return null
+        val safeMaxDim = maxDim.coerceIn(16, 256)
         return try {
-            if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                val src = drawable.bitmap
-                val safe = if (src.config == Bitmap.Config.HARDWARE) {
-                    src.copy(Bitmap.Config.ARGB_8888, false)
+            if (drawable is BitmapDrawable) {
+                val src = drawable.bitmap ?: return null
+                if (src.isRecycled || src.width <= 0 || src.height <= 0) return null
+                val copiedHardware = if (isHardwareBitmap(src)) {
+                    src.copy(Bitmap.Config.ARGB_8888, false) ?: return null
                 } else {
-                    src
-                } ?: return null
-                val targetW = min(safe.width, maxDim).coerceAtLeast(1)
-                val targetH = min(safe.height, maxDim).coerceAtLeast(1)
+                    null
+                }
+                val safe = copiedHardware ?: src
+                if (safe.isRecycled || safe.width <= 0 || safe.height <= 0) {
+                    if (copiedHardware != null && !copiedHardware.isRecycled) runCatching { copiedHardware.recycle() }
+                    return null
+                }
+                val targetW = min(safe.width, safeMaxDim).coerceAtLeast(1)
+                val targetH = min(safe.height, safeMaxDim).coerceAtLeast(1)
                 if (safe.width != targetW || safe.height != targetH) {
-                    Bitmap.createScaledBitmap(safe, targetW, targetH, true)
+                    val scaled = Bitmap.createScaledBitmap(safe, targetW, targetH, true)
+                    if (copiedHardware != null && copiedHardware !== scaled && !copiedHardware.isRecycled) {
+                        runCatching { copiedHardware.recycle() }
+                    }
+                    scaled.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
                 } else {
                     safe
                 }
             } else {
-                val width = drawable.intrinsicWidth.coerceIn(16, maxDim)
-                val height = drawable.intrinsicHeight.coerceIn(16, maxDim)
+                val width = drawable.intrinsicWidth.coerceIn(16, safeMaxDim)
+                val height = drawable.intrinsicHeight.coerceIn(16, safeMaxDim)
                 val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
-                drawable.setBounds(0, 0, canvas.width, canvas.height)
-                drawable.draw(canvas)
-                bmp
+                val prevBounds = drawable.copyBounds()
+                try {
+                    drawable.setBounds(0, 0, canvas.width, canvas.height)
+                    drawable.draw(canvas)
+                } finally {
+                    drawable.bounds = prevBounds
+                }
+                bmp.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             }
         } catch (_: Throwable) {
             null
@@ -1055,27 +1198,42 @@ object ZuneArtworkColorExtractor {
      * Produces a compact 48x48 Gaussian-approximated blurred [ImageBitmap] directly from album art
      * pixels via a fast 2-pass separable box blur, enabling silky-smooth backdrop blur on all API levels.
      */
-    fun createBlurredBackdropImageBitmap(bitmap: Bitmap, radius: Int = 5): ImageBitmap? {
+    fun createBlurredBackdropImageBitmap(bitmap: Bitmap?, radius: Int = 5): ImageBitmap? {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        var copiedHardware: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
-            val safe = if (bitmap.config == Bitmap.Config.HARDWARE) {
-                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            val safe = if (isHardwareBitmap(bitmap)) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)?.also { copiedHardware = it } ?: return null
             } else {
                 bitmap
-            } ?: return null
+            }
+            if (safe.isRecycled || safe.width <= 0 || safe.height <= 0) return null
             val targetSize = 48
-            val scaled = if (safe.width != targetSize || safe.height != targetSize) {
+            scaled = if (safe.width != targetSize || safe.height != targetSize) {
                 Bitmap.createScaledBitmap(safe, targetSize, targetSize, true)
             } else {
                 safe.copy(Bitmap.Config.ARGB_8888, false) ?: return null
             }
+            val workBitmap = scaled ?: return null
+            if (workBitmap.isRecycled || workBitmap.width < targetSize || workBitmap.height < targetSize) {
+                return null
+            }
             val pixels = IntArray(targetSize * targetSize)
-            scaled.getPixels(pixels, 0, targetSize, 0, 0, targetSize, targetSize)
+            workBitmap.getPixels(pixels, 0, targetSize, 0, 0, targetSize, targetSize)
             val blurredPixels = boxBlurArgbPixels(pixels, targetSize, targetSize, radius = radius, passes = 2)
             val outBitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
             outBitmap.setPixels(blurredPixels, 0, targetSize, 0, 0, targetSize, targetSize)
             outBitmap.asImageBitmap()
         } catch (_: Throwable) {
             null
+        } finally {
+            if (scaled != null && scaled !== bitmap && scaled !== copiedHardware && !scaled!!.isRecycled) {
+                runCatching { scaled!!.recycle() }
+            }
+            if (copiedHardware != null && copiedHardware !== bitmap && !copiedHardware!!.isRecycled) {
+                runCatching { copiedHardware!!.recycle() }
+            }
         }
     }
 
@@ -1170,27 +1328,12 @@ object ZuneArtworkColorExtractor {
      * slow-moving, high-blur dynamic gradient background.
      */
     fun extractArtistGradientPaletteFromDrawable(
-        drawable: Drawable,
+        drawable: Drawable?,
         artistName: String = "",
         sourceKey: String = ""
     ): ArtistDynamicGradientPalette? {
         return try {
-            val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                val src = drawable.bitmap
-                if (src.config == Bitmap.Config.HARDWARE) {
-                    src.copy(Bitmap.Config.ARGB_8888, false)
-                } else {
-                    src
-                }
-            } else {
-                val width = drawable.intrinsicWidth.coerceIn(16, 64)
-                val height = drawable.intrinsicHeight.coerceIn(16, 64)
-                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(bmp)
-                drawable.setBounds(0, 0, canvas.width, canvas.height)
-                drawable.draw(canvas)
-                bmp
-            }
+            val bitmap = drawableToSampledBitmap(drawable, maxDim = 64)
             bitmap?.let { extractArtistGradientPaletteFromBitmap(it, artistName, sourceKey) }
         } catch (_: Throwable) {
             null
@@ -1201,27 +1344,39 @@ object ZuneArtworkColorExtractor {
      * Extracts a [ZuneDynamicThemePalette] from an Android [Bitmap].
      */
     fun extractPaletteFromBitmap(
-        bitmap: Bitmap,
+        bitmap: Bitmap?,
         sourceKey: String = ""
     ): ZuneDynamicThemePalette? {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        var copiedHardware: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
-            val safeBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) {
-                bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            val safeBitmap = if (isHardwareBitmap(bitmap)) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)?.also { copiedHardware = it } ?: return null
             } else {
                 bitmap
             }
+            if (safeBitmap.isRecycled || safeBitmap.width <= 0 || safeBitmap.height <= 0) return null
             val sampleW = min(safeBitmap.width, 48).coerceAtLeast(1)
             val sampleH = min(safeBitmap.height, 48).coerceAtLeast(1)
-            val scaled = if (safeBitmap.width != sampleW || safeBitmap.height != sampleH) {
-                Bitmap.createScaledBitmap(safeBitmap, sampleW, sampleH, true)
+            val workBitmap = if (safeBitmap.width != sampleW || safeBitmap.height != sampleH) {
+                Bitmap.createScaledBitmap(safeBitmap, sampleW, sampleH, true).also { scaled = it }
             } else {
                 safeBitmap
             }
+            if (workBitmap.isRecycled || workBitmap.width < sampleW || workBitmap.height < sampleH) return null
             val pixels = IntArray(sampleW * sampleH)
-            scaled.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
+            workBitmap.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
             extractZuneThemePaletteFromPixels(pixels, sourceKey)
         } catch (_: Throwable) {
             null
+        } finally {
+            if (scaled != null && scaled !== bitmap && scaled !== copiedHardware && !scaled!!.isRecycled) {
+                runCatching { scaled!!.recycle() }
+            }
+            if (copiedHardware != null && copiedHardware !== bitmap && !copiedHardware!!.isRecycled) {
+                runCatching { copiedHardware!!.recycle() }
+            }
         }
     }
 
@@ -1229,28 +1384,40 @@ object ZuneArtworkColorExtractor {
      * Extracts an [ArtistDynamicGradientPalette] from an Android [Bitmap].
      */
     fun extractArtistGradientPaletteFromBitmap(
-        bitmap: Bitmap,
+        bitmap: Bitmap?,
         artistName: String = "",
         sourceKey: String = ""
     ): ArtistDynamicGradientPalette? {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        var copiedHardware: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
-            val safeBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) {
-                bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            val safeBitmap = if (isHardwareBitmap(bitmap)) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)?.also { copiedHardware = it } ?: return null
             } else {
                 bitmap
             }
+            if (safeBitmap.isRecycled || safeBitmap.width <= 0 || safeBitmap.height <= 0) return null
             val sampleW = min(safeBitmap.width, 48).coerceAtLeast(1)
             val sampleH = min(safeBitmap.height, 48).coerceAtLeast(1)
-            val scaled = if (safeBitmap.width != sampleW || safeBitmap.height != sampleH) {
-                Bitmap.createScaledBitmap(safeBitmap, sampleW, sampleH, true)
+            val workBitmap = if (safeBitmap.width != sampleW || safeBitmap.height != sampleH) {
+                Bitmap.createScaledBitmap(safeBitmap, sampleW, sampleH, true).also { scaled = it }
             } else {
                 safeBitmap
             }
+            if (workBitmap.isRecycled || workBitmap.width < sampleW || workBitmap.height < sampleH) return null
             val pixels = IntArray(sampleW * sampleH)
-            scaled.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
+            workBitmap.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
             extractArtistGradientPaletteFromPixels(pixels, artistName, sourceKey)
         } catch (_: Throwable) {
             null
+        } finally {
+            if (scaled != null && scaled !== bitmap && scaled !== copiedHardware && !scaled!!.isRecycled) {
+                runCatching { scaled!!.recycle() }
+            }
+            if (copiedHardware != null && copiedHardware !== bitmap && !copiedHardware!!.isRecycled) {
+                runCatching { copiedHardware!!.recycle() }
+            }
         }
     }
 

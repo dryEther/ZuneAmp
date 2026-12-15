@@ -8,9 +8,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,9 +39,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -59,14 +65,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -97,6 +107,88 @@ import com.example.ui.theme.ZuneTextSecondary
 import com.example.ui.theme.ZuneTextTertiary
 import com.example.ui.theme.ZuneWhite
 import kotlin.math.abs
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * In-memory per-track lyric sync offset store (milliseconds) shared between
+ * [ZuneSyncedLyricsViewer] and [ZuneLiveLyricTeleprompterCard] during a session.
+ *
+ * Convention:
+ * `offsetMs = actualPlaybackPositionMs - targetLineTimestampMs`
+ * `effectiveLyricPositionMs = (actualPlaybackPositionMs - offsetMs).coerceAtLeast(0L)`
+ */
+object LyricsSyncOffsetStore {
+    private val offsetsByTrackKey = ConcurrentHashMap<String, Long>()
+
+    fun getOffsetMs(trackKey: String): Long {
+        if (trackKey.isBlank()) return 0L
+        return offsetsByTrackKey[trackKey] ?: 0L
+    }
+
+    fun setOffsetMs(trackKey: String, offsetMs: Long) {
+        if (trackKey.isBlank()) return
+        if (offsetMs == 0L) {
+            offsetsByTrackKey.remove(trackKey)
+        } else {
+            offsetsByTrackKey[trackKey] = offsetMs
+        }
+    }
+
+    fun clearOffset(trackKey: String) {
+        if (trackKey.isBlank()) return
+        offsetsByTrackKey.remove(trackKey)
+    }
+
+    fun clearAll() {
+        offsetsByTrackKey.clear()
+    }
+}
+
+/**
+ * Computes the timing deviation offset (in milliseconds) needed so that [actualPositionMs]
+ * maps directly onto [targetLineTimestampMs].
+ */
+fun computeLyricSyncOffsetMs(
+    actualPositionMs: Long,
+    targetLineTimestampMs: Long
+): Long {
+    return actualPositionMs.coerceAtLeast(0L) - targetLineTimestampMs.coerceAtLeast(0L)
+}
+
+/**
+ * Applies a manual lyric sync [offsetMs] to the raw audio playback clock [actualPositionMs]
+ * to produce the effective lyric timeline position used for line highlighting and auto-scroll.
+ */
+fun applyLyricSyncOffsetMs(
+    actualPositionMs: Long,
+    offsetMs: Long
+): Long {
+    return (actualPositionMs - offsetMs).coerceAtLeast(0L)
+}
+
+/**
+ * Converts a lyric line's original LRC timestamp into the corresponding audio seek position
+ * while respecting an active manual [offsetMs].
+ */
+fun computeSeekPositionForSyncedLine(
+    lineTimestampMs: Long,
+    offsetMs: Long,
+    durationMs: Long
+): Long {
+    val adjusted = (lineTimestampMs + offsetMs).coerceAtLeast(0L)
+    return if (durationMs > 0L) adjusted.coerceAtMost(durationMs) else adjusted
+}
+
+/**
+ * Formats a lyric sync offset in milliseconds into a compact human-readable label (e.g. "+1.5s", "-0.8s").
+ */
+fun formatLyricSyncOffsetLabel(offsetMs: Long): String {
+    if (offsetMs == 0L) return "0.0s"
+    val sign = if (offsetMs > 0L) "+" else "-"
+    val seconds = abs(offsetMs) / 1000.0
+    return "$sign${String.format(Locale.US, "%.1f", seconds)}s"
+}
 
 private enum class LyricsBioSubTab {
     LYRICS,
@@ -197,14 +289,21 @@ fun ZuneSyncedLyricsViewer(
     onDismissTranslationNotice: () -> Unit = {},
     artistBioState: ArtistBioState = ArtistBioState(),
     artistBackdropUrl: String? = null,
-    onRefreshArtistBio: () -> Unit = {}
+    onRefreshArtistBio: () -> Unit = {},
+    lyricSyncOffsetMs: Long = 0L,
+    onUpdateLyricSyncOffset: (Long) -> Unit = {}
 ) {
     var activeSubTab by remember { mutableStateOf(LyricsBioSubTab.LYRICS) }
+    var isResyncMode by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val scriptAnalysis = remember(syncedLines, plainLyrics) {
         LyricsScriptDetector.analyzeLines(syncedLines, plainLyrics)
     }
     val trackKey = remember(track.id, track.ratingKey) {
         track.ratingKey.ifBlank { track.id }
+    }
+    LaunchedEffect(trackKey) {
+        isResyncMode = false
     }
     val activeTranslationForTrack = remember(translationState, trackKey) {
         if (translationState.trackKey.isBlank() || translationState.trackKey == trackKey) {
@@ -236,21 +335,30 @@ fun ZuneSyncedLyricsViewer(
         }
     }
 
-    val activeSyncedIndex by remember(effectiveSyncedLines, clockBucket) {
+    val effectiveLyricPositionMs by remember(clockBucket, lyricSyncOffsetMs) {
         derivedStateOf {
-            if (effectiveSyncedLines.isEmpty()) -1
-            else LrcParser.findActiveLineIndex(effectiveSyncedLines, clockBucket * 80L)
+            applyLyricSyncOffsetMs(
+                actualPositionMs = clockBucket * 80L,
+                offsetMs = lyricSyncOffsetMs
+            )
         }
     }
 
-    val activeLineProgress by remember(effectiveSyncedLines, activeSyncedIndex, clockBucket, durationMs) {
+    val activeSyncedIndex by remember(effectiveSyncedLines, effectiveLyricPositionMs) {
+        derivedStateOf {
+            if (effectiveSyncedLines.isEmpty()) -1
+            else LrcParser.findActiveLineIndex(effectiveSyncedLines, effectiveLyricPositionMs)
+        }
+    }
+
+    val activeLineProgress by remember(effectiveSyncedLines, activeSyncedIndex, effectiveLyricPositionMs, durationMs) {
         derivedStateOf {
             if (effectiveSyncedLines.isEmpty() || activeSyncedIndex < 0) 0f
             else {
                 val raw = LrcParser.computeLineProgress(
                     lines = effectiveSyncedLines,
                     activeIndex = activeSyncedIndex,
-                    positionMs = clockBucket * 80L,
+                    positionMs = effectiveLyricPositionMs,
                     trackDurationMs = durationMs
                 )
                 // Quantize to 25 steps so only the active item's draw layer updates smoothly
@@ -261,10 +369,16 @@ fun ZuneSyncedLyricsViewer(
 
     val listState = rememberLazyListState()
 
-    // Smoothly auto-scroll the LazyColumn to keep the active lyric line centered in the viewport
-    LaunchedEffect(activeSyncedIndex, effectiveSyncedLines.size) {
-        if (effectiveSyncedLines.isNotEmpty() && activeSyncedIndex >= 0 && !listState.isScrollInProgress) {
-            val targetIdx = (activeSyncedIndex - 1).coerceAtLeast(0)
+    // Smoothly auto-scroll the LazyColumn to keep the active lyric line comfortably in view,
+    // pausing automatically while manual resync mode is engaged.
+    LaunchedEffect(activeSyncedIndex, effectiveSyncedLines.size, isResyncMode, lyricSyncOffsetMs) {
+        if (!isResyncMode && effectiveSyncedLines.isNotEmpty() && activeSyncedIndex >= 0 && !listState.isScrollInProgress) {
+            val viewportHeightPx = listState.layoutInfo.viewportSize.height
+            val targetIdx = if (viewportHeightPx in 1..260) {
+                activeSyncedIndex
+            } else {
+                (activeSyncedIndex - 1).coerceAtLeast(0)
+            }
             runCatching {
                 listState.animateScrollToItem(index = targetIdx, scrollOffset = 0)
             }
@@ -284,25 +398,26 @@ fun ZuneSyncedLyricsViewer(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Compact Telemetry Header
+            // Sleek single-line Audio Stream Telemetry bar (maximizes vertical lyrics reading room)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "AUDIO STREAM DETAILS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PlexGold,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.8.sp,
-                        fontSize = 9.sp
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (isBitPerfectActive) ZuneCyan else PlexGold)
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = audioSignalPathLabel,
                         style = MaterialTheme.typography.labelSmall,
@@ -318,7 +433,7 @@ fun ZuneSyncedLyricsViewer(
                 ZuneAudioBadge(bitrate = track.bitrate)
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Sub-Tab Switcher: LYRICS | ARTIST BIO
             Row(
@@ -337,7 +452,7 @@ fun ZuneSyncedLyricsViewer(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(32.dp)
                         .clip(RoundedCornerShape(9.dp))
                         .background(
                             if (lyricsSelected) {
@@ -381,7 +496,7 @@ fun ZuneSyncedLyricsViewer(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(32.dp)
                         .clip(RoundedCornerShape(9.dp))
                         .background(
                             if (bioSelected) {
@@ -430,7 +545,7 @@ fun ZuneSyncedLyricsViewer(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             AnimatedContent(
                 targetState = activeSubTab,
@@ -453,127 +568,270 @@ fun ZuneSyncedLyricsViewer(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-            // Lyrics Header & Fast Refresh Action
+            // Tier 1: Dedicated single-line Sync Status + Source bar (never squashed vertically)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.GraphicEq,
-                            contentDescription = null,
-                            tint = if (syncedLines.isNotEmpty()) ZuneGreen else ZunePink,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (syncedLines.isNotEmpty()) "REAL-TIME SYNCED LYRICS" else "LYRICS & NOTES",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (syncedLines.isNotEmpty()) ZuneGreen else ZunePink,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.4.sp
-                        )
-                    }
-                    if (lyricsSource.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "SOURCE: ${lyricsSource.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ZuneTextSecondary,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("lyrics_source_badge")
-                        )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = if (syncedLines.isNotEmpty()) ZuneGreen else ZunePink,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (syncedLines.isNotEmpty()) "REAL-TIME SYNCED LYRICS" else "LYRICS & NOTES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (syncedLines.isNotEmpty()) ZuneGreen else ZunePink,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.1.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (lyricsSource.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = lyricsSource.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ZuneTextSecondary,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("lyrics_source_badge")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Tier 2: Balanced horizontal Lyrics action toolbar (clean pills, zero crowding)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showTranslationControl && !activeTranslationForTrack.hasTranslation) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = ZuneCyan.copy(alpha = 0.14f),
+                        border = BorderStroke(
+                            0.8.dp,
+                            ZuneCyan.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 30.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !activeTranslationForTrack.isTranslating) {
+                                onTranslateLyrics()
+                            }
+                            .testTag("translate_lyrics_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (activeTranslationForTrack.isTranslating) {
+                                CircularProgressIndicator(
+                                    color = ZuneCyan,
+                                    strokeWidth = 1.8.dp,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Translate,
+                                    contentDescription = "Search English Font Lyrics",
+                                    tint = ZuneCyan,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (activeTranslationForTrack.isTranslating) "SEARCHING..." else "EN FONT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZuneWhite,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (showTranslationControl && !activeTranslationForTrack.hasTranslation) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = ZuneCyan.copy(alpha = 0.14f),
-                            border = BorderStroke(
-                                0.8.dp,
-                                ZuneCyan.copy(alpha = 0.55f)
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable(enabled = !activeTranslationForTrack.isTranslating) {
-                                    onTranslateLyrics()
-                                }
-                                .testTag("translate_lyrics_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (activeTranslationForTrack.isTranslating) {
-                                    CircularProgressIndicator(
-                                        color = ZuneCyan,
-                                        strokeWidth = 1.8.dp,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.Translate,
-                                        contentDescription = "Search English Font Lyrics",
-                                        tint = ZuneCyan,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (activeTranslationForTrack.isTranslating) "SEARCHING..." else "SEARCH EN FONT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ZuneWhite,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.7.sp
-                                )
-                            }
-                        }
+                if (effectiveSyncedLines.isNotEmpty()) {
+                    val resyncLabel = when {
+                        isResyncMode -> "PAUSED"
+                        lyricSyncOffsetMs != 0L -> formatLyricSyncOffsetLabel(lyricSyncOffsetMs)
+                        else -> "RESYNC"
                     }
-
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.10f),
+                        color = when {
+                            isResyncMode -> ZuneOrange.copy(alpha = 0.24f)
+                            lyricSyncOffsetMs != 0L -> ZuneCyan.copy(alpha = 0.18f)
+                            else -> Color.White.copy(alpha = 0.09f)
+                        },
                         border = BorderStroke(
                             0.8.dp,
-                            ZunePink.copy(alpha = 0.45f)
+                            when {
+                                isResyncMode -> ZuneOrange
+                                lyricSyncOffsetMs != 0L -> ZuneCyan.copy(alpha = 0.65f)
+                                else -> Color.White.copy(alpha = 0.22f)
+                            }
                         ),
                         modifier = Modifier
+                            .heightIn(min = 30.dp)
                             .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !isLoadingLyrics) {
-                                onRefreshLyrics()
-                            }
-                            .testTag("refresh_lyrics_button")
+                            .clickable { isResyncMode = !isResyncMode }
+                            .testTag("lyrics_resync_toggle_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Search Online Lyrics",
-                                tint = ZunePinkGlow,
-                                modifier = Modifier.size(14.dp)
+                                imageVector = if (isResyncMode) Icons.Default.Pause else Icons.Default.Timer,
+                                contentDescription = stringResource(
+                                    if (isResyncMode) R.string.lyrics_resync_resume_cd
+                                    else R.string.lyrics_resync_pause_cd
+                                ),
+                                tint = when {
+                                    isResyncMode -> ZuneOrange
+                                    lyricSyncOffsetMs != 0L -> ZuneCyan
+                                    else -> ZuneWhite
+                                },
+                                modifier = Modifier.size(13.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (isLoadingLyrics) "RACING..." else "FAST SYNC",
+                                text = resyncLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ZuneWhite,
-                                fontSize = 10.sp,
+                                color = when {
+                                    isResyncMode -> ZuneOrange
+                                    lyricSyncOffsetMs != 0L -> ZuneCyan
+                                    else -> ZuneWhite
+                                },
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
+                                letterSpacing = 0.6.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.10f),
+                    border = BorderStroke(
+                        0.8.dp,
+                        ZunePink.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 30.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !isLoadingLyrics) {
+                            onRefreshLyrics()
+                        }
+                        .testTag("refresh_lyrics_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Search Online Lyrics",
+                            tint = ZunePinkGlow,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isLoadingLyrics) "RACING..." else "FAST SYNC",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneWhite,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            if (effectiveSyncedLines.isNotEmpty() && (isResyncMode || lyricSyncOffsetMs != 0L)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isResyncMode) ZuneOrange.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.34f),
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (isResyncMode) ZuneOrange.copy(alpha = 0.65f) else ZuneCyan.copy(alpha = 0.42f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("lyrics_resync_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isResyncMode) {
+                                stringResource(R.string.lyrics_resync_banner_instruction)
+                            } else {
+                                "Sync adjusted (${formatLyricSyncOffsetLabel(lyricSyncOffsetMs)})"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isResyncMode) ZuneWhite else ZuneCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (lyricSyncOffsetMs != 0L) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.12f),
+                                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        onUpdateLyricSyncOffset(0L)
+                                        isResyncMode = false
+                                    }
+                                    .testTag("lyrics_resync_reset_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.lyrics_resync_reset),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZuneWhite,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -726,7 +984,7 @@ fun ZuneSyncedLyricsViewer(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             if (isLoadingLyrics && syncedLines.isEmpty() && plainLyrics.isBlank()) {
                 Row(
@@ -750,18 +1008,47 @@ fun ZuneSyncedLyricsViewer(
                 }
             }
 
-            // Main Lyrics Viewport
+            // Main Lyrics Viewport with smooth hardware top/bottom fade edges (prevents harsh mid-line clipping)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .graphicsLayer {
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val fadeHeight = 20.dp.toPx().coerceAtMost(size.height * 0.22f)
+                        if (fadeHeight > 1f) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black),
+                                    startY = 0f,
+                                    endY = fadeHeight
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, fadeHeight),
+                                blendMode = BlendMode.DstIn
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = size.height - fadeHeight,
+                                    endY = size.height
+                                ),
+                                topLeft = Offset(0f, size.height - fadeHeight),
+                                size = Size(size.width, fadeHeight),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                    }
             ) {
                 when {
                     effectiveSyncedLines.isNotEmpty() -> {
                         LazyColumn(
                             state = listState,
-                            contentPadding = PaddingValues(vertical = 28.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -782,7 +1069,26 @@ fun ZuneSyncedLyricsViewer(
                                     isCurrentLine = isCurrentLine,
                                     isPastLine = isPastLine,
                                     lineFillProgress = lineFillProgress,
-                                    onSeekTo = onSeekTo
+                                    isResyncMode = isResyncMode,
+                                    onSeekTo = { timestamp ->
+                                        onSeekTo(
+                                            computeSeekPositionForSyncedLine(
+                                                lineTimestampMs = timestamp,
+                                                offsetMs = lyricSyncOffsetMs,
+                                                durationMs = durationMs
+                                            )
+                                        )
+                                    },
+                                    onDoubleTapResync = { tappedLine ->
+                                        val liveActualMs = (clockBucket * 80L).coerceAtLeast(0L)
+                                        val newOffset = computeLyricSyncOffsetMs(
+                                            actualPositionMs = liveActualMs,
+                                            targetLineTimestampMs = tappedLine.timestampMs
+                                        )
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onUpdateLyricSyncOffset(newOffset)
+                                        isResyncMode = false
+                                    }
                                 )
                             }
                         }
@@ -1163,6 +1469,7 @@ private fun ArtistBioSubTabContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SyncedLyricLineRow(
     line: SyncedLyricLine,
@@ -1171,7 +1478,9 @@ private fun SyncedLyricLineRow(
     isCurrentLine: Boolean,
     isPastLine: Boolean,
     lineFillProgress: Float,
-    onSeekTo: (Long) -> Unit
+    isResyncMode: Boolean = false,
+    onSeekTo: (Long) -> Unit,
+    onDoubleTapResync: (SyncedLyricLine) -> Unit = {}
 ) {
     val scale by animateFloatAsState(
         targetValue = if (isCurrentLine) 1.0f else 0.96f,
@@ -1179,6 +1488,7 @@ private fun SyncedLyricLineRow(
         label = "lyric_line_scale"
     )
     val targetAlpha = when {
+        isResyncMode -> 0.96f
         isCurrentLine -> 1.0f
         isPastLine -> 0.45f
         else -> 0.80f
@@ -1213,6 +1523,17 @@ private fun SyncedLyricLineRow(
                 alpha = targetAlpha
             }
             .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (isResyncMode) {
+                    Modifier.border(
+                        width = 0.7.dp,
+                        color = ZuneOrange.copy(alpha = 0.30f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .drawBehind {
                 if (isCurrentLine) {
                     // Subtle glass highlight background
@@ -1241,7 +1562,18 @@ private fun SyncedLyricLineRow(
                     )
                 }
             }
-            .clickable { onSeekTo(line.timestampMs) }
+            .combinedClickable(
+                onClick = {
+                    if (!isResyncMode) {
+                        onSeekTo(line.timestampMs)
+                    }
+                },
+                onDoubleClick = {
+                    if (isResyncMode) {
+                        onDoubleTapResync(line)
+                    }
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1298,7 +1630,8 @@ fun ZuneLiveLyricTeleprompterCard(
     isBuffering: Boolean,
     onOpenLyricsMode: () -> Unit,
     modifier: Modifier = Modifier,
-    translationState: LyricsTranslationState = LyricsTranslationState()
+    translationState: LyricsTranslationState = LyricsTranslationState(),
+    lyricSyncOffsetMs: Long = 0L
 ) {
     val clockBucket = rememberSyncedLyricsClockBucket(
         positionMs = positionMs,
@@ -1307,21 +1640,30 @@ fun ZuneLiveLyricTeleprompterCard(
         isBuffering = isBuffering
     )
 
-    val activeIndex by remember(syncedLines, clockBucket) {
+    val effectiveLyricPositionMs by remember(clockBucket, lyricSyncOffsetMs) {
         derivedStateOf {
-            if (syncedLines.isEmpty()) -1
-            else LrcParser.findActiveLineIndex(syncedLines, clockBucket * 80L)
+            applyLyricSyncOffsetMs(
+                actualPositionMs = clockBucket * 80L,
+                offsetMs = lyricSyncOffsetMs
+            )
         }
     }
 
-    val lineProgress by remember(syncedLines, activeIndex, clockBucket, durationMs) {
+    val activeIndex by remember(syncedLines, effectiveLyricPositionMs) {
+        derivedStateOf {
+            if (syncedLines.isEmpty()) -1
+            else LrcParser.findActiveLineIndex(syncedLines, effectiveLyricPositionMs)
+        }
+    }
+
+    val lineProgress by remember(syncedLines, activeIndex, effectiveLyricPositionMs, durationMs) {
         derivedStateOf {
             if (syncedLines.isEmpty() || activeIndex < 0) 0f
             else {
                 val raw = LrcParser.computeLineProgress(
                     lines = syncedLines,
                     activeIndex = activeIndex,
-                    positionMs = clockBucket * 80L,
+                    positionMs = effectiveLyricPositionMs,
                     trackDurationMs = durationMs
                 )
                 ((raw * 20f).toInt() / 20f).coerceIn(0f, 1f)

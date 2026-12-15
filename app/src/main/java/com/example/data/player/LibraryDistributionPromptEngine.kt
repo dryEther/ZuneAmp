@@ -69,6 +69,7 @@ data class LibraryDistributionDigest(
     val multiArtistRatioPercent: Int,
     val genreDistribution: List<Pair<String, Int>>,     // Genre -> %
     val decadeDistribution: List<Pair<String, Int>>,    // Decade (e.g. "2020s") -> %
+    val languageDistribution: List<Pair<String, Int>> = emptyList(), // Language display -> %
     val topArtistNodes: List<ArtistDistributionNode>,
     val focusedArtistNodes: List<ArtistDistributionNode>,
     val favoriteCount: Int,
@@ -91,6 +92,7 @@ data class EvolvedAiPlaylistFilterSpec(
     val multiArtistTargetShare: Double,
     val matchedGenres: List<String>,
     val matchedDecades: List<Int>,
+    val matchedLanguages: List<String> = emptyList(),
     val moodKeywords: List<String>,
     val preferFavoritesAndLowSkip: Boolean,
     val compressedDigestHeader: String,
@@ -107,6 +109,7 @@ data class OpenAiPlaylistFilterPlan(
     val includeMultiArtistCredits: Boolean = true,
     val genres: List<String> = emptyList(),
     val decades: List<Int> = emptyList(),
+    val languages: List<String> = emptyList(),
     val moodKeywords: List<String> = emptyList(),
     val preferFavorites: Boolean = false,
     val maxTracks: Int = 35
@@ -421,7 +424,11 @@ object LibraryDistributionPromptEngine {
             )
         }
 
-        // 1. Analyze artist credits & multi-artist collaboration graph across all tracks
+        val langTracks = SongLanguageDetector.enrichTracksWithLanguage(
+            AlbumTrackDeduplicator.selectDefaultBestQualityTracks(tracks)
+        )
+
+        // 1. Analyze artist credits, genres, decades & language distribution across all tracks
         val displayByNormalized = HashMap<String, String>()
         val soloCountByArtist = HashMap<String, Int>()
         val collabCountByArtist = HashMap<String, Int>()
@@ -429,10 +436,11 @@ object LibraryDistributionPromptEngine {
         val genresByArtist = HashMap<String, HashMap<String, Int>>()
         val genreCounts = HashMap<String, Int>()
         val decadeCounts = HashMap<String, Int>()
+        val languageCounts = HashMap<String, Int>()
 
         var multiArtistTracks = 0
 
-        for (track in tracks) {
+        for (track in langTracks) {
             val breakdown = extractArtistCredits(track)
             if (breakdown.isMultiArtist) {
                 multiArtistTracks++
@@ -448,6 +456,13 @@ object LibraryDistributionPromptEngine {
             if (track.year in 1920..2039) {
                 val decade = "${(track.year / 10) * 10}s"
                 decadeCounts[decade] = (decadeCounts[decade] ?: 0) + 1
+            }
+
+            // Language bucket
+            val langCode = SongLanguageDetector.normalizeCode(track.languageCode)
+            if (langCode.isNotBlank()) {
+                val langDisplay = SongLanguageDetector.displayNameForCode(langCode)
+                languageCounts[langDisplay] = (languageCounts[langDisplay] ?: 0) + 1
             }
 
             val keys = breakdown.normalizedKeys.toList()
@@ -583,10 +598,22 @@ object LibraryDistributionPromptEngine {
             "Q_FOCUS:artist=\"${node.canonicalName}\"|total:${node.totalTrackCount}|solo:${node.soloTrackCount}|collab:${node.multiArtistTrackCount}|peers:$peers|policy:INCLUDE_SOLO_AND_MULTI_ARTIST_CREDITS"
         }
 
+        val totalLangTracks = languageCounts.values.sum().coerceAtLeast(1)
+        val topLanguages = languageCounts.entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { (langName, count) ->
+                langName to ((count * 100.0) / totalLangTracks).roundToInt().coerceAtLeast(1)
+            }
+        val lDistStr = if (topLanguages.isEmpty()) "Mixed" else {
+            topLanguages.joinToString(",") { "${it.first}:${it.second}%" }
+        }
+
         val compressedLines = mutableListOf(
             "CLDD/1|REV:$nextRevision|TRIG:${trigger.code}|N:$total|MA:$multiArtistPercent%($multiArtistTracks)",
             "G_DIST:$gDistStr",
             "E_DIST:$eDistStr",
+            "L_DIST:$lDistStr",
             "A_DIST:$aDistStr",
             "H_HOT:$hHotStr"
         )
@@ -606,6 +633,7 @@ object LibraryDistributionPromptEngine {
             multiArtistRatioPercent = multiArtistPercent,
             genreDistribution = topGenres,
             decadeDistribution = topDecades,
+            languageDistribution = topLanguages,
             topArtistNodes = topArtistNodes,
             focusedArtistNodes = focusedArtists,
             favoriteCount = favCount,
@@ -630,6 +658,7 @@ object LibraryDistributionPromptEngine {
             appendLine("1. MULTI_ARTIST_INCLUSION: When a target artist is requested, include both SOLO tracks (s:N) AND MULTI-ARTIST / FEATURED collaborations (c:M) where the artist is lead, co-artist, or featured.")
             appendLine("2. COLLAB_BRIDGE: Use top collaborators (->Peer:Count) in A_DIST/Q_FOCUS as natural bridge tracks.")
             appendLine("3. DISTRIBUTION_CALIBRATION: Weight genres and decades proportionally to G_DIST and E_DIST unless the user query explicitly narrows them.")
+            appendLine("4. LANGUAGE_FLOW: Respect L_DIST. Filter strictly when the user names a language (e.g., Hindi, Japanese, English); otherwise sequence multi-language mixes into cohesive 3-5 track same-language runs.")
             appendLine("USER_REQUEST: \"$cleanQuery\"")
         }.trim()
     }
@@ -671,8 +700,11 @@ object LibraryDistributionPromptEngine {
         previousDigest: LibraryDistributionDigest? = null,
         maxTracks: Int = 35
     ): GeneratedAiPlaylistResult {
+        val curatedCatalog = SongLanguageDetector.enrichTracksWithLanguage(
+            AlbumTrackDeduplicator.selectDefaultBestQualityTracks(tracks)
+        )
         val evolvedDigest = evolveDistributionDigest(
-            tracks = tracks,
+            tracks = curatedCatalog,
             habits = habits,
             userQuery = userQuery,
             previousDigest = previousDigest
@@ -700,11 +732,15 @@ object LibraryDistributionPromptEngine {
             .take(6)
 
         // 2. Identify matched genres
-        val distinctGenres = tracks.mapNotNull { it.genre.trim().takeIf { g -> g.isNotBlank() } }.distinct()
+        val distinctGenres = curatedCatalog.mapNotNull { it.genre.trim().takeIf { g -> g.isNotBlank() } }.distinct()
         val matchedGenres = distinctGenres.filter { genre ->
             val lg = genre.lowercase(Locale.ROOT)
             lowerQuery.contains(lg) || lg.split(Regex("""\W+""")).any { it.length >= 3 && it in queryTokens }
         }
+
+        // 2b. Identify explicitly requested song languages (e.g. "Hindi", "Japanese", "Spanish", "English")
+        val matchedLanguageCodes = SongLanguageDetector.extractRequestedLanguages(cleanQuery)
+        val matchedLanguageNames = matchedLanguageCodes.map { SongLanguageDetector.displayNameForCode(it) }
 
         // 3. Identify matched decades / years (e.g. "90s", "1990s", "2020s", "80s", "2015")
         val matchedDecades = mutableListOf<Int>()
@@ -752,7 +788,7 @@ object LibraryDistributionPromptEngine {
             val isCollaboratorBridgeMatch: Boolean
         )
 
-        val scoredCandidates = tracks.map { track ->
+        val scoredCandidates = curatedCatalog.map { track ->
             val breakdown = extractArtistCredits(track)
             var score = 0.0
             var isTargetArtistMatch = false
@@ -796,6 +832,18 @@ object LibraryDistributionPromptEngine {
                     score += 24.0
                 } else if (matchedDecades.any { abs(it - trackDecade) <= 10 }) {
                     score += 8.0
+                }
+            }
+
+            // C2. Explicit Language Match
+            if (matchedLanguageCodes.isNotEmpty()) {
+                val trackLang = SongLanguageDetector.normalizeCode(track.languageCode)
+                if (trackLang.isNotBlank()) {
+                    if (trackLang in matchedLanguageCodes) {
+                        score += 42.0
+                    } else {
+                        score -= 22.0
+                    }
                 }
             }
 
@@ -883,7 +931,16 @@ object LibraryDistributionPromptEngine {
             scoredCandidates.sortedByDescending { it.score }.take(maxTracks)
         }
 
-        val finalTracks = finalCandidates.map { it.track }
+        val rawFinalTracks = finalCandidates.map { it.track }
+        // Sequence multi-language AI playlists into natural 3-5 track same-language waves
+        val finalTracks = SongLanguageDetector.applyLanguageMomentumSequencing(
+            orderedTracks = rawFinalTracks,
+            keepFirstTrackLocked = false,
+            preferredStartLanguage = matchedLanguageCodes.firstOrNull().orEmpty(),
+            minStreak = 3,
+            maxStreak = 5,
+            lookaheadWindow = 18
+        )
         val soloCount = finalCandidates.count { !it.breakdown.isMultiArtist }
         val multiCount = finalCandidates.count { it.breakdown.isMultiArtist }
         val collaboratorsInMix = finalCandidates
@@ -898,6 +955,10 @@ object LibraryDistributionPromptEngine {
                 "${matchedArtistNames.first()} • Solo & Collabs Mix"
             matchedArtistNames.isNotEmpty() ->
                 "${matchedArtistNames.first()} • AI Spotlight Mix"
+            matchedLanguageNames.isNotEmpty() && matchedGenres.isNotEmpty() ->
+                "${matchedLanguageNames.first()} ${matchedGenres.first()} • AI Mix"
+            matchedLanguageNames.isNotEmpty() ->
+                "${matchedLanguageNames.first()} • AI Language Flow"
             matchedGenres.isNotEmpty() ->
                 "${matchedGenres.first()} • AI Distribution Mix"
             wantsCollabFocus ->
@@ -924,6 +985,7 @@ object LibraryDistributionPromptEngine {
             multiArtistTargetShare = multiArtistTargetShare,
             matchedGenres = matchedGenres,
             matchedDecades = matchedDecades,
+            matchedLanguages = matchedLanguageNames,
             moodKeywords = moodKeywords,
             preferFavoritesAndLowSkip = wantsFavorites,
             compressedDigestHeader = evolvedDigest.compressedMachineReadableDigest,
@@ -981,6 +1043,10 @@ object LibraryDistributionPromptEngine {
             if (aiPlan.decades.isNotEmpty()) {
                 append(' ')
                 append(aiPlan.decades.joinToString(" ") { "${it}s" })
+            }
+            if (aiPlan.languages.isNotEmpty()) {
+                append(' ')
+                append(aiPlan.languages.joinToString(" "))
             }
             if (aiPlan.moodKeywords.isNotEmpty()) {
                 append(' ')

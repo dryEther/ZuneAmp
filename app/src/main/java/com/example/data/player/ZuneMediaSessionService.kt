@@ -2,7 +2,6 @@ package com.example.data.player
 
 import android.app.Notification
 import android.bluetooth.BluetoothA2dp
-import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaDescription
@@ -57,26 +57,91 @@ class ZuneMediaSessionService : MediaBrowserService() {
 
     private val becomingNoisyAndBluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
+            val action = intent?.action ?: return
+            when (action) {
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
+                    PlaybackDiagnosticsLog.record(
+                        DiagnosticCategory.BLUETOOTH,
+                        "System AUDIO_BECOMING_NOISY received; pausing to protect speaker"
+                    )
                     handleBecomingNoisy("ACTION_AUDIO_BECOMING_NOISY")
                 }
-                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
-                BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(
                         BluetoothProfile.EXTRA_STATE,
                         BluetoothProfile.STATE_DISCONNECTED
                     )
-                    if (state == BluetoothProfile.STATE_DISCONNECTED ||
-                        state == BluetoothProfile.STATE_DISCONNECTING
-                    ) {
-                        handleBecomingNoisy("BLUETOOTH_SINK_DISCONNECTED")
+                    val prevState = intent.getIntExtra(
+                        BluetoothProfile.EXTRA_PREVIOUS_STATE,
+                        BluetoothProfile.STATE_DISCONNECTED
+                    )
+                    val stillHasExternalSink = hasActiveExternalMediaOutputSink()
+                    val shouldPause = shouldPauseOnBluetoothProfileBroadcast(
+                        action = action,
+                        newState = state,
+                        previousState = prevState,
+                        hasOtherActiveExternalMediaSink = stillHasExternalSink
+                    )
+                    if (shouldPause) {
+                        PlaybackDiagnosticsLog.record(
+                            DiagnosticCategory.BLUETOOTH,
+                            "Bluetooth A2DP sink disconnected (no other external audio sink); pausing"
+                        )
+                        handleBecomingNoisy("BLUETOOTH_A2DP_DISCONNECTED")
+                    } else if (state == BluetoothProfile.STATE_CONNECTED) {
+                        PlaybackDiagnosticsLog.record(
+                            DiagnosticCategory.BLUETOOTH,
+                            "Bluetooth A2DP audio sink connected"
+                        )
+                    } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                        PlaybackDiagnosticsLog.record(
+                            DiagnosticCategory.BLUETOOTH,
+                            "Ignored secondary Bluetooth A2DP disconnect (another external audio sink remains active)"
+                        )
                     }
                 }
                 Intent.ACTION_MEDIA_BUTTON -> {
                     handleMediaButtonIntent(intent)
                 }
             }
+        }
+    }
+
+    /**
+     * Checks via zero-permission `AudioManager.getDevices(GET_DEVICES_OUTPUTS)` whether an
+     * external media output sink (Car A2DP, BLE Audio, wired headphones, USB DAC) is still active.
+     * Prevents secondary Bluetooth device disconnects (e.g., earbuds/watch) from pausing Car Audio.
+     */
+    private fun hasActiveExternalMediaOutputSink(): Boolean {
+        val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager).also {
+            audioManager = it
+        } ?: return false
+        return try {
+            val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            devices.any { info ->
+                when (info.type) {
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_USB_DEVICE,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_USB_ACCESSORY,
+                    AudioDeviceInfo.TYPE_AUX_LINE,
+                    AudioDeviceInfo.TYPE_HDMI,
+                    AudioDeviceInfo.TYPE_LINE_ANALOG,
+                    AudioDeviceInfo.TYPE_LINE_DIGITAL -> true
+                    else -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                                info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -107,8 +172,9 @@ class ZuneMediaSessionService : MediaBrowserService() {
         try {
             val filter = IntentFilter().apply {
                 addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                // Only monitor A2DP media profile — NEVER BluetoothHeadset (HFP/SCO phone profile),
+                // because car head units routinely cycle HFP/SCO during handshake & nav prompts.
                 addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
-                addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(
@@ -138,6 +204,10 @@ class ZuneMediaSessionService : MediaBrowserService() {
      * Returns `true` if focus is granted (or delayed focus is accepted or running in a headless environment).
      */
     fun requestPlaybackAudioFocus(): Boolean {
+        if (hasAudioFocus && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || audioFocusRequest != null)) {
+            registerBecomingNoisyReceiverIfNeeded()
+            return true
+        }
         val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager).also {
             audioManager = it
         } ?: return true
@@ -216,6 +286,10 @@ class ZuneMediaSessionService : MediaBrowserService() {
                 isAudioFocusDucked = false
                 resumeOnFocusGain = false
                 lastAudioFocusState = "AUDIOFOCUS_GAIN"
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.BLUETOOTH,
+                    "AudioFocus GAIN (resume=$shouldResume, unduck=$wasDucked)"
+                )
                 controller?.onServiceAudioFocusChanged(
                     focusChange = focusChange,
                     hasFocus = true,
@@ -229,6 +303,10 @@ class ZuneMediaSessionService : MediaBrowserService() {
                 isAudioFocusDucked = false
                 resumeOnFocusGain = false
                 lastAudioFocusState = "AUDIOFOCUS_LOSS"
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.BLUETOOTH,
+                    "AudioFocus LOSS (another app or car audio source took focus)"
+                )
                 controller?.onServiceAudioFocusChanged(
                     focusChange = focusChange,
                     hasFocus = false,
@@ -243,6 +321,10 @@ class ZuneMediaSessionService : MediaBrowserService() {
                 isAudioFocusDucked = false
                 resumeOnFocusGain = wasPlaying || resumeOnFocusGain
                 lastAudioFocusState = "AUDIOFOCUS_LOSS_TRANSIENT"
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.BLUETOOTH,
+                    "AudioFocus LOSS_TRANSIENT (will auto-resume=$resumeOnFocusGain)"
+                )
                 controller?.onServiceAudioFocusChanged(
                     focusChange = focusChange,
                     hasFocus = false,
@@ -254,6 +336,10 @@ class ZuneMediaSessionService : MediaBrowserService() {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 isAudioFocusDucked = true
                 lastAudioFocusState = "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK"
+                PlaybackDiagnosticsLog.record(
+                    DiagnosticCategory.BLUETOOTH,
+                    "AudioFocus LOSS_TRANSIENT_CAN_DUCK (ducking for prompt)"
+                )
                 controller?.onServiceAudioFocusChanged(
                     focusChange = focusChange,
                     hasFocus = hasAudioFocus,
@@ -366,6 +452,17 @@ class ZuneMediaSessionService : MediaBrowserService() {
         try {
             notifyChildrenChanged(MEDIA_ROOT_ID)
             notifyChildrenChanged(MEDIA_QUEUE_ROOT_ID)
+            notifyChildrenChanged(MEDIA_RECENT_ROOT_ID)
+        } catch (_: Exception) {}
+    }
+
+    fun notifyLibraryBrowseTreeUpdated() {
+        try {
+            notifyChildrenChanged(MEDIA_ROOT_ID)
+            notifyChildrenChanged(AndroidAutoBrowseTree.TAB_RECENTLY_ADDED)
+            notifyChildrenChanged(AndroidAutoBrowseTree.TAB_QUICK_MIXES)
+            notifyChildrenChanged(AndroidAutoBrowseTree.TAB_PLAYLISTS)
+            notifyChildrenChanged(AndroidAutoBrowseTree.TAB_ARTISTS)
         } catch (_: Exception) {}
     }
 
@@ -376,10 +473,14 @@ class ZuneMediaSessionService : MediaBrowserService() {
     ): BrowserRoot {
         val extras = Bundle().apply {
             putBoolean(BrowserRoot.EXTRA_RECENT, true)
+            putBoolean(BrowserRoot.EXTRA_SUGGESTED, true)
+            putBoolean(BrowserRoot.EXTRA_OFFLINE, true)
             putBoolean(EXTRA_WEAR_OS_MEDIA_SESSION_SUPPORTED, true)
             putBoolean(EXTRA_RESERVE_SKIP_TO_PREVIOUS, true)
             putBoolean(EXTRA_RESERVE_SKIP_TO_NEXT, true)
-            putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
+            putBoolean(CONTENT_STYLE_SUPPORTED, true)
+            putInt(CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_LIST_ITEM_HINT_VALUE)
+            putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST_ITEM_HINT_VALUE)
         }
         val isRecentRequest = rootHints?.getBoolean(BrowserRoot.EXTRA_RECENT, false) == true
         return BrowserRoot(if (isRecentRequest) MEDIA_RECENT_ROOT_ID else MEDIA_ROOT_ID, extras)
@@ -437,6 +538,11 @@ class ZuneMediaSessionService : MediaBrowserService() {
             "android.media.playback.ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_PREVIOUS"
         const val EXTRA_RESERVE_SKIP_TO_NEXT =
             "android.media.playback.ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_NEXT"
+        const val CONTENT_STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED"
+        const val CONTENT_STYLE_BROWSABLE_HINT = "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT"
+        const val CONTENT_STYLE_PLAYABLE_HINT = "android.media.browse.CONTENT_STYLE_PLAYABLE_HINT"
+        const val CONTENT_STYLE_LIST_ITEM_HINT_VALUE = 1
+        const val CONTENT_STYLE_GRID_ITEM_HINT_VALUE = 2
 
         @Volatile
         var isServiceInstanceRunning: Boolean = false
@@ -457,6 +563,61 @@ class ZuneMediaSessionService : MediaBrowserService() {
         @Volatile
         var lastAudioFocusState: String = "IDLE"
             internal set
+
+        /**
+         * Pure decision rule for whether a Bluetooth profile connection state broadcast should
+         * pause active media playback.
+         * - HFP/SCO headset broadcasts NEVER pause media playback (car head units renegotiate HFP frequently).
+         * - A2DP `STATE_DISCONNECTING` transient states do not pause prematurely.
+         * - A2DP `STATE_DISCONNECTED` only pauses when no other external media sink (e.g. Car A2DP)
+         *   remains connected.
+         */
+        internal fun shouldPauseOnBluetoothProfileBroadcast(
+            action: String,
+            newState: Int,
+            previousState: Int,
+            hasOtherActiveExternalMediaSink: Boolean
+        ): Boolean {
+            if (action != "android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED") {
+                return false
+            }
+            if (newState != BluetoothProfile.STATE_DISCONNECTED) {
+                return false
+            }
+            if (previousState == BluetoothProfile.STATE_DISCONNECTED) {
+                return false
+            }
+            return !hasOtherActiveExternalMediaSink
+        }
+
+        fun buildAutoMediaItem(node: AutoBrowseNode): MediaBrowser.MediaItem {
+            val extras = Bundle().apply {
+                if (node.durationMs > 0L) putLong("durationMs", node.durationMs)
+                if (node.preferGridStyle) {
+                    putInt(CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_GRID_ITEM_HINT_VALUE)
+                    putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_GRID_ITEM_HINT_VALUE)
+                }
+            }
+            val descBuilder = MediaDescription.Builder()
+                .setMediaId(node.mediaId)
+                .setTitle(node.title.ifBlank { "ZuneAmp" })
+                .setSubtitle(node.subtitle)
+                .setDescription(node.description)
+                .setExtras(extras)
+
+            if (node.iconUri.isNotBlank()) {
+                try {
+                    descBuilder.setIconUri(Uri.parse(node.iconUri))
+                } catch (_: Exception) {}
+            }
+
+            var flags = 0
+            if (node.isBrowsable) flags = flags or MediaBrowser.MediaItem.FLAG_BROWSABLE
+            if (node.isPlayable) flags = flags or MediaBrowser.MediaItem.FLAG_PLAYABLE
+            if (flags == 0) flags = MediaBrowser.MediaItem.FLAG_PLAYABLE
+
+            return MediaBrowser.MediaItem(descBuilder.build(), flags)
+        }
 
         fun buildMediaItem(
             mediaId: String,

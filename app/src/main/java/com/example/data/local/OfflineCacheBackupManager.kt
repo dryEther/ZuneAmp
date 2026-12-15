@@ -190,6 +190,9 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("skipCount").value(c.skipCount)
             name("lastSkippedAt").value(c.lastSkippedAt)
             name("cachedAt").value(c.cachedAt)
+            name("fileSizeBytes").value(c.fileSizeBytes)
+            name("filePath").value(c.filePath)
+            name("languageCode").value(c.languageCode)
             endObject()
         }
         endArray()
@@ -307,6 +310,9 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("lastSkippedAt").value(t.lastSkippedAt)
             name("isFavorite").value(t.isFavorite)
             name("lyrics").value(t.lyrics)
+            name("fileSizeBytes").value(t.fileSizeBytes)
+            name("filePath").value(t.filePath)
+            name("languageCode").value(t.languageCode)
             endObject()
         }
         endArray()
@@ -578,6 +584,9 @@ class OfflineCacheBackupManager(private val context: Context) {
         var skipCount = 0
         var lastSkippedAt = 0L
         var cachedAt = System.currentTimeMillis()
+        var fileSizeBytes = 0L
+        var filePath = ""
+        var languageCode = ""
         beginObject()
         while (hasNext()) {
             when (nextName()) {
@@ -605,6 +614,9 @@ class OfflineCacheBackupManager(private val context: Context) {
                 "skipCount" -> skipCount = nextIntOrDefault(0)
                 "lastSkippedAt" -> lastSkippedAt = nextLongOrDefault(0L)
                 "cachedAt" -> cachedAt = nextLongOrDefault(cachedAt)
+                "fileSizeBytes" -> fileSizeBytes = nextLongOrDefault(0L)
+                "filePath" -> filePath = nextStringOrDefault("")
+                "languageCode" -> languageCode = nextStringOrDefault("")
                 else -> skipValue()
             }
         }
@@ -635,7 +647,10 @@ class OfflineCacheBackupManager(private val context: Context) {
             playCount = playCount,
             skipCount = skipCount,
             lastSkippedAt = lastSkippedAt,
-            cachedAt = cachedAt
+            cachedAt = cachedAt,
+            fileSizeBytes = fileSizeBytes,
+            filePath = filePath,
+            languageCode = languageCode
         )
     }
 
@@ -892,6 +907,9 @@ class OfflineCacheBackupManager(private val context: Context) {
         var lastSkippedAt = 0L
         var isFavorite = false
         var lyrics = ""
+        var fileSizeBytes = 0L
+        var filePath = ""
+        var languageCode = ""
         beginObject()
         while (hasNext()) {
             when (nextName()) {
@@ -918,6 +936,9 @@ class OfflineCacheBackupManager(private val context: Context) {
                 "lastSkippedAt" -> lastSkippedAt = nextLongOrDefault(0L)
                 "isFavorite" -> isFavorite = nextBooleanOrDefault(false)
                 "lyrics" -> lyrics = nextStringOrDefault("")
+                "fileSizeBytes" -> fileSizeBytes = nextLongOrDefault(0L)
+                "filePath" -> filePath = nextStringOrDefault("")
+                "languageCode" -> languageCode = nextStringOrDefault("")
                 else -> skipValue()
             }
         }
@@ -947,7 +968,10 @@ class OfflineCacheBackupManager(private val context: Context) {
             skipCount = skipCount,
             lastSkippedAt = lastSkippedAt,
             isFavorite = isFavorite,
-            lyrics = lyrics
+            lyrics = lyrics,
+            fileSizeBytes = fileSizeBytes,
+            filePath = filePath,
+            languageCode = languageCode
         )
     }
 

@@ -33,7 +33,8 @@ data class AudioOutputDeviceDescriptor(
     val supportedSampleRates: List<Int>,
     val maxSampleRateHz: Int,
     val supportedBitDepths: List<String>,
-    val supportsAndroid14BitPerfectMixer: Boolean
+    val supportsAndroid14BitPerfectMixer: Boolean,
+    val stableDeviceKey: String = ""
 ) {
     val sampleRatesFormatted: String
         get() = if (supportedSampleRates.isEmpty()) {
@@ -70,6 +71,7 @@ data class UsbDacSignalSnapshot(
     val isUsbDacRouted: Boolean = false,
     val isAndroid14BitPerfectMixerActive: Boolean = false,
     val activeDeviceId: Int? = null,
+    val activeDeviceKey: String = "builtin_speaker::device",
     val activeDeviceName: String = "System Audio Output",
     val activeDeviceTypeLabel: String = "Built-in Speaker",
     val supportedSampleRatesLabel: String = "44.1 / 48 kHz",
@@ -432,6 +434,8 @@ class UsbDacAudioRouter(
             isUsbDacRouted = isUsbRouted,
             isAndroid14BitPerfectMixerActive = isAndroid14Mixer,
             activeDeviceId = activeDescriptor?.id,
+            activeDeviceKey = activeDescriptor?.stableDeviceKey?.takeIf { it.isNotBlank() }
+                ?: "builtin_speaker::device",
             activeDeviceName = deviceName,
             activeDeviceTypeLabel = deviceTypeLabel,
             supportedSampleRatesLabel = sampleRatesLabel,
@@ -540,6 +544,17 @@ class UsbDacAudioRouter(
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             hasPhysicalUsbAudioClassDevice()
 
+        val rawAddress = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { info.address.orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+        val stableKey = com.example.model.DeviceAudioProfile.buildStableAudioDeviceKey(
+            deviceType = info.type,
+            productName = displayName,
+            address = rawAddress
+        )
+
         return AudioOutputDeviceDescriptor(
             id = info.id,
             productName = displayName,
@@ -549,7 +564,8 @@ class UsbDacAudioRouter(
             supportedSampleRates = sampleRates,
             maxSampleRateHz = maxRate,
             supportedBitDepths = bitDepthLabels,
-            supportsAndroid14BitPerfectMixer = supportsAndroid14BitPerfect
+            supportsAndroid14BitPerfectMixer = supportsAndroid14BitPerfect,
+            stableDeviceKey = stableKey
         )
     }
 

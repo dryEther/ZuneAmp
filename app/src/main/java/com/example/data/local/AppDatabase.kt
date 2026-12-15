@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecentlyPlayedMetadataCacheEntity::class,
         TrackListeningHabitEntity::class
     ],
-    version = 8,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -66,7 +66,7 @@ abstract class AppDatabase : RoomDatabase() {
             if (existing == expectedNames) {
                 return
             }
-            val tempTable = "${tableName}_mig_v8"
+            val tempTable = "${tableName}_mig_v10"
             db.execSQL("DROP TABLE IF EXISTS `$tempTable`")
             val createTempSql = createTableSql.replaceFirst(
                 "CREATE TABLE IF NOT EXISTS `$tableName`",
@@ -90,7 +90,7 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("ALTER TABLE `$tempTable` RENAME TO `$tableName`")
         }
 
-        private fun ensureV8Schema(db: SupportSQLiteDatabase) {
+        private fun ensureV10Schema(db: SupportSQLiteDatabase) {
             migrateTablePreservingData(
                 db = db,
                 tableName = "plex_servers",
@@ -129,7 +129,7 @@ abstract class AppDatabase : RoomDatabase() {
             migrateTablePreservingData(
                 db = db,
                 tableName = "play_history",
-                createTableSql = "CREATE TABLE IF NOT EXISTS `play_history` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ratingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `playedAt` INTEGER NOT NULL, `parentRatingKey` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `viewCount` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `skipCount` INTEGER NOT NULL, `lastSkippedAt` INTEGER NOT NULL)",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `play_history` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ratingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `playedAt` INTEGER NOT NULL, `parentRatingKey` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `viewCount` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `skipCount` INTEGER NOT NULL, `lastSkippedAt` INTEGER NOT NULL, `userRating` REAL NOT NULL)",
                 columns = listOf(
                     ColSpec("id", "INTEGER", "0"),
                     ColSpec("ratingKey", "TEXT", "''"),
@@ -151,7 +151,8 @@ abstract class AppDatabase : RoomDatabase() {
                     ColSpec("viewCount", "INTEGER", "1"),
                     ColSpec("lyrics", "TEXT", "''"),
                     ColSpec("skipCount", "INTEGER", "0"),
-                    ColSpec("lastSkippedAt", "INTEGER", "0")
+                    ColSpec("lastSkippedAt", "INTEGER", "0"),
+                    ColSpec("userRating", "REAL", "0.0")
                 )
             )
 
@@ -173,7 +174,7 @@ abstract class AppDatabase : RoomDatabase() {
             migrateTablePreservingData(
                 db = db,
                 tableName = "indexed_tracks",
-                createTableSql = "CREATE TABLE IF NOT EXISTS `indexed_tracks` (`serverId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `parentRatingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastViewedAt` INTEGER NOT NULL, `viewCount` INTEGER NOT NULL, `skipCount` INTEGER NOT NULL, `lastSkippedAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `ratingKey`))",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `indexed_tracks` (`serverId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `parentRatingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastViewedAt` INTEGER NOT NULL, `viewCount` INTEGER NOT NULL, `skipCount` INTEGER NOT NULL, `lastSkippedAt` INTEGER NOT NULL, `fileSizeBytes` INTEGER NOT NULL, `filePath` TEXT NOT NULL, `languageCode` TEXT NOT NULL, `userRating` REAL NOT NULL, PRIMARY KEY(`serverId`, `ratingKey`))",
                 columns = listOf(
                     ColSpec("serverId", "TEXT", "''"),
                     ColSpec("ratingKey", "TEXT", "''"),
@@ -197,7 +198,11 @@ abstract class AppDatabase : RoomDatabase() {
                     ColSpec("lastViewedAt", "INTEGER", "0"),
                     ColSpec("viewCount", "INTEGER", "0"),
                     ColSpec("skipCount", "INTEGER", "0"),
-                    ColSpec("lastSkippedAt", "INTEGER", "0")
+                    ColSpec("lastSkippedAt", "INTEGER", "0"),
+                    ColSpec("fileSizeBytes", "INTEGER", "0"),
+                    ColSpec("filePath", "TEXT", "''"),
+                    ColSpec("languageCode", "TEXT", "''"),
+                    ColSpec("userRating", "REAL", "0.0")
                 )
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_indexed_tracks_serverId_sectionId` ON `indexed_tracks` (`serverId`, `sectionId`)")
@@ -210,7 +215,7 @@ abstract class AppDatabase : RoomDatabase() {
             migrateTablePreservingData(
                 db = db,
                 tableName = "indexed_albums",
-                createTableSql = "CREATE TABLE IF NOT EXISTS `indexed_albums` (`serverId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `year` INTEGER NOT NULL, `thumbUrl` TEXT NOT NULL, `trackCount` INTEGER NOT NULL, `genre` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastViewedAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `ratingKey`))",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `indexed_albums` (`serverId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `year` INTEGER NOT NULL, `thumbUrl` TEXT NOT NULL, `trackCount` INTEGER NOT NULL, `genre` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastViewedAt` INTEGER NOT NULL, `userRating` REAL NOT NULL, PRIMARY KEY(`serverId`, `ratingKey`))",
                 columns = listOf(
                     ColSpec("serverId", "TEXT", "''"),
                     ColSpec("ratingKey", "TEXT", "''"),
@@ -222,7 +227,8 @@ abstract class AppDatabase : RoomDatabase() {
                     ColSpec("trackCount", "INTEGER", "0"),
                     ColSpec("genre", "TEXT", "'Music'"),
                     ColSpec("addedAt", "INTEGER", "0"),
-                    ColSpec("lastViewedAt", "INTEGER", "0")
+                    ColSpec("lastViewedAt", "INTEGER", "0"),
+                    ColSpec("userRating", "REAL", "0.0")
                 )
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_indexed_albums_serverId_sectionId` ON `indexed_albums` (`serverId`, `sectionId`)")
@@ -233,7 +239,7 @@ abstract class AppDatabase : RoomDatabase() {
             migrateTablePreservingData(
                 db = db,
                 tableName = "indexed_artists",
-                createTableSql = "CREATE TABLE IF NOT EXISTS `indexed_artists` (`serverId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `name` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `bio` TEXT NOT NULL, `albumCount` INTEGER NOT NULL, `trackCount` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `ratingKey`))",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `indexed_artists` (`serverId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `name` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `bio` TEXT NOT NULL, `albumCount` INTEGER NOT NULL, `trackCount` INTEGER NOT NULL, `userRating` REAL NOT NULL, PRIMARY KEY(`serverId`, `ratingKey`))",
                 columns = listOf(
                     ColSpec("serverId", "TEXT", "''"),
                     ColSpec("ratingKey", "TEXT", "''"),
@@ -242,7 +248,8 @@ abstract class AppDatabase : RoomDatabase() {
                     ColSpec("thumbUrl", "TEXT", "''"),
                     ColSpec("bio", "TEXT", "''"),
                     ColSpec("albumCount", "INTEGER", "0"),
-                    ColSpec("trackCount", "INTEGER", "0")
+                    ColSpec("trackCount", "INTEGER", "0"),
+                    ColSpec("userRating", "REAL", "0.0")
                 )
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_indexed_artists_serverId_sectionId` ON `indexed_artists` (`serverId`, `sectionId`)")
@@ -251,7 +258,7 @@ abstract class AppDatabase : RoomDatabase() {
             migrateTablePreservingData(
                 db = db,
                 tableName = "cached_recently_played_metadata",
-                createTableSql = "CREATE TABLE IF NOT EXISTS `cached_recently_played_metadata` (`ratingKey` TEXT NOT NULL, `serverId` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `parentRatingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastPlayedAt` INTEGER NOT NULL, `playCount` INTEGER NOT NULL, `skipCount` INTEGER NOT NULL, `lastSkippedAt` INTEGER NOT NULL, `cachedAt` INTEGER NOT NULL, PRIMARY KEY(`ratingKey`))",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `cached_recently_played_metadata` (`ratingKey` TEXT NOT NULL, `serverId` TEXT NOT NULL, `sectionId` TEXT NOT NULL, `parentRatingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastPlayedAt` INTEGER NOT NULL, `playCount` INTEGER NOT NULL, `skipCount` INTEGER NOT NULL, `lastSkippedAt` INTEGER NOT NULL, `cachedAt` INTEGER NOT NULL, `fileSizeBytes` INTEGER NOT NULL, `filePath` TEXT NOT NULL, `languageCode` TEXT NOT NULL, `userRating` REAL NOT NULL, PRIMARY KEY(`ratingKey`))",
                 columns = listOf(
                     ColSpec("ratingKey", "TEXT", "''"),
                     ColSpec("serverId", "TEXT", "'local'"),
@@ -276,7 +283,11 @@ abstract class AppDatabase : RoomDatabase() {
                     ColSpec("playCount", "INTEGER", "1"),
                     ColSpec("skipCount", "INTEGER", "0"),
                     ColSpec("lastSkippedAt", "INTEGER", "0"),
-                    ColSpec("cachedAt", "INTEGER", "0")
+                    ColSpec("cachedAt", "INTEGER", "0"),
+                    ColSpec("fileSizeBytes", "INTEGER", "0"),
+                    ColSpec("filePath", "TEXT", "''"),
+                    ColSpec("languageCode", "TEXT", "''"),
+                    ColSpec("userRating", "REAL", "0.0")
                 )
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_recently_played_metadata_lastPlayedAt` ON `cached_recently_played_metadata` (`lastPlayedAt`)")
@@ -309,10 +320,10 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_listening_habits_lastSkippedAt` ON `track_listening_habits` (`lastSkippedAt`)")
         }
 
-        private val ALL_MIGRATIONS: Array<Migration> = (1..7).map { startVer ->
-            object : Migration(startVer, 8) {
+        private val ALL_MIGRATIONS: Array<Migration> = (1..9).map { startVer ->
+            object : Migration(startVer, 10) {
                 override fun migrate(db: SupportSQLiteDatabase) {
-                    ensureV8Schema(db)
+                    ensureV10Schema(db)
                 }
             }
         }.toTypedArray()
@@ -328,7 +339,7 @@ abstract class AppDatabase : RoomDatabase() {
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             super.onOpen(db)
-                            runCatching { ensureV8Schema(db) }
+                            runCatching { ensureV10Schema(db) }
                         }
                     })
                     .fallbackToDestructiveMigration()

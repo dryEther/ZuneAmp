@@ -1,15 +1,19 @@
 package com.example.data.player
 
 import android.content.Context
+import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import com.example.model.BiquadCoefficients
 import com.example.model.ParametricEqConfig
 import com.example.model.PeqMath
@@ -42,7 +46,8 @@ class ParametricEqDspController {
         val config: ParametricEqConfig,
         val zuneEffectLevel: Int,
         val bypassedByBitPerfect: Boolean,
-        val outputProfile: AudioOutputAcousticProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC
+        val outputProfile: AudioOutputAcousticProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC,
+        val replayGainLinear: Double = 1.0
     ) {
         val zuneEffectEnabled: Boolean
             get() = zuneEffectLevel > 0
@@ -54,7 +59,8 @@ class ParametricEqDspController {
         config = ParametricEqConfig(),
         zuneEffectLevel = 0,
         bypassedByBitPerfect = false,
-        outputProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC
+        outputProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC,
+        replayGainLinear = 1.0
     )
         private set
 
@@ -63,16 +69,23 @@ class ParametricEqDspController {
         config: ParametricEqConfig,
         bypassedByBitPerfect: Boolean,
         zuneEffectLevel: Int = currentSnapshot.zuneEffectLevel,
-        outputProfile: AudioOutputAcousticProfile = currentSnapshot.outputProfile
+        outputProfile: AudioOutputAcousticProfile = currentSnapshot.outputProfile,
+        replayGainLinear: Double = currentSnapshot.replayGainLinear
     ) {
         val clampedLevel = zuneEffectLevel.coerceIn(0, 2)
+        val safeReplayGain = if (bypassedByBitPerfect || !replayGainLinear.isFinite()) {
+            1.0
+        } else {
+            replayGainLinear.coerceIn(0.1, 2.5)
+        }
         val nextRev = currentSnapshot.revision + 1L
         currentSnapshot = StateSnapshot(
             revision = nextRev,
             config = if (clampedLevel > 0 && config.enabled) config.copy(enabled = false) else config,
             zuneEffectLevel = clampedLevel,
             bypassedByBitPerfect = bypassedByBitPerfect,
-            outputProfile = outputProfile
+            outputProfile = outputProfile,
+            replayGainLinear = safeReplayGain
         )
     }
 
@@ -104,6 +117,29 @@ class ParametricEqDspController {
                         )
                     )
                     .build()
+            }
+
+            // Audio-only music player: omit video & camera-motion MediaCodec renderers so embedded
+            // album-art video tracks or standby decks never consume scarce system MediaCodec slots.
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: ArrayList<Renderer>
+            ) {
+                // Intentionally empty for audio-only playback
+            }
+
+            override fun buildCameraMotionRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                out: ArrayList<Renderer>
+            ) {
+                // Intentionally empty for audio-only playback
             }
         }.setEnableDecoderFallback(true)
     }
@@ -137,6 +173,9 @@ class ParametricEqAudioProcessor(
     private var z1: Array<DoubleArray> = emptyArray()
     private var z2: Array<DoubleArray> = emptyArray()
 
+    // Read-only in-process PCM transient analyzer for reactive Now Playing visuals
+    private val transientAnalyzer = PcmAudioTransientAnalyzer()
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val encoding = inputAudioFormat.encoding
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
@@ -152,6 +191,7 @@ class ParametricEqAudioProcessor(
             sampleRateHz = inRate.toDouble().coerceIn(8_000.0, 384_000.0)
             pcmEncoding = encoding
             appliedRevision = -1L
+            transientAnalyzer.configure(sampleRateHz, channelCount)
             syncCoefficientsIfNeeded(resetState = true)
             inputAudioFormat
         } catch (t: Throwable) {
@@ -164,6 +204,8 @@ class ParametricEqAudioProcessor(
 
     override fun onFlush() {
         clearFilterDelayState()
+        transientAnalyzer.reset()
+        LiveAudioTransientBus.clear()
     }
 
     override fun onReset() {
@@ -172,6 +214,8 @@ class ParametricEqAudioProcessor(
         z2 = emptyArray()
         appliedRevision = -1L
         isProcessingActive = false
+        transientAnalyzer.reset()
+        LiveAudioTransientBus.clear()
     }
 
     private fun clearFilterDelayState() {
@@ -186,8 +230,28 @@ class ParametricEqAudioProcessor(
         if (!resetState && snap.revision == appliedRevision) return
         appliedRevision = snap.revision
 
-        if (!snap.config.enabled || snap.zuneEffectLevel > 0 || snap.bypassedByBitPerfect) {
+        // Bit-Perfect mode guarantees 100% untouched zero-modification PCM passthrough
+        if (snap.bypassedByBitPerfect) {
             isProcessingActive = false
+            activeBands = emptyArray()
+            preampLinear = 1.0
+            return
+        }
+
+        val replayGain = if (snap.replayGainLinear.isFinite()) snap.replayGainLinear.coerceIn(0.1, 2.5) else 1.0
+        val hasReplayGain = kotlin.math.abs(replayGain - 1.0) >= 0.004
+        val peqActive = snap.config.enabled && snap.zuneEffectLevel == 0
+
+        if (!peqActive) {
+            if (!hasReplayGain) {
+                isProcessingActive = false
+                activeBands = emptyArray()
+                preampLinear = 1.0
+                return
+            }
+            activeBands = emptyArray()
+            preampLinear = replayGain
+            isProcessingActive = true
             return
         }
 
@@ -197,9 +261,9 @@ class ParametricEqAudioProcessor(
         }
         val anyNonIdentity = computed.any { !it.isIdentity }
         val effectivePreampDb = snap.config.computeEffectivePreampDb(sampleRateHz)
-        preampLinear = PeqMath.dbToLinear(effectivePreampDb)
+        preampLinear = PeqMath.dbToLinear(effectivePreampDb) * replayGain
 
-        if (!anyNonIdentity && kotlin.math.abs(effectivePreampDb) < 0.02f) {
+        if (!anyNonIdentity && kotlin.math.abs(effectivePreampDb) < 0.02f && !hasReplayGain) {
             isProcessingActive = false
             return
         }
@@ -217,6 +281,15 @@ class ParametricEqAudioProcessor(
         if (remaining <= 0) return
 
         val startPos = inputBuffer.position()
+        try {
+            transientAnalyzer.analyzeBufferAndPublish(
+                buffer = inputBuffer,
+                isFloatPcm = (pcmEncoding == C.ENCODING_PCM_FLOAT)
+            )
+        } catch (_: Throwable) {
+            // Never disrupt audio playback if telemetry scan fails; restore cursor strictly
+            inputBuffer.position(startPos)
+        }
         syncCoefficientsIfNeeded(resetState = false)
 
         val outBuffer = replaceOutputBuffer(remaining)
