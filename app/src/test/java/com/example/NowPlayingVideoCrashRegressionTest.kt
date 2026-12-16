@@ -324,6 +324,46 @@ class NowPlayingVideoCrashRegressionTest {
             org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
             org.junit.Assert.assertFalse(manager.isCodecsSuspendedForVideo)
             org.junit.Assert.assertEquals(112_000L, manager.playbackState.value.positionMs)
+            org.junit.Assert.assertEquals(307_000L, manager.playbackState.value.durationMs)
+        } finally {
+            manager.release()
+        }
+    }
+
+    @Test
+    fun buildAdaptiveCandidateUrls_withOffsetPreservesOffsetAndExcludesZeroStartDirectUrls() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = com.example.data.player.MusicPlayerManager(app)
+        try {
+            val track = Track(
+                id = "trk_offset_1",
+                ratingKey = "trk_offset_1",
+                title = "Paranoid Android",
+                artist = "Radiohead",
+                album = "OK Computer",
+                durationMs = 300_000L,
+                streamUrl = "https://plex.example.com:32400/library/parts/777/1700000/file.flac?X-Plex-Token=tok"
+            )
+            val primaryWithOffset =
+                "https://plex.example.com:32400/music/:/transcode/universal/start.ogg?path=%2Flibrary%2Fmetadata%2Ftrk_offset_1&directPlay=0&directStream=0&maxAudioBitrate=192&offset=120&X-Plex-Token=tok"
+
+            val candidates = manager.buildAdaptiveCandidateUrls(track, primaryWithOffset)
+            org.junit.Assert.assertTrue("Should generate offset-preserving transcode failover candidates", candidates.isNotEmpty())
+            for (candidate in candidates) {
+                org.junit.Assert.assertFalse(
+                    "Offset failover must never fall back to a 0:00 /library/parts/ direct stream: $candidate",
+                    candidate.contains("/library/parts/", ignoreCase = true)
+                )
+                org.junit.Assert.assertFalse(
+                    "Offset failover must never include directPlay=1 or directStream=1 URLs: $candidate",
+                    candidate.contains("directPlay=1", ignoreCase = true) ||
+                        candidate.contains("directStream=1", ignoreCase = true)
+                )
+                org.junit.Assert.assertTrue(
+                    "Every offset failover candidate must preserve offset=120: $candidate",
+                    candidate.contains("offset=120", ignoreCase = true)
+                )
+            }
         } finally {
             manager.release()
         }

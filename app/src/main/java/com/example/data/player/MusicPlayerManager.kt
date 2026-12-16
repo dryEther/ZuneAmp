@@ -629,8 +629,31 @@ class MusicPlayerManager(private val context: Context) {
         }
 
         /**
+         * Returns true when we requested a Plex transcode with [transcodeSeekOffsetMs] > 0,
+         * yet ExoPlayer loaded a stream whose reported [playerDurationMs] already equals (or exceeds)
+         * the full [trackDurationMs] — meaning the server served the full file from 0:00
+         * (e.g. direct-play/direct-stream ignored `&offset=`, or container header kept full duration)
+         * instead of a trimmed remaining tail of `(trackDurationMs - transcodeSeekOffsetMs)`.
+         */
+        fun isFullStreamServedDespiteTranscodeOffset(
+            playerDurationMs: Long,
+            trackDurationMs: Long,
+            transcodeSeekOffsetMs: Long
+        ): Boolean {
+            if (transcodeSeekOffsetMs < 2_000L) return false
+            if (playerDurationMs <= 0L || playerDurationMs == C.TIME_UNSET) return false
+            if (trackDurationMs <= 0L) return false
+            val expectedTailMs = (trackDurationMs - transcodeSeekOffsetMs).coerceAtLeast(0L)
+            val fullThresholdMs = maxOf(trackDurationMs - 5_000L, (trackDurationMs * 0.90f).toLong())
+            return playerDurationMs >= fullThresholdMs &&
+                (playerDurationMs + transcodeSeekOffsetMs) > (trackDurationMs + 5_000L) &&
+                (playerDurationMs - expectedTailMs) >= 2_000L
+        }
+
+        /**
          * Resolves the full track duration in milliseconds, properly adding [transcodeSeekOffsetMs]
-         * when ExoPlayer reports only the remaining tail duration of an offset Plex transcode.
+         * when ExoPlayer reports only the remaining tail duration of an offset Plex transcode,
+         * while guarding against double-counting when the server delivered a full 0:00 stream.
          */
         fun resolveEffectiveTrackDurationMs(
             playerDurationMs: Long,
@@ -639,6 +662,9 @@ class MusicPlayerManager(private val context: Context) {
         ): Long {
             val validPlayerDur = playerDurationMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
             val safeOffset = transcodeSeekOffsetMs.coerceAtLeast(0L)
+            if (isFullStreamServedDespiteTranscodeOffset(validPlayerDur, trackDurationMs, safeOffset)) {
+                return maxOf(trackDurationMs, validPlayerDur)
+            }
             val impliedTotalPlayerDur = if (validPlayerDur > 0L) validPlayerDur + safeOffset else 0L
             return when {
                 trackDurationMs > 0L && safeOffset > 0L -> maxOf(trackDurationMs, impliedTotalPlayerDur)
@@ -1620,18 +1646,26 @@ class MusicPlayerManager(private val context: Context) {
                         }
                         val playerDur = boundPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
                         val trackDur = currentTrack?.durationMs ?: 0L
+                        val reconciledTargetMs = reconcileIgnoredTranscodeOffsetIfNeeded(
+                            player = boundPlayer,
+                            playerDurMs = playerDur,
+                            trackDurMs = trackDur
+                        )
                         val duration = resolveEffectiveTrackDurationMs(
                             playerDurationMs = playerDur,
                             trackDurationMs = trackDur,
                             transcodeSeekOffsetMs = transcodeSeekOffsetMs
                         )
-                        val syncedPos = (try { boundPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs
+                        val syncedPos = reconciledTargetMs
+                            ?: ((try { boundPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs)
                         val bufferedAheadMs = try { boundPlayer.totalBufferedDuration.coerceAtLeast(0L) } catch (_: Exception) { 0L }
                         _playbackState.update {
                             it.copy(
                                 isBuffering = false,
                                 durationMs = duration,
-                                positionMs = if (lastManualSeekPositionMs >= 0L && abs(syncedPos - lastManualSeekPositionMs) <= 2_500L) {
+                                positionMs = if (reconciledTargetMs != null) {
+                                    reconciledTargetMs
+                                } else if (lastManualSeekPositionMs >= 0L && abs(syncedPos - lastManualSeekPositionMs) <= 2_500L) {
                                     lastManualSeekPositionMs = -1L
                                     syncedPos
                                 } else if (!boundPlayer.playWhenReady) {
@@ -2861,6 +2895,12 @@ class MusicPlayerManager(private val context: Context) {
         resolveEffectiveServerUrl()
         val sameHostCandidates = mutableListOf<String>()
         val altHostCandidates = mutableListOf<String>()
+        val parsedPrimaryUri = try { Uri.parse(primaryUrl) } catch (_: Exception) { null }
+        val primaryOffsetSec = if (primaryUrl.contains("/music/:/transcode/", ignoreCase = true)) {
+            (safeQueryParam(parsedPrimaryUri, "offset")?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        } else {
+            0L
+        }
 
         fun addIfUnique(target: MutableList<String>, rawCandidate: String?) {
             if (rawCandidate.isNullOrBlank()) return
@@ -2876,7 +2916,52 @@ class MusicPlayerManager(private val context: Context) {
         val directPartsUrl = if (rewrittenRaw.contains("/library/parts/")) sanitizeStreamUrl(rewrittenRaw) else null
 
         val recBitrate = resolveTargetBitrateForTrack(track)
-        if (!isBitPerfect || recBitrate > 0) {
+        if (primaryOffsetSec > 0L) {
+            // When resuming mid-song via a Plex offset transcode, EVERY failover candidate must
+            // preserve offset= and force server-side transcoding (directPlay=0&directStream=0).
+            // Never fail over to 0:00 direct /library/parts/ or directStream=1 URLs while
+            // transcodeSeekOffsetMs > 0, or playback restarts from 0:00 with inflated duration!
+            val stepDownBitrates = when {
+                recBitrate == 0 || recBitrate >= 320 -> listOf(256, 192, 128, 96, 64)
+                recBitrate >= 256 -> listOf(192, 128, 96, 64)
+                recBitrate >= 192 -> listOf(128, 96, 64)
+                recBitrate >= 128 -> listOf(96, 64)
+                else -> listOf(64)
+            }
+            for (fallbackRate in stepDownBitrates) {
+                addIfUnique(
+                    sameHostCandidates,
+                    buildPlexOggTranscodeUrl(
+                        track = track,
+                        maxBitrate = fallbackRate,
+                        audioCodec = "opus",
+                        offsetSeconds = primaryOffsetSec,
+                        sessionScope = "cand"
+                    )
+                )
+            }
+            val vorbisFallbackRate = stepDownBitrates.firstOrNull() ?: 128
+            addIfUnique(
+                sameHostCandidates,
+                buildPlexOggTranscodeUrl(
+                    track = track,
+                    maxBitrate = vorbisFallbackRate,
+                    audioCodec = "vorbis",
+                    offsetSeconds = primaryOffsetSec,
+                    sessionScope = "cand"
+                )
+            )
+            addIfUnique(
+                sameHostCandidates,
+                buildUniversalTranscodeUrl(
+                    track = track,
+                    maxBitrate = vorbisFallbackRate.coerceAtLeast(128),
+                    directStream = 0,
+                    offsetSeconds = primaryOffsetSec,
+                    sessionScope = "cand"
+                )
+            )
+        } else if (!isBitPerfect || recBitrate > 0) {
             if (recBitrate == 0) {
                 // Fast Wi-Fi / internet: prioritize direct FLAC/original streams first, with Ogg/MP3 only as failover
                 addIfUnique(sameHostCandidates, directPartsUrl)
@@ -2914,22 +2999,24 @@ class MusicPlayerManager(private val context: Context) {
         } else {
             externalHosts + candidateUrls.filter { it.isNotBlank() && isLocalLanAddress(it) }
         }
-        val referenceForHost = directPartsUrl ?: primaryUrl
+        val referenceForHost = if (primaryOffsetSec > 0L) primaryUrl else (directPartsUrl ?: primaryUrl)
         for (hostCandidate in orderedHostCandidates) {
             val expandedPrimary = withFreshTranscodeSession(
                 PlexAudioCacheManager.expandCandidateUrl(hostCandidate, primaryUrl),
                 "cand"
             )
             addIfUnique(altHostCandidates, expandedPrimary)
-            if (directPartsUrl != null && directPartsUrl != primaryUrl) {
-                val expandedDirect = PlexAudioCacheManager.expandCandidateUrl(hostCandidate, directPartsUrl)
-                addIfUnique(altHostCandidates, expandedDirect)
-            } else if (referenceForHost.isNotBlank()) {
-                val expandedRef = withFreshTranscodeSession(
-                    PlexAudioCacheManager.expandCandidateUrl(hostCandidate, referenceForHost),
-                    "cand"
-                )
-                addIfUnique(altHostCandidates, expandedRef)
+            if (primaryOffsetSec == 0L) {
+                if (directPartsUrl != null && directPartsUrl != primaryUrl) {
+                    val expandedDirect = PlexAudioCacheManager.expandCandidateUrl(hostCandidate, directPartsUrl)
+                    addIfUnique(altHostCandidates, expandedDirect)
+                } else if (referenceForHost.isNotBlank()) {
+                    val expandedRef = withFreshTranscodeSession(
+                        PlexAudioCacheManager.expandCandidateUrl(hostCandidate, referenceForHost),
+                        "cand"
+                    )
+                    addIfUnique(altHostCandidates, expandedRef)
+                }
             }
         }
 
@@ -3988,19 +4075,38 @@ class MusicPlayerManager(private val context: Context) {
                 return@launch
             }
 
+            val localFile = cachedFile
+            val localTier = cachedTier
+            val isStillOfflineNow = !networkMonitor.connectivityState.value.isConnected
+            val baseStreamTier = PlexAudioCacheManager.inferTierFromStreamUrl(effectiveUrl)
+            val canUseCachedFile = localFile != null &&
+                localTier != null &&
+                (isPermanentlyOffline || isStillOfflineNow || localTier.rank >= baseStreamTier.rank)
+
             // Stamp a fresh scoped session ID on every live Plex transcode so neither an outgoing
             // track's teardown nor a background prefetch can ever collide with this track's stream.
-            // If resuming mid-song (e.g. from Video mode or pause), also stamp offset= so transcoded
-            // streams pick up at the exact timestamp instead of resetting to 0:00.
-            val offsetAwareEffectiveUrl = if (startPositionMs >= 1_000L &&
-                effectiveUrl.contains("/music/:/transcode/", ignoreCase = true) &&
-                !effectiveUrl.contains("offset=", ignoreCase = true)
-            ) {
-                val offsetSec = (startPositionMs / 1000L).coerceAtLeast(1L)
-                val sep = if (effectiveUrl.contains("?")) "&" else "?"
-                "$effectiveUrl${sep}offset=$offsetSec"
-            } else {
-                effectiveUrl
+            // Only stamp offset= on true server-side transcodes (directPlay=0 & directStream=0) when
+            // no usable local cached file exists; Plex ignores offset= when directPlay=1/directStream=1
+            // and serves the full file from 0:00, which ExoPlayer should seek natively instead.
+            val isDirectPlayOrDirectStreamTranscode =
+                effectiveUrl.contains("directPlay=1", ignoreCase = true) ||
+                    effectiveUrl.contains("directStream=1", ignoreCase = true)
+            val offsetAwareEffectiveUrl = when {
+                canUseCachedFile -> effectiveUrl
+                effectiveUrl.contains("/music/:/transcode/", ignoreCase = true) && isDirectPlayOrDirectStreamTranscode -> {
+                    // Strip any offset= param on directPlay/directStream URLs so ExoPlayer seeks cleanly from 0:00
+                    effectiveUrl
+                        .replace(Regex("([?&])offset=\\d+&?", RegexOption.IGNORE_CASE), "$1")
+                        .trimEnd('&', '?')
+                }
+                startPositionMs >= 1_000L &&
+                    effectiveUrl.contains("/music/:/transcode/", ignoreCase = true) &&
+                    !effectiveUrl.contains("offset=", ignoreCase = true) -> {
+                    val offsetSec = (startPositionMs / 1000L).coerceAtLeast(1L)
+                    val sep = if (effectiveUrl.contains("?")) "&" else "?"
+                    "$effectiveUrl${sep}offset=$offsetSec"
+                }
+                else -> effectiveUrl
             }
             val scopedEffectiveUrl = withFreshTranscodeSession(
                 url = offsetAwareEffectiveUrl,
@@ -4017,17 +4123,10 @@ class MusicPlayerManager(private val context: Context) {
                     emptyList()
                 }
                 val desiredStreamTier = PlexAudioCacheManager.inferTierFromStreamUrl(sanitizedUrl)
-                val isStillOfflineNow = !networkMonitor.connectivityState.value.isConnected
-                val localFile = cachedFile
-                val localTier = cachedTier
                 val parsedSanitizedUri = try { Uri.parse(sanitizedUrl) } catch (_: Exception) { null }
                 val parsedUrlOffsetSec = safeQueryParam(parsedSanitizedUri, "offset")?.toLongOrNull() ?: 0L
                 val isPlexTranscodeUrl = sanitizedUrl.contains("/music/:/transcode/", ignoreCase = true)
-                val isTranscodeWithOffset = isPlexTranscodeUrl && parsedUrlOffsetSec > 0L
-                val canUseCachedFile = localFile != null &&
-                    localTier != null &&
-                    !isTranscodeWithOffset &&
-                    (isPermanentlyOffline || isStillOfflineNow || localTier.rank >= desiredStreamTier.rank)
+                val isTranscodeWithOffset = isPlexTranscodeUrl && parsedUrlOffsetSec > 0L && !isDirectPlayOrDirectStreamTranscode
                 val upgradingLowTierCache = localFile != null && localTier != null && localTier.rank < desiredStreamTier.rank
                 val streamUri = if (canUseCachedFile && localFile != null && localTier != null) {
                     Log.i("MusicPlayerManager", "Playing track '${ioTrack?.title}' directly from local storage ($localTier)")
@@ -4096,7 +4195,7 @@ class MusicPlayerManager(private val context: Context) {
                     .build()
 
                 player.playWhenReady = autoPlay
-                if (startPositionMs > 0L && (!isPlexTranscodeUrl || isPlayingFromLocalCacheFile)) {
+                if (startPositionMs > 0L && transcodeSeekOffsetMs == 0L) {
                     player.setMediaItem(mediaItem, startPositionMs)
                 } else {
                     player.setMediaItem(mediaItem)
@@ -4112,6 +4211,51 @@ class MusicPlayerManager(private val context: Context) {
                 Log.e("MusicPlayerManager", "Failed loadAndStart for url: $scopedEffectiveUrl", e)
                 handleUnrecoverableTrackFailure()
             }
+        }
+    }
+
+    /**
+     * Detects when Plex (or a fallback candidate) delivered the full file starting at 0:00 despite
+     * an `&offset=` query parameter (meaning `playerDurationMs` already matches the full track
+     * duration rather than the shortened tail `trackDurationMs - transcodeSeekOffsetMs`).
+     *
+     * When detected, immediately clears [transcodeSeekOffsetMs] (so total duration stays at the
+     * real track length instead of `trackLength + offset`) and seeks ExoPlayer directly inside the
+     * full stream to the intended resume position so playback never restarts from 0:00.
+     *
+     * @return the reconciled target position in ms if a direct seek was issued, or null otherwise.
+     */
+    private fun reconcileIgnoredTranscodeOffsetIfNeeded(
+        player: ExoPlayer,
+        playerDurMs: Long,
+        trackDurMs: Long
+    ): Long? {
+        val pendingOffsetMs = transcodeSeekOffsetMs
+        if (!isFullStreamServedDespiteTranscodeOffset(playerDurMs, trackDurMs, pendingOffsetMs)) {
+            return null
+        }
+        val localPosMs = try { player.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }
+        transcodeSeekOffsetMs = 0L
+        val maxSeekTarget = (playerDurMs - 1_000L).coerceAtLeast(0L)
+        val targetSeekMs = pendingOffsetMs.coerceIn(0L, maxSeekTarget)
+        val isSeekable = try { player.isCurrentMediaItemSeekable } catch (_: Exception) { false }
+        return if (isSeekable && targetSeekMs > 1_000L && localPosMs < 5_000L) {
+            Log.w(
+                "MusicPlayerManager",
+                "Server delivered full stream despite offset=${pendingOffsetMs}ms (playerDur=${playerDurMs}ms, trackDur=${trackDurMs}ms); clearing transcode offset and seeking directly to ${targetSeekMs}ms"
+            )
+            lastManualSeekPositionMs = targetSeekMs
+            lastManualSeekRealtimeMs = android.os.SystemClock.elapsedRealtime()
+            try {
+                player.seekTo(targetSeekMs)
+            } catch (_: Exception) {}
+            targetSeekMs
+        } else {
+            Log.w(
+                "MusicPlayerManager",
+                "Full track duration detected despite offset=${pendingOffsetMs}ms (playerDur=${playerDurMs}ms, trackDur=${trackDurMs}ms); clearing transcodeSeekOffsetMs to prevent duration inflation"
+            )
+            null
         }
     }
 
@@ -4159,6 +4303,7 @@ class MusicPlayerManager(private val context: Context) {
                 _playbackState.value.positionMs
             }
 
+            transcodeSeekOffsetMs = 0L
             try {
                 player?.pause()
                 player?.stop()
@@ -4191,7 +4336,7 @@ class MusicPlayerManager(private val context: Context) {
      */
     fun syncExternalVideoPosition(positionMs: Long) {
         val track = _playbackState.value.currentTrack ?: return
-        val knownDur = maxOf(_playbackState.value.durationMs, track.durationMs)
+        val knownDur = track.durationMs.takeIf { it > 0L } ?: _playbackState.value.durationMs
         val clamped = if (knownDur > 0L) {
             positionMs.coerceIn(0L, knownDur)
         } else {
@@ -4213,14 +4358,19 @@ class MusicPlayerManager(private val context: Context) {
         runOnPlayerMainThread {
             restoreAtmosphereAfterVideoIfNeeded()
             val track = _playbackState.value.currentTrack ?: return@runOnPlayerMainThread
-            val knownDur = maxOf(_playbackState.value.durationMs, track.durationMs)
+            val knownDur = track.durationMs.takeIf { it > 0L } ?: _playbackState.value.durationMs
             val rawTarget = resumePositionMs ?: _playbackState.value.positionMs
             val targetPosMs = if (knownDur > 0L) {
                 rawTarget.coerceIn(0L, knownDur)
             } else {
                 rawTarget.coerceAtLeast(0L)
             }
-            _playbackState.update { it.copy(positionMs = targetPosMs) }
+            _playbackState.update {
+                it.copy(
+                    positionMs = targetPosMs,
+                    durationMs = if (knownDur > 0L) knownDur else it.durationMs
+                )
+            }
 
             if (autoPlay && !_playbackState.value.isPlaying) {
                 loadAndStart(
@@ -4926,7 +5076,13 @@ class MusicPlayerManager(private val context: Context) {
                     }
 
                     val playerDur = try { player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L } catch (_: Exception) { 0L }
-                    val metadataDur = maxOf(_playbackState.value.durationMs, currentTrack?.durationMs ?: 0L)
+                    val trackMetaDur = currentTrack?.durationMs?.takeIf { it > 0L } ?: 0L
+                    val reconciledTargetMs = reconcileIgnoredTranscodeOffsetIfNeeded(
+                        player = player,
+                        playerDurMs = playerDur,
+                        trackDurMs = trackMetaDur
+                    )
+                    val metadataDur = if (trackMetaDur > 0L) trackMetaDur else _playbackState.value.durationMs
                     val effectiveDur = resolveEffectiveTrackDurationMs(
                         playerDurationMs = playerDur,
                         trackDurationMs = metadataDur,
@@ -4934,7 +5090,8 @@ class MusicPlayerManager(private val context: Context) {
                     )
 
                     val elapsedSinceTrackLoad = (android.os.SystemClock.elapsedRealtime() - lastTrackLoadRealtimeMs).coerceAtLeast(0L)
-                    var rawPos = (try { player.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs
+                    var rawPos = reconciledTargetMs
+                        ?: ((try { player.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }) + transcodeSeekOffsetMs)
                     if (elapsedSinceTrackLoad < 2500L && effectiveDur > 15_000L && rawPos > effectiveDur - 5_000L && lastManualSeekPositionMs < 0L) {
                         // Guard against stale outgoing track position briefly reported during transition
                         rawPos = transcodeSeekOffsetMs

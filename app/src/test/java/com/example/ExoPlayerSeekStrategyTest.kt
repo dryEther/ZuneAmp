@@ -228,6 +228,42 @@ class ExoPlayerSeekStrategyTest {
     }
 
     @Test
+    fun effectiveTrackDuration_doesNotInflateWhenFullStreamServedDespiteOffset() {
+        // 5-minute song (300s) resumed from video at 2:00 (120s), but server served full 5:00 file from 0:00.
+        // Must detect full-stream mismatch and keep duration at 5:00 (300s), NEVER 7:00 (420s).
+        org.junit.Assert.assertTrue(
+            MusicPlayerManager.isFullStreamServedDespiteTranscodeOffset(
+                playerDurationMs = 300_000L,
+                trackDurationMs = 300_000L,
+                transcodeSeekOffsetMs = 120_000L
+            )
+        )
+        val resolvedFullStreamDur = MusicPlayerManager.resolveEffectiveTrackDurationMs(
+            playerDurationMs = 300_000L,
+            trackDurationMs = 300_000L,
+            transcodeSeekOffsetMs = 120_000L
+        )
+        assertEquals(300_000L, resolvedFullStreamDur)
+
+        // Genuine offset transcode tail (3:00 remaining for a 5:00 track at 2:00 offset) is NOT flagged.
+        org.junit.Assert.assertFalse(
+            MusicPlayerManager.isFullStreamServedDespiteTranscodeOffset(
+                playerDurationMs = 180_000L,
+                trackDurationMs = 300_000L,
+                transcodeSeekOffsetMs = 120_000L
+            )
+        )
+        assertEquals(
+            300_000L,
+            MusicPlayerManager.resolveEffectiveTrackDurationMs(
+                playerDurationMs = 180_000L,
+                trackDurationMs = 300_000L,
+                transcodeSeekOffsetMs = 120_000L
+            )
+        )
+    }
+
+    @Test
     fun adaptiveTransitLoadControl_sharesSingleAllocatorAndReportsProfileBackBuffers() {
         val loadControl = AdaptiveTransitLoadControl()
         val wifiAllocator = loadControl.allocator
