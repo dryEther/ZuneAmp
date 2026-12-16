@@ -139,24 +139,31 @@
                 <div class="np-scrim"></div>
               </div>
 
-              <!-- Main Foreground Column matching NowPlayingScreen.kt -->
+              <!-- Main Foreground Column matching NowPlayingScreen.kt (v81.0) -->
               <div class="np-foreground">
-                <!-- 1. TOP APP BAR + 3-MODE SWITCHER -->
+                <!-- 1. TOP APP BAR + 4-MODE SWITCHER -->
                 <div class="np-top-block">
-                  <div class="np-topbar">
-                    <button type="button" class="np-icon-btn" id="np-collapse-btn" title="Swipe down or tap to minimize" aria-label="Collapse Now Playing">
-                      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
-                        <path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/>
-                      </svg>
-                    </button>
+                  <div class="np-topbar" id="np-topbar">
+                    <div class="np-top-left">
+                      <button type="button" class="np-icon-btn" id="np-collapse-btn" title="Swipe down or tap to minimize" aria-label="Collapse Now Playing">
+                        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
+                          <path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/>
+                        </svg>
+                      </button>
+                      <button type="button" class="np-icon-btn np-car-btn" id="np-car-mode-btn" title="Car Mode (Android Auto / High-Contrast)" aria-label="Enter Car Mode" aria-pressed="false">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                          <path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/>
+                        </svg>
+                      </button>
+                    </div>
 
                     <div class="np-title-stack">
                       <span class="np-header-title">now playing</span>
-                      <span class="np-header-subtitle is-cyan" id="np-subtitle-badge">ZUNE EFFECT + • DIRECT PLAY • SONIC SAGE</span>
+                      <span class="np-header-subtitle is-cyan" id="np-subtitle-badge">ZUNE EFFECT • DIRECT PLAY • DJ STRETCH</span>
                     </div>
 
                     <div class="np-top-actions">
-                      <button type="button" class="np-icon-btn" id="np-tune-btn" title="Sound &amp; Atmosphere (or swipe up bottom-left)" aria-label="Sound and Atmosphere">
+                      <button type="button" class="np-icon-btn" id="np-tune-btn" title="Sound, AutoEQ &amp; Atmosphere (or swipe up bottom-left)" aria-label="Sound and Atmosphere">
                         <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true">
                           <path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>
                         </svg>
@@ -175,7 +182,7 @@
                     </div>
                   </div>
 
-                  <!-- Interactive Zune Experience Mode Switcher -->
+                  <!-- Interactive Zune Experience Mode Switcher (4 modes matching ZuneNowPlayingMode) -->
                   <div class="np-mode-tabs" role="tablist" aria-label="Now Playing presentation mode">
                     <button type="button" class="np-mode-tab active" role="tab" aria-selected="true" data-np-tab="backdrop">
                       <span>backdrop</span>
@@ -187,6 +194,10 @@
                     </button>
                     <button type="button" class="np-mode-tab" role="tab" aria-selected="false" data-np-tab="lyrics">
                       <span>lyrics &amp; bio</span>
+                      <i class="np-mode-underline"></i>
+                    </button>
+                    <button type="button" class="np-mode-tab" role="tab" aria-selected="false" data-np-tab="video">
+                      <span>video</span>
                       <i class="np-mode-underline"></i>
                     </button>
                   </div>
@@ -209,11 +220,14 @@
                           </span>
                         </button>
 
-                        <!-- Original Audio Quality Pill relocated cleanly onto Backdrop stage -->
-                        <span class="np-backdrop-quality-pill" id="np-backdrop-quality-pill">
-                          <i class="np-gold-dot"></i>
-                          <span id="np-backdrop-quality-text">24-BIT FLAC</span>
-                        </span>
+                        <!-- Top-right stacked Original Quality Pill + Track X of Y Pill -->
+                        <div class="np-backdrop-right-badges">
+                          <span class="np-backdrop-quality-pill" id="np-backdrop-quality-pill">
+                            <i class="np-gold-dot"></i>
+                            <span id="np-backdrop-quality-text">24-BIT FLAC</span>
+                          </span>
+                          <span class="np-track-counter-pill" id="np-track-counter">Track 1 of 3</span>
+                        </div>
                       </div>
 
                       <!-- Bit-Perfect Audio Bandwidth & Bit Depth Backdrop HUD -->
@@ -290,8 +304,8 @@
                   </div>
                 </div>
 
-                <!-- 3. ICONIC ZUNE TYPOGRAPHY BLOCK -->
-                <div class="np-typography">
+                <!-- 3. ICONIC ZUNE TYPOGRAPHY BLOCK (Swipe Left/Right to Skip Track + Tap Badge for Buffer Peek) -->
+                <div class="np-typography" id="np-metadata-swipe" title="Swipe left or right to change track">
                   <div class="np-artist-name" id="deck-artist">metro acoustic ensemble</div>
                   <div class="np-track-title" id="deck-title">Midnight Telemetry</div>
                   <div class="np-album-row">
@@ -299,11 +313,12 @@
                       <span id="np-album-name">Obsidian Sessions</span>
                       <span class="np-year-text" id="np-album-year">  •  2025</span>
                     </span>
-                    <span class="np-format-pill" id="np-format-pill">
+                    <button type="button" class="np-format-pill" id="np-format-pill" title="Tap to inspect buffer &amp; network telemetry">
                       <i class="np-format-dot" id="np-format-dot"></i>
                       <span id="np-format-label">ORIGINAL • FLAC</span>
-                    </span>
+                    </button>
                   </div>
+                  <div class="np-buffer-peek" id="np-buffer-peek" hidden>18s buffered • Stable Wi-Fi • 2 ready ahead</div>
                 </div>
 
                 <!-- 4. ZUNE SMOOTH PROGRESS BAR (Canvas: SIMPLE / WAVY / PITCH) -->
@@ -365,7 +380,7 @@
                 <!-- 5B. CENTERED EXCLUSIVE 3-MODE AUDIO GROUP DIRECTLY BELOW PLAY/PAUSE -->
                 <!-- [PEQ] [Zune Effect] [Bit-Perfect] — Only ONE can be ON at a time -->
                 <div class="np-audio-group-row">
-                  <div class="np-audio-dsp-group" id="np-audio-dsp-group" data-active-mode="zune2" role="group" aria-label="Mutually exclusive audio processing modes">
+                  <div class="np-audio-dsp-group" id="np-audio-dsp-group" data-active-mode="zune1" role="group" aria-label="Mutually exclusive audio processing modes">
                     <button type="button" class="np-dsp-btn" id="np-peq-btn" title="8-Band Graphical PEQ (turns off Zune Effect &amp; Bit-Perfect)" aria-label="Toggle Graphical PEQ" aria-pressed="false">
                       <span class="np-dsp-ring">
                         <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
@@ -374,13 +389,13 @@
                       </span>
                     </button>
 
-                    <button type="button" class="np-dsp-btn is-zune-plus" id="np-zune-fx-btn" title="The Zune Effect — Off → Zune Effect → Zune Effect +" aria-label="Cycle Zune Effect" aria-pressed="true">
+                    <button type="button" class="np-dsp-btn is-zune-on" id="np-zune-fx-btn" title="The Zune Effect — Off → Zune Effect → Zune Effect +" aria-label="Cycle Zune Effect" aria-pressed="true">
                       <span class="np-dsp-ring">
                         <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
                           <path d="M14.5 17c0 1.65-1.35 3-3 3s-3-1.35-3-3h2c0 .55.45 1 1 1s1-.45 1-1-.45-1-1-1H2v-2h9.5c1.65 0 3 1.35 3 3zM19 6.5C19 4.57 17.43 3 15.5 3S12 4.57 12 6.5h2c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5S16.33 8 15.5 8H2v2h13.5c1.93 0 3.5-1.57 3.5-3.5zm-.5 4.5H2v2h16.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5v2c1.93 0 3.5-1.57 3.5-3.5S20.43 11 18.5 11z"/>
                         </svg>
                       </span>
-                      <span class="np-zune-plus-badge" id="np-zune-plus-badge">+</span>
+                      <span class="np-zune-plus-badge" id="np-zune-plus-badge" hidden>+</span>
                     </button>
 
                     <button type="button" class="np-dsp-btn" id="np-bitperfect-btn" title="Bit-Perfect Audio (turns off PEQ &amp; Zune Effect)" aria-label="Toggle Bit-Perfect Audio" aria-pressed="false">
@@ -393,27 +408,84 @@
                   </div>
                 </div>
 
-                <!-- 6. BOTTOM METADATA BAR (Favorite / Add / Offline | Track X of Y) -->
+                <!-- 6. SINGLE COMPACT BOTTOM ROW: [ + PLAYLIST ]  [ ★ ★ ★ ★ ★ ]  [ ↓ OFFLINE ] -->
                 <div class="np-bottom-bar">
-                  <div class="np-bottom-icons">
-                    <button type="button" class="np-mini-icon active-pink" id="deck-heart-btn" aria-label="Favorite" aria-pressed="true" title="Favorite">
-                      <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true">
-                        <path d="m12 21.35-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
-                      </svg>
-                    </button>
-                    <button type="button" class="np-mini-icon active-cyan" id="np-add-playlist-btn" aria-label="Add to Playlist" title="Add to Playlist">
-                      <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
-                        <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
-                      </svg>
-                    </button>
-                    <button type="button" class="np-mini-icon" id="np-offline-btn" aria-label="Download Track for Offline" aria-pressed="false" title="Toggle Offline Cache">
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-                        <path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/>
-                      </svg>
-                    </button>
+                  <button type="button" class="np-mini-icon active-cyan" id="np-add-playlist-btn" aria-label="Add to Playlist" title="Add to Playlist">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+                      <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+                    </svg>
+                  </button>
+
+                  <div class="np-star-rating-bar" id="np-star-rating-bar" role="group" aria-label="Half-star Plex track rating (4 stars and above marks Favorite)"></div>
+
+                  <button type="button" class="np-mini-icon" id="np-offline-btn" aria-label="Download Track for Offline" aria-pressed="false" title="Toggle Offline Cache">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                      <path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 6B. IMMERSIVE YOUTUBE MUSIC VIDEO / SHORTS OVERLAY -->
+              <div class="np-video-overlay" id="np-video-overlay" hidden aria-hidden="true">
+                <canvas class="np-video-canvas" id="np-video-canvas" width="382" height="726"></canvas>
+                <div class="np-video-vignette"></div>
+                <div class="np-video-ui">
+                  <div class="np-video-topbar">
+                    <span class="np-video-badge"><i class="np-green-dot"></i> YOUTUBE VIDEO • SYNCED TO PLEX</span>
+                    <button type="button" class="np-video-return-btn" id="np-video-return-btn">RETURN TO AUDIO</button>
                   </div>
 
-                  <span class="np-track-counter" id="np-track-counter">Track 1 of 3</span>
+                  <div class="np-video-middle">
+                    <div class="np-video-rail">
+                      <button type="button" class="np-video-rail-btn active-pink" id="np-video-heart-btn" title="Favorite (5★)" aria-label="Favorite track">♥</button>
+                      <button type="button" class="np-video-rail-btn" id="np-video-sync-btn" title="Sync video to Plex audio timestamp" aria-label="Sync to track">⟳</button>
+                      <button type="button" class="np-video-rail-btn" id="np-video-switch-btn" title="Switch YouTube cut / live version" aria-label="Switch video cut">⇄</button>
+                      <button type="button" class="np-video-rail-btn" id="np-video-prev-btn" title="Previous track" aria-label="Previous track">⏮</button>
+                      <button type="button" class="np-video-rail-btn" id="np-video-next-btn" title="Next track" aria-label="Next track">⏭</button>
+                    </div>
+                  </div>
+
+                  <div class="np-video-bottom">
+                    <div class="np-video-meta">
+                      <div class="np-video-track" id="np-video-title">Midnight Telemetry (Official Visualizer)</div>
+                      <div class="np-video-channel" id="np-video-channel">Metro Acoustic Ensemble • 4K HDR</div>
+                    </div>
+                    <div class="np-video-controls">
+                      <button type="button" class="np-video-play-btn" id="np-video-play-btn" aria-label="Play or pause video">❚❚</button>
+                      <div class="np-video-progress-track">
+                        <div class="np-video-progress-fill" id="np-video-progress-fill"></div>
+                      </div>
+                      <span class="np-video-time" id="np-video-time">1:24 / 4:08</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 6C. MINIMALIST GLAMOROUS CAR MODE OVERLAY -->
+              <div class="np-car-overlay" id="np-car-overlay" hidden aria-hidden="true">
+                <div class="np-car-topbar">
+                  <span class="np-car-pill"><i class="np-gold-dot"></i> CAR MODE • ANDROID AUTO</span>
+                  <button type="button" class="np-car-exit-btn" id="np-car-exit-btn">EXIT</button>
+                </div>
+
+                <div class="np-car-center">
+                  <div class="np-car-artist" id="np-car-artist">metro acoustic ensemble</div>
+                  <div class="np-car-title" id="np-car-title">Midnight Telemetry</div>
+                  <div class="np-car-album" id="np-car-album">Obsidian Sessions • 24-BIT FLAC</div>
+                  <div class="np-car-lyric" id="np-car-lyric">“Signals drift through obsidian skies tonight”</div>
+                </div>
+
+                <div class="np-car-transport">
+                  <button type="button" class="np-car-skip-btn" id="np-car-prev-btn" aria-label="Previous track">⏮</button>
+                  <button type="button" class="np-car-play-btn" id="np-car-play-btn" aria-label="Play or pause">❚❚</button>
+                  <button type="button" class="np-car-skip-btn" id="np-car-next-btn" aria-label="Next track">⏭</button>
+                </div>
+
+                <div class="np-car-bottom-actions">
+                  <button type="button" class="np-car-chip active" id="np-car-shuffle-btn">SHUFFLE</button>
+                  <button type="button" class="np-car-chip active-cyan" id="np-car-dj-btn">DJ STRETCH</button>
+                  <button type="button" class="np-car-chip active-pink" id="np-car-heart-btn">♥ 5.0★</button>
                 </div>
               </div>
 
@@ -423,7 +495,7 @@
                 <div class="np-queue-header">
                   <div>
                     <div class="np-queue-title">play queue</div>
-                    <div class="np-queue-sub" id="np-queue-sub">3 tracks • Sonic Sage • 2 buffered ahead</div>
+                    <div class="np-queue-sub" id="np-queue-sub">3 tracks • DJ Stretch • 2 buffered ahead</div>
                   </div>
                   <button type="button" class="np-icon-btn" id="np-queue-close-btn" aria-label="Close queue">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
@@ -431,16 +503,22 @@
                     </svg>
                   </button>
                 </div>
+                <div class="np-queue-action-bar">
+                  <button type="button" class="np-queue-chip active" id="np-q-shuffle-chip">SHUFFLE</button>
+                  <button type="button" class="np-queue-chip" id="np-q-repeat-chip">REPEAT OFF</button>
+                  <button type="button" class="np-queue-chip active-cyan" id="np-q-dj-chip">DJ STRETCH</button>
+                  <button type="button" class="np-queue-chip" id="np-q-refresh-chip" title="Shuffle / refresh queue order">REFRESH MIX</button>
+                </div>
                 <div class="np-queue-items" id="np-queue-items"></div>
               </div>
 
-              <!-- 7B. SLIDE-UP SOUND & ATMOSPHERE DRAWER (Swipe up bottom-left / Swipe down to close) -->
+              <!-- 7B. SLIDE-UP SOUND, AUTOEQ & ATMOSPHERE DRAWER (Swipe up bottom-left / Swipe down to close) -->
               <div class="np-drawer" id="np-sound-drawer" aria-hidden="true">
                 <div class="np-drawer-handle"></div>
                 <div class="np-queue-header">
                   <div>
                     <div class="np-queue-title">sound &amp; atmosphere</div>
-                    <div class="np-queue-sub">3D binaural layers &amp; adaptive network</div>
+                    <div class="np-queue-sub" id="np-sound-sub">Auto EQ per Device • ReplayGain • Generative FX</div>
                   </div>
                   <button type="button" class="np-icon-btn" id="np-sound-close-btn" aria-label="Close Sound and Atmosphere">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
@@ -448,20 +526,44 @@
                     </svg>
                   </button>
                 </div>
-                <div class="np-drawer-pills" id="np-atmo-pills">
-                  <button type="button" class="np-atmo-pill active" data-atmo="None">None</button>
-                  <button type="button" class="np-atmo-pill" data-atmo="Rain on Glass">Rain on Glass</button>
-                  <button type="button" class="np-atmo-pill" data-atmo="Midnight Vinyl">Midnight Vinyl</button>
-                  <button type="button" class="np-atmo-pill" data-atmo="Distant Thunder">Distant Thunder</button>
-                </div>
-                <div class="np-sound-summary">
-                  <div class="np-sound-row">
-                    <span>Adaptive Network</span>
-                    <strong>Wi-Fi Original • 192k Cellular</strong>
+                <div class="np-sound-scroll">
+                  <span class="np-drawer-section-label">AUTO EQ PER OUTPUT DEVICE</span>
+                  <div class="np-drawer-pills" id="np-device-pills">
+                    <button type="button" class="np-atmo-pill active" data-device="usbdac">USB DAC</button>
+                    <button type="button" class="np-atmo-pill" data-device="headphones">Headphones</button>
+                    <button type="button" class="np-atmo-pill" data-device="car">Car Audio</button>
+                    <button type="button" class="np-atmo-pill" data-device="speaker">Speaker</button>
                   </div>
-                  <div class="np-sound-row">
-                    <span>Active Audio Mode</span>
-                    <strong id="np-drawer-mode-label">Zune Effect +</strong>
+
+                  <span class="np-drawer-section-label">REPLAYGAIN LOUDNESS</span>
+                  <div class="np-drawer-pills" id="np-rg-pills">
+                    <button type="button" class="np-atmo-pill" data-rg="off">Off</button>
+                    <button type="button" class="np-atmo-pill active" data-rg="track">Track</button>
+                    <button type="button" class="np-atmo-pill" data-rg="album">Album</button>
+                  </div>
+
+                  <span class="np-drawer-section-label">GENERATIVE ATMOSPHERES</span>
+                  <div class="np-drawer-pills" id="np-atmo-pills">
+                    <button type="button" class="np-atmo-pill active" data-atmo="None">None</button>
+                    <button type="button" class="np-atmo-pill" data-atmo="Rain &amp; Lightning">Rain &amp; Lightning</button>
+                    <button type="button" class="np-atmo-pill" data-atmo="Ocean Breakers">Ocean Breakers</button>
+                    <button type="button" class="np-atmo-pill" data-atmo="Midnight Vinyl">Midnight Vinyl</button>
+                    <button type="button" class="np-atmo-pill" data-atmo="Forest Breeze">Forest Breeze</button>
+                  </div>
+
+                  <div class="np-sound-summary">
+                    <div class="np-sound-row">
+                      <span>Active Device Profile</span>
+                      <strong id="np-drawer-device-label">USB DAC • Saved</strong>
+                    </div>
+                    <div class="np-sound-row">
+                      <span>Active Audio Mode</span>
+                      <strong id="np-drawer-mode-label">Zune Effect • RG Track</strong>
+                    </div>
+                    <div class="np-sound-row">
+                      <span>Atmosphere Synth</span>
+                      <strong id="np-drawer-atmo-telemetry">Bypassed (Clean)</strong>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -472,7 +574,7 @@
                 <div class="np-queue-header">
                   <div>
                     <div class="np-queue-title">guest dj</div>
-                    <div class="np-queue-sub">Automated sonic queue companions</div>
+                    <div class="np-queue-sub">8 whole-library sonic &amp; metadata companions</div>
                   </div>
                   <button type="button" class="np-icon-btn" id="np-dj-close-btn" aria-label="Close Guest DJ">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
@@ -485,7 +587,7 @@
             </div>
 
             <p class="np-demo-hint">
-              Move over the backdrop orbs • Tap <strong>PEQ / Zune Effect / Bit-Perfect</strong> • Swipe up from bottom edges
+              Switch <strong>Backdrop / Video / Car Mode</strong> • Rate half-stars • Swipe title to skip • Reorder queue • AutoEQ per device
             </p>
           </div>
         </div>

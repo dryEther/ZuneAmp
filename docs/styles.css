@@ -736,6 +736,21 @@ body {
   color: #00c7ff;
 }
 
+.np-top-left {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.np-car-btn {
+  color: #e5a00d;
+}
+
+.np-car-btn.is-active {
+  background: rgba(229, 160, 13, 0.16);
+  color: #ffd166;
+}
+
 .np-top-actions {
   display: flex;
   align-items: center;
@@ -746,7 +761,7 @@ body {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 20px;
+  gap: 14px;
   margin-top: 6px;
 }
 
@@ -820,9 +835,29 @@ body {
 
 .np-backdrop-header-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+}
+
+.np-backdrop-right-badges {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.np-track-counter-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.82);
+  background: rgba(0, 0, 0, 0.42);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
 }
 
 .np-backdrop-quality-pill {
@@ -1307,13 +1342,40 @@ body {
   align-items: center;
   gap: 4px;
   padding: 2px 6px;
+  border: none;
   border-radius: 4px;
   background: rgba(43, 38, 54, 0.78);
+  font-family: inherit;
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: #e5a00d;
   flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.15s ease;
+}
+
+.np-format-pill:hover {
+  background: rgba(65, 58, 82, 0.88);
+  transform: scale(0.97);
+}
+
+.np-typography {
+  cursor: grab;
+  user-select: none;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.np-buffer-peek {
+  margin-top: 3px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  color: #00c7ff;
+  letter-spacing: 0.02em;
+}
+
+.np-buffer-peek[hidden] {
+  display: none;
 }
 
 .np-format-pill.is-offline {
@@ -1620,7 +1682,7 @@ body {
   display: none;
 }
 
-/* 6. Bottom Metadata Bar */
+/* 6. Single Compact Bottom Bar: [+ Playlist] [★ ★ ★ ★ ★] [↓ Offline] */
 .np-bottom-bar {
   display: flex;
   align-items: center;
@@ -1628,15 +1690,9 @@ body {
   gap: 8px;
 }
 
-.np-bottom-icons {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .np-mini-icon {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border: none;
   border-radius: 50%;
   background: transparent;
@@ -1656,9 +1712,370 @@ body {
 .np-mini-icon.active-cyan { color: #00c7ff; }
 .np-mini-icon.active-green { color: #1ed760; }
 
-.np-track-counter {
+.np-star-rating-bar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.np-star-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.14s ease;
+}
+
+.np-star-btn:hover {
+  transform: scale(1.14);
+}
+
+.np-star-btn svg {
+  width: 21px;
+  height: 21px;
+  display: block;
+}
+
+/* 6B. Immersive YouTube Music Video / Shorts Overlay */
+.np-video-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: #07060b;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.np-video-overlay[hidden] {
+  display: none;
+}
+
+.np-video-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.np-video-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(7, 6, 11, 0.78) 0%, rgba(7, 6, 11, 0.08) 28%, rgba(7, 6, 11, 0.18) 65%, rgba(7, 6, 11, 0.92) 100%);
+  pointer-events: none;
+}
+
+.np-video-ui {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  padding: 16px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.np-video-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.np-video-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(14, 12, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: #ffffff;
+}
+
+.np-video-return-btn {
+  border: 1px solid rgba(236, 0, 140, 0.65);
+  border-radius: 999px;
+  background: rgba(236, 0, 140, 0.22);
+  color: #ffffff;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  padding: 6px 10px;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.15s ease;
+}
+
+.np-video-return-btn:hover {
+  background: rgba(236, 0, 140, 0.42);
+  transform: scale(0.97);
+}
+
+.np-video-middle {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding-bottom: 14px;
+}
+
+.np-video-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.np-video-rail-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(16, 14, 24, 0.72);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.2s ease;
+}
+
+.np-video-rail-btn:hover {
+  transform: scale(1.08);
+  border-color: rgba(0, 199, 255, 0.65);
+}
+
+.np-video-rail-btn.active-pink {
+  color: #ec008c;
+  border-color: rgba(236, 0, 140, 0.65);
+}
+
+.np-video-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.np-video-track {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.25;
+}
+
+.np-video-channel {
   font-size: 11px;
-  color: #6b6775;
+  color: #b4b0c0;
+  margin-top: 2px;
+}
+
+.np-video-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.np-video-play-btn {
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ec008c, #ff5500);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.np-video-progress-track {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.np-video-progress-fill {
+  height: 100%;
+  width: 34%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #ec008c, #00c7ff);
+}
+
+.np-video-time {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: #e2dfeb;
+  flex-shrink: 0;
+}
+
+/* 6C. Minimalist Glamorous Car Mode Overlay */
+.np-car-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  background: radial-gradient(circle at 20% 20%, rgba(236, 0, 140, 0.34), rgba(11, 14, 21, 0.96) 65%);
+  backdrop-filter: blur(18px);
+  padding: 18px 20px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.np-car-overlay[hidden] {
+  display: none;
+}
+
+.np-car-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.np-car-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #e5a00d;
+}
+
+.np-car-exit-btn {
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.np-car-center {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.np-car-artist {
+  font-size: 28px;
+  font-weight: 200;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+  line-height: 1.05;
+}
+
+.np-car-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ff2eaa;
+  line-height: 1.15;
+}
+
+.np-car-album {
+  font-size: 12px;
+  color: #b4b0c0;
+}
+
+.np-car-lyric {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #e8e6f0;
+  line-height: 1.35;
+}
+
+.np-car-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 14px;
+}
+
+.np-car-skip-btn {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font-size: 22px;
+  cursor: pointer;
+}
+
+.np-car-play-btn {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  border: none;
+  background: linear-gradient(135deg, #ec008c, #ff5500);
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 700;
+  box-shadow: 0 12px 30px rgba(236, 0, 140, 0.42);
+  cursor: pointer;
+}
+
+.np-car-bottom-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.np-car-chip {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #b4b0c0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+.np-car-chip.active {
+  border-color: rgba(236, 0, 140, 0.72);
+  background: rgba(236, 0, 140, 0.22);
+  color: #ffffff;
+}
+
+.np-car-chip.active-cyan {
+  border-color: rgba(0, 199, 255, 0.72);
+  background: rgba(0, 199, 255, 0.18);
+  color: #00c7ff;
+}
+
+.np-car-chip.active-pink {
+  border-color: rgba(236, 0, 140, 0.72);
+  background: rgba(236, 0, 140, 0.22);
+  color: #ff66c4;
 }
 
 /* 7. Slide-Up Interactive Drawers (Queue, Sound & Atmosphere, Guest DJ) */
@@ -1667,19 +2084,111 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 62%;
+  height: 68%;
   z-index: 10;
   background: #14121a;
   border-top-left-radius: 24px;
   border-top-right-radius: 24px;
   border-top: 1px solid rgba(255, 255, 255, 0.14);
-  padding: 10px 18px 16px;
+  padding: 10px 18px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   transform: translateY(105%);
   transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
   box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.72);
+}
+
+.np-sound-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.np-drawer-section-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #8b8698;
+  margin-top: 2px;
+}
+
+.np-queue-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.np-queue-chip {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #b4b0c0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+
+.np-queue-chip.active {
+  border-color: rgba(236, 0, 140, 0.65);
+  background: rgba(236, 0, 140, 0.22);
+  color: #ffffff;
+}
+
+.np-queue-chip.active-cyan {
+  border-color: rgba(0, 199, 255, 0.65);
+  background: rgba(0, 199, 255, 0.18);
+  color: #00c7ff;
+}
+
+.np-queue-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.np-queue-row-wrap .np-queue-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.np-queue-row-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.np-q-mini-btn {
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #b4b0c0;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.np-q-mini-btn.remove:hover:not(:disabled) {
+  background: rgba(255, 61, 71, 0.28);
+  color: #ffffff;
+}
+
+.np-q-mini-btn:hover:not(:disabled) {
+  background: rgba(236, 0, 140, 0.25);
+  color: #ffffff;
+}
+
+.np-q-mini-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
 }
 
 .np-drawer.open {
