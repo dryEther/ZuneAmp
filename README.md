@@ -12,11 +12,11 @@
 <br/>
 
 **A Zune HD–inspired audiophile music player for Plex and Plexamp.**  
-*Iconic panoramic typography, touch-reactive backdrops, bit-perfect USB DAC audio, 8-band Graphical PEQ, The Zune Effect, glitch-free adaptive streaming, and a built-in custom pack market.*
+*Iconic panoramic typography, touch-reactive backdrops, The Zune Effect, 8-band Graphical PEQ, Auto EQ per Device, ReplayGain, Smart Playlists &amp; Sonic Adventure, Android Auto, bit-perfect USB DAC audio, glitch-free adaptive streaming, and a built-in custom pack market.*
 
-[![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v75.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk)
+[![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v81.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v81.0/ZuneAmp-v81.0.apk)
 
-[**Direct APK Download (v75.0)**](https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk) &nbsp;•&nbsp; [**All Releases**](https://github.com/dryEther/ZuneAmp/releases) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
+[**Direct APK Download (v81.0)**](https://github.com/dryEther/ZuneAmp/releases/download/v81.0/ZuneAmp-v81.0.apk) &nbsp;•&nbsp; [**All Releases**](https://github.com/dryEther/ZuneAmp/releases) &nbsp;•&nbsp; [**Build from Source**](#-building-from-source) &nbsp;•&nbsp; [**Interactive Showcase**](docs/index.html)
 
 </div>
 
@@ -48,15 +48,16 @@ Centered directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfec
       <h3>Panoramic &amp; Tactile Now Playing</h3>
       <ul>
         <li><strong>Touch-Reactive Spring-Physics Backdrops</strong> — Artwork-extracted floating color orbs glide with 60 fps damped spring physics, subtle touch halos, ripples, and depth parallax.</li>
+        <li><strong>Music Videos, Shorts &amp; Reorderable Queue</strong> — Switch seamlessly to a YouTube Music Video &amp; Immersive Shorts stage, drag to reorder your live play queue, and feel audio-transient wavy progress physics.</li>
         <li><strong>Edge-Swipe Panel Gestures</strong> — Swipe down from the top to minimize Now Playing; swipe up from bottom-left for <strong>Sound &amp; Atmosphere</strong>, bottom-center for <strong>Play Queue</strong>, or bottom-right for <strong>Guest DJ</strong>—and swipe down on any panel to dismiss.</li>
-        <li><strong>Lyrics &amp; Artist Bio Sub-Tabs</strong> — Switch cleanly between live time-synced lyrics and artist biographies, with original audio quality displayed neatly on the Backdrop stage.</li>
-        <li><strong>Cinematic Launch Intro &amp; Pivot Browsing</strong> — Kinetic lowercase display headers, horizontal panoramic pivots, and the Plex-to-Z 3D launch animation.</li>
+        <li><strong>Lyrics, Artist Bio &amp; Cinematic Intro</strong> — Switch cleanly between live time-synced lyrics and artist biographies, backed by kinetic lowercase pivots and the Plex-to-Z 3D launch animation.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Audio Processing &amp; Bit-Perfect Signal Chain</h3>
+      <h3>Audio Processing, AutoEQ &amp; Bit-Perfect</h3>
       <ul>
         <li><strong>Exclusive 3-Mode Audio Group</strong> — Switch directly beneath Play/Pause between <strong>8-Band Graphical PEQ</strong>, <strong>The Zune Effect</strong>, and <strong>Bit-Perfect</strong>—only one runs at a time.</li>
+        <li><strong>Auto EQ per Device &amp; ReplayGain</strong> — Automatically saves and restores 8-Band PEQ, Zune Effect, ReplayGain (Off / Track / Album), and Bit-Perfect profiles per headphone, USB DAC, Bluetooth, car, or speaker output.</li>
         <li><strong>8-Band Graphical PEQ</strong> — Smooth real-time equalizer with anti-clip headroom protection and instant flat reset.</li>
         <li><strong>Bit-Perfect USB DAC Routing</strong> — 1:1 <strong>0.0 dB</strong> unity bypass with Android 14+ USB DAC hardware routing, real-time audio bandwidth readout, and automatic unplug pause.</li>
       </ul>
@@ -64,20 +65,20 @@ Centered directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfec
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Glitch-Free Adaptive Streaming</h3>
+      <h3>Smart Discovery, Guest DJs &amp; Adaptive Streaming</h3>
       <ul>
-        <li><strong>Smart Quality Start</strong> — Starts directly at <strong>Original lossless quality on Wi-Fi</strong> and <strong>192 kbps Opus</strong> on mobile data without slow low-bitrate ramp-up.</li>
-        <li><strong>Zero Mid-Song Glitches</strong> — Tracks real-time buffer velocity and applies bitrate changes cleanly <strong>between tracks</strong> (stepping down mid-track only if playback would otherwise stall).</li>
-        <li><strong>Automatic Wi-Fi Cache Upgrades</strong> — Returning to Wi-Fi streams Original quality and replaces previously cached lower-bitrate cellular tracks automatically.</li>
+        <li><strong>Smart Playlists, Sonic Adventure &amp; Hybrid Sonic Sage</strong> — Auto-updating mixes with generative artwork, multi-step acoustic bridges between 2–4 anchor tracks, and natural-language prompt mixes (works with optional AI or 100% offline).</li>
+        <li><strong>8 Whole-Library Guest DJs</strong> — Stretch, Gemini, Freeze, Twofer, Doppelganger, Groupie, Contempo, and Crate Digger curate across your entire indexed library with language-flow awareness and +30 track auto-refill.</li>
+        <li><strong>Glitch-Free Adaptive Streaming</strong> — Starts directly at <strong>Original lossless quality on Wi-Fi</strong> and <strong>192 kbps Opus</strong> on cellular, applying quality shifts cleanly between tracks and upgrading cached cellular tracks back on Wi-Fi.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Plex Native, Updates &amp; Custom Pack Market</h3>
+      <h3>Android Auto, Plex Native &amp; Custom Pack Market</h3>
       <ul>
-        <li><strong>Multi-Server Plex &amp; Smart Music Detection</strong> — PIN authentication that prioritizes music-bearing servers, strictly detects Music libraries (skipping Movies/TV Shows), clearly reports empty libraries, and syncs incrementally via Room delta sync.</li>
-        <li><strong>In-App Release Update Alerts</strong> — Automatically checks GitHub Releases daily (or on demand in Settings) with a subtle Home banner, full release changelog sheet, and trusted browser download link.</li>
-        <li><strong>3D Binaural Atmosphere Engine</strong> — Blend procedural ambient soundscapes gently underneath your music (automatically bypassed in Bit-Perfect mode).</li>
-        <li><strong>Built-In Custom Pack Market &amp; Wear OS</strong> — Ships with <strong>ZuneAmp Classic</strong> plus an in-app Customization Packs market, alongside lock screen, notification player, and Wear OS remote actions.</li>
+        <li><strong>Android Auto Media Browser</strong> — Browse Recently Added, Quick Mixes, Playlists, Artists, and your Play Queue straight from your car dashboard.</li>
+        <li><strong>Multi-Server Plex &amp; Half-Star Ratings Sync</strong> — PIN auth prioritizing music servers, strict Music library detection, fast Room delta sync, and half-star Plex ratings with an offline sync queue.</li>
+        <li><strong>Real-Time Generative Atmospheres</strong> — Non-repeating procedural stereo PCM weather &amp; ambient synthesis synced with visual lightning, rain intensity, and wave crests (bypassed in Bit-Perfect).</li>
+        <li><strong>In-App Release Alerts, Custom Pack Market &amp; Wear OS</strong> — Daily GitHub release alerts with changelogs, built-in Customization Packs market, lock screen, and Wear OS controls.</li>
       </ul>
     </td>
   </tr>
@@ -96,17 +97,17 @@ ZuneAmp ships with **ZuneAmp Classic**—featuring deep OLED obsidian (`#0B0E15`
 ```text
 app/src/main/java/com/example/
 ├── data/
-│   ├── local/        # Room database, DAOs & fast delta-sync library cache
-│   ├── player/       # Media3 ExoPlayer engine, Zune Effect, 8-band PEQ,
-│   │                 # Bit-Perfect USB DAC routing, Adaptive Quality Engine,
-│   │                 # 3D Binaural Atmosphere Engine
-│   ├── remote/       # Plex API client, PIN auth, GitHub release update client, lyrics & artwork
+│   ├── local/        # Room database, per-device AutoEQ profiles, Plex rating sync queue & caches
+│   ├── player/       # Media3 ExoPlayer, Android Auto browser, Zune Effect, 8-band PEQ, ReplayGain,
+│   │                 # Bit-Perfect USB DAC routing, Smart Playlists, Sonic Adventure, 8 Guest DJs,
+│   │                 # Adaptive Quality Engine & Real-Time Generative Atmosphere Synthesizer
+│   ├── remote/       # Plex API client, Open Music Intelligence, YouTube video search, GitHub updates
 │   ├── repository/   # App update repository, music library & offline metadata repositories
 │   └── storage/      # Tier-aware offline/cache manager & Customization Pack market
-├── model/            # Immutable UI models, 3-way exclusive audio settings, DJ modes & skins
+├── model/            # Immutable UI models, per-device audio profiles, Smart Playlists, Plex ratings
 └── ui/
     ├── animation/    # Plex-to-Z 3D flip intro & spring-physics backdrop orb engine
-    ├── components/   # Panoramic pivots, audio mode group, graphical PEQ, telemetry consoles
+    ├── components/   # Audio mode group, PEQ, AutoEQ card, YouTube stage, reorderable queue, wavy bar
     ├── screens/      # Home, Now Playing (Portrait/Dock/Car), Artists, Albums, Songs, Settings
     └── theme/        # Material 3 theming + dynamic artwork color extraction
 ```
@@ -125,9 +126,9 @@ app/src/main/java/com/example/
 
 Don't want to compile the project yourself? Download the pre-built Android APK directly:
 
-- [**Download `ZuneAmp-v75.0.apk`**](https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk) *(Android 7.0+)*
+- [**Download `ZuneAmp-v81.0.apk`**](https://github.com/dryEther/ZuneAmp/releases/download/v81.0/ZuneAmp-v81.0.apk) *(Android 7.0+)*
 
-1. Tap the link above on your Android phone, tablet, or DAP to download **`ZuneAmp-v75.0.apk`**.
+1. Tap the link above on your Android phone, tablet, or DAP to download **`ZuneAmp-v81.0.apk`**.
 2. Open the downloaded APK to install it (allow installation from your browser/file manager if prompted).
 3. Launch **ZuneAmp**, sign in with your Plex account, and enjoy your music library.
 4. Stay current automatically — ZuneAmp checks GitHub Releases once a day (and anytime from **Settings → App Updates**) to preview release notes and open new downloads in your browser.

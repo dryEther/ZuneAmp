@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="ZuneAmp — A Zune HD–inspired audiophile music player for Plex and Plexamp featuring The Zune Effect, 8-band Graphical PEQ, bit-perfect USB DAC audio, glitch-free adaptive streaming, spring-physics interactive backdrops, and on-demand customization packs." />
+  <meta name="description" content="ZuneAmp — A Zune HD–inspired audiophile music player for Plex and Plexamp featuring The Zune Effect, 8-band Graphical PEQ, Auto EQ per Device, ReplayGain, Smart Playlists &amp; Sonic Adventure, Android Auto, bit-perfect USB DAC audio, glitch-free adaptive streaming, and on-demand customization packs." />
   <meta name="theme-color" content="#0B0E15" />
   <title>zuneamp — Zune-Inspired Music Player for Plex</title>
 
@@ -87,27 +87,27 @@
           <p class="hero-lead">
             The timeless panoramic typography and living artist backdrops of Zune HD—rebuilt in
             <strong>Kotlin &amp; Jetpack Compose</strong> around a glitch-free Plex lossless streaming engine,
-            Android 14+ USB DAC bit-perfect routing, 8-band Graphical PEQ, The Zune Effect, and effortless
-            edge-swipe control.
+            <strong>Android Auto</strong>, <strong>Auto EQ per Device</strong>, ReplayGain, Smart Playlists &amp;
+            Sonic Adventure, Android 14+ USB DAC bit-perfect routing, 8-band Graphical PEQ, and The Zune Effect.
           </p>
 
           <div class="telemetry-strip">
-            <span class="tele-chip">FLAC 24-bit / 96 kHz</span>
+            <span class="tele-chip">Android Auto</span>
+            <span class="tele-chip">AutoEQ per Device</span>
+            <span class="tele-chip">Smart Playlists</span>
             <span class="tele-chip">0.0 dB Bit-Perfect</span>
-            <span class="tele-chip">8-Band PEQ</span>
             <span class="tele-chip">Zune Effect</span>
-            <span class="tele-chip">Glitch-Free Adaptive</span>
           </div>
 
           <div class="hero-actions">
             <a
-              href="https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk"
+              href="https://github.com/dryEther/ZuneAmp/releases/download/v81.0/ZuneAmp-v81.0.apk"
               id="hero-apk-download-btn"
               class="primary-cta apk-download-btn"
-              download="ZuneAmp-v75.0.apk"
+              download="ZuneAmp-v81.0.apk"
             >
               <span class="apk-btn-icon" aria-hidden="true">⬇</span>
-              <span id="hero-apk-label">download android apk (v75.0)</span>
+              <span id="hero-apk-label">download android apk (v81.0)</span>
             </a>
             <a
               href="https://github.com/dryEther/ZuneAmp"
@@ -120,7 +120,7 @@
           </div>
           <p class="android-detected-pill" id="android-detected-pill" hidden>
             <span class="badge-live-dot"></span>
-            Android device detected — tap above to directly download &amp; install <strong>ZuneAmp-v75.0.apk</strong>
+            Android device detected — tap above to directly download &amp; install <strong>ZuneAmp-v81.0.apk</strong>
           </p>
         </div>
 
@@ -577,29 +577,29 @@
         </article>
 
         <article class="metro-tile" data-tilt>
-          <span class="tile-kicker">TACTILE MOTION</span>
-          <h3>Spring-Physics Touch Backdrops</h3>
+          <span class="tile-kicker">TACTILE STAGE &amp; VIDEO</span>
+          <h3>Spring-Physics Backdrops &amp; Music Video Stage</h3>
           <p>
-            Floating artwork-extracted color orbs move with 60 fps damped spring physics, reacting to
-            every touch with subtle halos, expanding ripples, and depth parallax.
+            Artwork-extracted color orbs glide with 60 fps damped spring physics and touch ripples, paired
+            with audio-transient wavy progress bars and a built-in YouTube Music Video &amp; Shorts stage.
           </p>
         </article>
 
         <article class="metro-tile" data-tilt>
-          <span class="tile-kicker">ONE-HANDED FLOW</span>
-          <h3>Now Playing Edge-Swipe Gestures</h3>
+          <span class="tile-kicker">PER-DEVICE AUDIO</span>
+          <h3>Auto EQ per Device &amp; ReplayGain</h3>
           <p>
-            Swipe down from the top to minimize Now Playing; swipe up from bottom-left for Sound &amp;
-            Atmosphere, center for Play Queue, or right for Guest DJ—and swipe down to dismiss any sheet.
+            Automatically saves and restores your 8-Band PEQ, Zune Effect, ReplayGain (Off / Track / Album),
+            and Bit-Perfect profile whenever switching headphones, USB DACs, Bluetooth, or car audio.
           </p>
         </article>
 
         <article class="metro-tile" data-tilt>
-          <span class="tile-kicker">PRECISION EQUALIZER</span>
-          <h3>8-Band Graphical PEQ</h3>
+          <span class="tile-kicker">EQUALIZER &amp; GESTURES</span>
+          <h3>8-Band PEQ &amp; Edge-Swipe Flow</h3>
           <p>
-            Shape your listening curve smoothly in real time with anti-clip headroom protection—or switch
-            cleanly to Zune Effect or Bit-Perfect with a single tap below Play/Pause.
+            Shape your sound curve with anti-clip headroom, drag to reorder your live play queue, and swipe
+            from bottom edges for Sound &amp; Atmosphere, Play Queue, or Guest DJ.
           </p>
         </article>
 
@@ -613,18 +613,34 @@
         </article>
 
         <article class="metro-tile tile-wide" data-tilt>
-          <span class="tile-kicker">PLEX NATIVE &amp; ALWAYS CURRENT</span>
-          <h3>Smart Music Detection, Delta Sync, Release Alerts &amp; Wear OS</h3>
+          <span class="tile-kicker">SMART DISCOVERY &amp; 8 GUEST DJS</span>
+          <h3>Smart Playlists, Sonic Adventure &amp; Hybrid Sonic Sage</h3>
           <p>
-            PIN-linked Plex discovery prioritizes servers with Music libraries and skips Movies/TV Shows cleanly,
-            paired with Room delta sync, Lyrics &amp; Artist Bio sub-tabs, 3D binaural soundscapes, daily GitHub
-            release update alerts with full changelogs, and Wear OS controls.
+            Auto-updating mixes with generative artwork, multi-step acoustic bridges between 2–4 anchor
+            tracks, prompt-driven Sonic Sage mixes (AI or 100% offline), and 8 whole-library Guest DJs
+            with language-flow detection and automatic queue refills.
           </p>
           <div class="tile-meta-row">
-            <span>Music-Only Detection</span>
+            <span>Smart Playlists</span>
+            <span>Sonic Adventure</span>
+            <span>8 Guest DJs</span>
+            <span>Offline Capable</span>
+          </div>
+        </article>
+
+        <article class="metro-tile tile-wide" data-tilt>
+          <span class="tile-kicker">ANDROID AUTO, PLEX &amp; GENERATIVE FX</span>
+          <h3>Android Auto, Half-Star Ratings, Generative Atmospheres &amp; Wear OS</h3>
+          <p>
+            Browse Recently Added, Quick Mixes, Playlists, Artists, and Queue on Android Auto; sync
+            half-star Plex ratings even offline; enjoy procedural stereo weather atmospheres; and stay
+            current with daily GitHub release update alerts and Wear OS controls.
+          </p>
+          <div class="tile-meta-row">
+            <span>Android Auto</span>
+            <span>Half-Star Plex Ratings</span>
+            <span>Generative Atmospheres</span>
             <span>In-App Release Alerts</span>
-            <span>Lyrics &amp; Artist Bio</span>
-            <span>3D Atmospheres</span>
             <span>Wear OS Control</span>
           </div>
         </article>
@@ -758,17 +774,17 @@
             <span class="code-lang">ANDROID 7.0+</span>
           </div>
           <ol class="host-steps">
-            <li>Tap the button below on your Android device to directly download <strong>ZuneAmp-v75.0.apk</strong>.</li>
+            <li>Tap the button below on your Android device to directly download <strong>ZuneAmp-v81.0.apk</strong>.</li>
             <li>Open the downloaded <code>.apk</code> file and confirm installation.</li>
             <li>Launch <strong>ZuneAmp</strong>, link your Plex account, and enjoy automatic daily release update alerts with changelogs right inside the app.</li>
           </ol>
           <div class="card-cta-row">
             <a
-              href="https://github.com/dryEther/ZuneAmp/releases/download/v75.0/ZuneAmp-v75.0.apk"
+              href="https://github.com/dryEther/ZuneAmp/releases/download/v81.0/ZuneAmp-v81.0.apk"
               class="primary-cta apk-download-btn"
-              download="ZuneAmp-v75.0.apk"
+              download="ZuneAmp-v81.0.apk"
             >
-              ⬇ download ZuneAmp-v75.0.apk
+              ⬇ download ZuneAmp-v81.0.apk
             </a>
             <a
               href="https://github.com/dryEther/ZuneAmp/releases"
