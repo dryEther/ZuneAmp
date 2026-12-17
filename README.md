@@ -12,7 +12,7 @@
 <br/>
 
 **A Zune HD–inspired audiophile music player for Plex and Plexamp.**  
-*Iconic panoramic typography, touch-reactive backdrops, The Zune Effect, 8-band Graphical PEQ, Auto EQ per Device, ReplayGain, Smart Playlists &amp; Sonic Adventure, Android Auto, bit-perfect USB DAC audio, glitch-free adaptive streaming, and a built-in custom pack market.*
+*Iconic panoramic typography, touch-reactive backdrops, The Zune Effect, 8-band Graphical PEQ, Auto EQ per Device, ReplayGain, Smart Playlists &amp; Sonic Adventure, offline Room metadata &amp; bidirectional Plex playlist sync, Keystore-encrypted privacy, Android Auto, bit-perfect USB DAC audio, glitch-free adaptive streaming, and a built-in custom pack market.*
 
 [![Download APK](https://img.shields.io/badge/Download%20APK-ZuneAmp%20v81.0-FF0084?style=for-the-badge&logo=android&logoColor=white)](https://github.com/dryEther/ZuneAmp/releases/download/v81.0/ZuneAmp-v81.0.apk)
 
@@ -73,12 +73,32 @@ Centered directly beneath Play/Pause, **PEQ**, **Zune Effect**, and **Bit-Perfec
       </ul>
     </td>
     <td width="50%" valign="top">
+      <h3>Offline Room Cache &amp; Plex Playlist Sync</h3>
+      <ul>
+        <li><strong>Room-Backed Offline Library &amp; Playlists</strong> — Track metadata, playlists, and playlist track order persist in Room v12 as the single source of truth so you can browse and manage music seamlessly offline.</li>
+        <li><strong>Bidirectional Plex Playlist Sync</strong> — Create, rename, add, remove, and reorder tracks online or offline; pending edits queue automatically and sync back to Plex as soon as connectivity returns.</li>
+        <li><strong>Bounded Retries &amp; Inline Recovery</strong> — Transient sync failures retry up to 5 times with automatic Plex route-failover URL healing, while permanent HTTP 4xx rejections fail fast with inline <strong>Retry</strong> and <strong>Discard</strong> recovery actions.</li>
+        <li><strong>Token-Free Offline Snapshots</strong> — Export and restore library metadata and playlists cleanly without ever writing Plex credentials into backup files.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h3>Android Auto, Plex Native &amp; Custom Pack Market</h3>
       <ul>
-        <li><strong>Android Auto Media Browser</strong> — Browse Recently Added, Quick Mixes, Playlists, Artists, and your Play Queue straight from your car dashboard.</li>
-        <li><strong>Multi-Server Plex &amp; Half-Star Ratings Sync</strong> — PIN auth prioritizing music servers, strict Music library detection, fast Room delta sync, and half-star Plex ratings with an offline sync queue.</li>
+        <li><strong>Hardened Android Auto Media Browser</strong> — Browse Recently Added, Quick Mixes, Playlists, Artists, and your Play Queue from your car dashboard via a trusted caller allowlist and token-free local artwork proxy.</li>
+        <li><strong>Multi-Server Plex &amp; Half-Star Ratings Sync</strong> — PIN auth prioritizing music servers, strict Music library detection, fast Room delta sync, cascading server cleanup, and half-star Plex ratings with an offline sync queue.</li>
         <li><strong>Real-Time Generative Atmospheres</strong> — Non-repeating procedural stereo PCM weather &amp; ambient synthesis synced with visual lightning, rain intensity, and wave crests (bypassed in Bit-Perfect).</li>
         <li><strong>In-App Release Alerts, Custom Pack Market &amp; Wear OS</strong> — Daily GitHub release alerts with changelogs, built-in Customization Packs market, lock screen, and Wear OS controls.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Security, Privacy &amp; Production Resilience</h3>
+      <ul>
+        <li><strong>Hardware-Backed Keystore Vault</strong> — Plex auth tokens and optional AI API keys are encrypted at rest with Android Keystore AES-256-GCM (<code>KeystoreSecretVault</code>) and never leaked in logs, URIs, or media metadata.</li>
+        <li><strong>Strict Allowlist Backup Rules</strong> — Android Auto Backup and device-transfer rules explicitly allowlist only non-sensitive UI preferences, keeping credentials, Room databases, and caches strictly local to the device.</li>
+        <li><strong>Scoped Network Security</strong> — Public services (Plex.tv, YouTube, GitHub, lyrics, and AI endpoints) enforce HTTPS while permitting local-network HTTP only for self-hosted Plex servers.</li>
+        <li><strong>Bounded Memory &amp; Clean Migrations</strong> — Runs cleanly without <code>largeHeap</code> via a bounded in-memory library index, modular ViewModel controllers, exported Room v12 schemas, and zero destructive migration fallbacks.</li>
       </ul>
     </td>
   </tr>
@@ -97,18 +117,21 @@ ZuneAmp ships with **ZuneAmp Classic**—featuring deep OLED obsidian (`#0B0E15`
 ```text
 app/src/main/java/com/example/
 ├── data/
-│   ├── local/        # Room database, per-device AutoEQ profiles, Plex rating sync queue & caches
-│   ├── player/       # Media3 ExoPlayer, Android Auto browser, Zune Effect, 8-band PEQ, ReplayGain,
-│   │                 # Bit-Perfect USB DAC routing, Smart Playlists, Sonic Adventure, 8 Guest DJs,
-│   │                 # Adaptive Quality Engine & Real-Time Generative Atmosphere Synthesizer
-│   ├── remote/       # Plex API client, Open Music Intelligence, YouTube video search, GitHub updates
-│   ├── repository/   # App update repository, music library & offline metadata repositories
-│   └── storage/      # Tier-aware offline/cache manager & Customization Pack market
-├── model/            # Immutable UI models, per-device audio profiles, Smart Playlists, Plex ratings
+│   ├── local/        # Room v12 database (exported schemas, tracks, playlists & mutation queue),
+│   │                 # KeystoreSecretVault (AES-256-GCM), per-device AutoEQ profiles & rating queue
+│   ├── player/       # Media3 ExoPlayer, Android Auto browser (caller allowlist + MediaArtworkProxyProvider),
+│   │                 # Zune Effect, 8-band PEQ, ReplayGain, Bit-Perfect USB DAC routing, Smart Playlists,
+│   │                 # Sonic Adventure, 8 Guest DJs, Adaptive Quality Engine & Generative Atmospheres
+│   ├── remote/       # Plex API client (with route failover), Open Music Intelligence, YouTube, GitHub updates
+│   ├── repository/   # PlaylistSyncRepository (bidirectional Plex sync), library, metadata & update repos
+│   └── storage/      # Tier-aware offline/cache manager, token-free snapshots & Customization Pack market
+├── model/            # Immutable UI models, playlist sync status, per-device audio profiles & Plex ratings
+├── viewmodel/        # ZuneViewModel, bounded library index & modular controllers (PlaylistSync, PlexRating,
+│                     # DeviceAudioProfile, AppUpdate, PlexLibraryTrackPicker)
 └── ui/
     ├── animation/    # Plex-to-Z 3D flip intro & spring-physics backdrop orb engine
     ├── components/   # Audio mode group, PEQ, AutoEQ card, YouTube stage, reorderable queue, wavy bar
-    ├── screens/      # Home, Now Playing (Portrait/Dock/Car), Artists, Albums, Songs, Settings
+    ├── screens/      # Home, Now Playing (Portrait/Dock/Car), Playlists (sync recovery), Library, Settings
     └── theme/        # Material 3 theming + dynamic artwork color extraction
 ```
 
@@ -116,9 +139,10 @@ app/src/main/java/com/example/
 | :--- | :--- |
 | **UI & Motion** | Jetpack Compose, Material 3, Custom 60 fps Spring Physics & Canvas Choreography |
 | **Audio Playback** | AndroidX Media3 ExoPlayer, Custom AudioProcessors, OkHttp DataSource, Android USB Audio Routing |
-| **Persistence** | Room (KSP), Tier-Aware Audio Cache, WorkManager background sync workers |
+| **Persistence & Sync** | Room v12 (KSP + Exported Schemas), Bidirectional Playlist Mutation Queue, Tier-Aware Audio Cache, WorkManager |
+| **Security & Privacy** | Android Keystore AES-256-GCM Vault, Strict Backup Allowlists, Scoped TLS & Token-Free MediaBrowser Artwork Proxy |
 | **Networking & Media** | OkHttp, Coil Compose, Coroutines & StateFlow |
-| **Testing** | JUnit 4, Robolectric, Compose UI Test |
+| **Testing** | JUnit 4, Robolectric, Compose UI Test (9 suites covering DSP, Room sync, security & UI) |
 
 ---
 

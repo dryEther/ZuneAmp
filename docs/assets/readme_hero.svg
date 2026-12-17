@@ -143,6 +143,6 @@
     </g>
 
     <!-- Bottom Caption -->
-    <text x="0" y="346" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#7D869B">Android  •  Kotlin  •  Jetpack Compose  •  Media3 ExoPlayer</text>
+    <text x="0" y="346" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#7D869B">Android  •  Kotlin  •  Jetpack Compose  •  Media3  •  Room Offline Sync  •  Keystore Vault</text>
   </g>
 </svg>

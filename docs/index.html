@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="ZuneAmp — A Zune HD–inspired audiophile music player for Plex and Plexamp featuring The Zune Effect, 8-band Graphical PEQ, Auto EQ per Device, ReplayGain, Smart Playlists &amp; Sonic Adventure, Android Auto, bit-perfect USB DAC audio, glitch-free adaptive streaming, and on-demand customization packs." />
+  <meta name="description" content="ZuneAmp — A Zune HD–inspired audiophile music player for Plex and Plexamp featuring The Zune Effect, 8-band Graphical PEQ, Auto EQ per Device, ReplayGain, Smart Playlists &amp; Sonic Adventure, offline Room metadata &amp; bidirectional Plex playlist sync, Keystore-encrypted privacy, Android Auto, bit-perfect USB DAC audio, glitch-free adaptive streaming, and on-demand customization packs." />
   <meta name="theme-color" content="#0B0E15" />
   <title>zuneamp — Zune-Inspired Music Player for Plex</title>
 
@@ -87,16 +87,18 @@
           <p class="hero-lead">
             The timeless panoramic typography and living artist backdrops of Zune HD—rebuilt in
             <strong>Kotlin &amp; Jetpack Compose</strong> around a glitch-free Plex lossless streaming engine,
+            <strong>offline Room metadata &amp; two-way Plex playlist sync</strong>, <strong>Keystore-encrypted privacy</strong>,
             <strong>Android Auto</strong>, <strong>Auto EQ per Device</strong>, ReplayGain, Smart Playlists &amp;
             Sonic Adventure, Android 14+ USB DAC bit-perfect routing, 8-band Graphical PEQ, and The Zune Effect.
           </p>
 
           <div class="telemetry-strip">
             <span class="tele-chip">Android Auto</span>
+            <span class="tele-chip">Offline Playlist Sync</span>
             <span class="tele-chip">AutoEQ per Device</span>
-            <span class="tele-chip">Smart Playlists</span>
             <span class="tele-chip">0.0 dB Bit-Perfect</span>
             <span class="tele-chip">Zune Effect</span>
+            <span class="tele-chip">Keystore Encrypted</span>
           </div>
 
           <div class="hero-actions">
@@ -715,6 +717,43 @@
         </article>
 
         <article class="metro-tile tile-wide" data-tilt>
+          <span class="tile-kicker">OFFLINE ROOM CACHE &amp; 2-WAY PLEX SYNC</span>
+          <h3>Offline Track Metadata &amp; Bidirectional Playlist Sync</h3>
+          <p>
+            Room v12 serves as the single source of truth for offline track metadata and playlists. Create,
+            rename, add, remove, or reorder playlist tracks offline—pending edits queue automatically, heal
+            server failover URLs, retry transient failures up to 5 times, and expose inline Retry or Discard
+            recovery on permanent rejections.
+          </p>
+          <div class="tile-meta-row">
+            <span>Room v12 Offline Cache</span>
+            <span>2-Way Plex Sync</span>
+            <span>Queued Offline Edits</span>
+            <span>Retry &amp; Discard Recovery</span>
+          </div>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">PRIVACY &amp; HARDENED ARCHITECTURE</span>
+          <h3>Keystore Vault &amp; Token-Free Android Auto</h3>
+          <p>
+            Encrypts Plex tokens and optional AI keys at rest via Android Keystore AES-256-GCM, excludes
+            secrets and databases from cloud backups, proxies Android Auto artwork without exposing tokens,
+            and keeps memory lean with a bounded library index.
+          </p>
+        </article>
+
+        <article class="metro-tile" data-tilt>
+          <span class="tile-kicker">ANDROID AUTO, RATINGS &amp; WEAR OS</span>
+          <h3>Car Dashboard, Half-Star Ratings &amp; Generative FX</h3>
+          <p>
+            Browse Mixes, Playlists, Artists, and Queue on Android Auto with trusted caller validation;
+            sync half-star Plex ratings offline; layer procedural stereo weather atmospheres; and get daily
+            GitHub release alerts and Wear OS controls.
+          </p>
+        </article>
+
+        <article class="metro-tile tile-wide" data-tilt>
           <span class="tile-kicker">SMART DISCOVERY &amp; 8 GUEST DJS</span>
           <h3>Smart Playlists, Sonic Adventure &amp; Hybrid Sonic Sage</h3>
           <p>
@@ -727,23 +766,6 @@
             <span>Sonic Adventure</span>
             <span>8 Guest DJs</span>
             <span>Offline Capable</span>
-          </div>
-        </article>
-
-        <article class="metro-tile tile-wide" data-tilt>
-          <span class="tile-kicker">ANDROID AUTO, PLEX &amp; GENERATIVE FX</span>
-          <h3>Android Auto, Half-Star Ratings, Generative Atmospheres &amp; Wear OS</h3>
-          <p>
-            Browse Recently Added, Quick Mixes, Playlists, Artists, and Queue on Android Auto; sync
-            half-star Plex ratings even offline; enjoy procedural stereo weather atmospheres; and stay
-            current with daily GitHub release update alerts and Wear OS controls.
-          </p>
-          <div class="tile-meta-row">
-            <span>Android Auto</span>
-            <span>Half-Star Plex Ratings</span>
-            <span>Generative Atmospheres</span>
-            <span>In-App Release Alerts</span>
-            <span>Wear OS Control</span>
           </div>
         </article>
       </div>
@@ -906,7 +928,8 @@
           </div>
           <pre><code>git clone https://github.com/dryEther/ZuneAmp.git
 cd ZuneAmp
-./gradlew :app:assembleDebug</code></pre>
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest</code></pre>
           <div class="card-cta-row">
             <a
               href="https://github.com/dryEther/ZuneAmp"
