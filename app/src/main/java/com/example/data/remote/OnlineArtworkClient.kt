@@ -32,14 +32,9 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 data class ResolvedArtwork(
     val coverUrl: String,
@@ -99,11 +94,9 @@ object OnlineArtworkClient {
     var onArtworkPersistedListener: ((type: String, key: String, coverUrl: String, artistUrl: String) -> Unit)? = null
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        ZuneHttpClientProvider.publicHttpsClientBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
             .build()
     }
 
@@ -170,22 +163,9 @@ object OnlineArtworkClient {
         synchronized(this) {
             if (imageLoaderInitialized) return
             try {
-                val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-                    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                    override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-                })
-                val sslContext = SSLContext.getInstance("TLS")
-                sslContext.init(null, trustAllCerts, SecureRandom())
-                val trustManager = trustAllCerts[0] as X509TrustManager
-
-                val coilOkHttp = OkHttpClient.Builder()
-                    .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier { _, _ -> true }
+                val coilOkHttp = ZuneHttpClientProvider.plexClientBuilder()
                     .connectTimeout(12, TimeUnit.SECONDS)
                     .readTimeout(18, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
                     .addInterceptor(PlexAndArtworkImageInterceptor())
                     .build()
 
@@ -260,8 +240,15 @@ object OnlineArtworkClient {
             }
 
             val token = sanitizeAsciiHeaderValue(activePlexToken)
-            if (isLikelyPlexUrl(rewrittenUrl) && token.isNotEmpty()) {
-                requestBuilder.header("X-Plex-Token", token)
+            if (isLikelyPlexUrl(rewrittenUrl)) {
+                for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders(appContext)) {
+                    if (headerValue.isNotBlank()) {
+                        requestBuilder.header(headerName, headerValue)
+                    }
+                }
+                if (token.isNotEmpty()) {
+                    requestBuilder.header("X-Plex-Token", token)
+                }
             }
 
             val primaryRequest = requestBuilder.build()
@@ -279,6 +266,9 @@ object OnlineArtworkClient {
                             .url(transcodeUrl)
                             .header("User-Agent", "ZuneMusicPlayer/1.0 (Android)")
                             .apply {
+                                for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders(appContext)) {
+                                    if (headerValue.isNotBlank()) header(headerName, headerValue)
+                                }
                                 if (token.isNotEmpty()) header("X-Plex-Token", token)
                             }
                             .build()
@@ -1381,8 +1371,15 @@ object OnlineArtworkClient {
                 .header("Accept", "image/webp,image/jpeg,image/*")
 
             val token = sanitizeAsciiHeaderValue(activePlexToken)
-            if (isLikelyPlexUrl(rewrittenUrl) && token.isNotEmpty()) {
-                requestBuilder.header("X-Plex-Token", token)
+            if (isLikelyPlexUrl(rewrittenUrl)) {
+                for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders(appContext)) {
+                    if (headerValue.isNotBlank()) {
+                        requestBuilder.header(headerName, headerValue)
+                    }
+                }
+                if (token.isNotEmpty()) {
+                    requestBuilder.header("X-Plex-Token", token)
+                }
             }
 
             httpClient.newCall(requestBuilder.build()).execute().use { response ->
@@ -1408,7 +1405,7 @@ object OnlineArtworkClient {
                 } else null
             }
         } catch (e: Exception) {
-            Log.d(TAG, "cacheArtworkToDiskLocally exception for $url: ${e.message}")
+            Log.d(TAG, "cacheArtworkToDiskLocally exception for ${LogUrlRedactor.redact(url)}: ${e.message}")
             null
         }
     }

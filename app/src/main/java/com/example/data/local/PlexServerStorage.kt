@@ -25,12 +25,26 @@ class PlexServerStorage(context: Context) {
         private const val KEY_ACTIVE_SERVER_ID = "active_server_id"
         private const val KEY_SERVER_CANDIDATES_JSON = "saved_server_candidates_json_v1"
         private const val KEY_PERSISTENT_CLIENT_ID = "persistent_plex_client_identifier_v1"
+        private const val KEY_PERSISTENT_DEVICE_NAME = "persistent_plex_device_name_v1"
         private const val KEY_PERSISTENT_MEDIA_SESSION_ID = "persistent_plex_media_session_id_v1"
         const val DEFAULT_FALLBACK_CLIENT_ID = "zune-plexamp-android-app"
+        const val DEFAULT_FALLBACK_DEVICE_NAME = "Zune-Android"
         const val DEFAULT_FALLBACK_MEDIA_SESSION_ID = "zune-plexamp-android-app_media_session"
+        const val PLEX_PRODUCT_NAME = "Zune"
+        const val PLEX_APP_VERSION = "1.0"
+
+        private val DEVICE_NAME_ADJECTIVES = listOf(
+            "Amber", "Aura", "Cadence", "Cinder", "Cobalt", "Drift",
+            "Echo", "Ember", "Fidelity", "Horizon", "Lumen", "Mirage",
+            "Nova", "Onyx", "Orbit", "Prism", "Pulse", "Quartz",
+            "Solstice", "Sonic", "Spectrum", "Velvet", "Vortex", "Zenith"
+        )
 
         @Volatile
         private var cachedPersistentClientId: String? = null
+
+        @Volatile
+        private var cachedPersistentDeviceName: String? = null
 
         @Volatile
         private var cachedPersistentMediaSessionId: String? = null
@@ -45,6 +59,35 @@ class PlexServerStorage(context: Context) {
             } else {
                 fallback
             }
+        }
+
+        private fun sanitizeHeaderDisplayName(raw: String?, fallback: String): String {
+            val cleaned = raw
+                ?.trim()
+                ?.filter { it in '\u0020'..'\u007e' && it != '&' && it != '?' && it != '#' }
+                ?.replace(Regex("\\s+"), " ")
+                ?.take(48)
+                .orEmpty()
+            return if (cleaned.isNotEmpty() && !cleaned.equals("null", ignoreCase = true)) {
+                cleaned
+            } else {
+                fallback
+            }
+        }
+
+        /**
+         * Generates a unique, human-friendly Zune device name (e.g. `Zune-Cobalt-4F2A`)
+         * for Plex device registration notifications and Authorized Devices.
+         */
+        fun generateUniqueDeviceName(): String {
+            val uuid = java.util.UUID.randomUUID()
+            val wordIndex = ((uuid.mostSignificantBits and 0x7FFFFFFFL) % DEVICE_NAME_ADJECTIVES.size).toInt()
+            val word = DEVICE_NAME_ADJECTIVES[wordIndex]
+            val suffix = uuid.toString()
+                .replace("-", "")
+                .takeLast(4)
+                .uppercase(java.util.Locale.US)
+            return "Zune-$word-$suffix"
         }
 
         /**
@@ -65,13 +108,118 @@ class PlexServerStorage(context: Context) {
                     existing
                 } else {
                     val generated = "zune-plexamp-" + java.util.UUID.randomUUID().toString()
-                    prefs.edit().putString(KEY_PERSISTENT_CLIENT_ID, generated).commit()
+                    prefs.edit().putString(KEY_PERSISTENT_CLIENT_ID, generated).apply()
                     cachedPersistentClientId = generated
                     generated
                 }
             } catch (_: Throwable) {
                 DEFAULT_FALLBACK_CLIENT_ID
             }
+        }
+
+        /**
+         * Returns the unique, auto-generated `X-Plex-Device-Name` created once on first app run
+         * and persisted in SharedPreferences so Plex Media Server and plex.tv always display
+         * a recognizable device name when Zune connects.
+         */
+        @Synchronized
+        fun getOrCreatePersistentDeviceName(context: Context? = null): String {
+            cachedPersistentDeviceName?.takeIf { it.isNotBlank() }?.let { return it }
+            if (context == null) {
+                return cachedPersistentDeviceName ?: DEFAULT_FALLBACK_DEVICE_NAME
+            }
+            return try {
+                val appCtx = context.applicationContext ?: context
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val existing = sanitizeHeaderDisplayName(prefs.getString(KEY_PERSISTENT_DEVICE_NAME, null), "")
+                if (existing.isNotEmpty()) {
+                    cachedPersistentDeviceName = existing
+                    existing
+                } else {
+                    val generated = generateUniqueDeviceName()
+                    prefs.edit().putString(KEY_PERSISTENT_DEVICE_NAME, generated).apply()
+                    cachedPersistentDeviceName = generated
+                    generated
+                }
+            } catch (_: Throwable) {
+                DEFAULT_FALLBACK_DEVICE_NAME
+            }
+        }
+
+        /**
+         * Updates the persisted `X-Plex-Device-Name` to a user-provided custom name (sanitized for
+         * safe Plex HTTP header transmission). Blank or invalid inputs leave the current name unchanged.
+         */
+        @Synchronized
+        fun setCustomDeviceName(context: Context, customName: String): String {
+            val sanitized = sanitizeHeaderDisplayName(customName, "")
+            if (sanitized.isEmpty()) {
+                return getOrCreatePersistentDeviceName(context)
+            }
+            return try {
+                val appCtx = context.applicationContext ?: context
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putString(KEY_PERSISTENT_DEVICE_NAME, sanitized).apply()
+                cachedPersistentDeviceName = sanitized
+                sanitized
+            } catch (_: Throwable) {
+                cachedPersistentDeviceName = sanitized
+                sanitized
+            }
+        }
+
+        /**
+         * Generates and persists a fresh unique `Zune-<Word>-<4Hex>` device name distinct from
+         * the previous name.
+         */
+        @Synchronized
+        fun regenerateDeviceName(context: Context): String {
+            val previous = getOrCreatePersistentDeviceName(context)
+            var nextName = generateUniqueDeviceName()
+            repeat(3) {
+                if (nextName == previous) {
+                    nextName = generateUniqueDeviceName()
+                }
+            }
+            return setCustomDeviceName(context, nextName)
+        }
+
+        /**
+         * Clears in-memory cached identity values (for unit tests validating fresh install persistence).
+         */
+        @Synchronized
+        internal fun resetCachedIdentityForTests() {
+            cachedPersistentClientId = null
+            cachedPersistentDeviceName = null
+            cachedPersistentMediaSessionId = null
+        }
+
+        /**
+         * Returns the standard Plex device registration headers for HTTP requests to plex.tv
+         * and Plex Media Server instances.
+         */
+        fun buildStandardPlexHeaders(context: Context? = null): Map<String, String> {
+            val clientId = getOrCreatePersistentClientIdentifier(context)
+            val deviceName = getOrCreatePersistentDeviceName(context)
+            val deviceModel = sanitizeHeaderDisplayName(
+                try { android.os.Build.MODEL } catch (_: Throwable) { null },
+                "Android"
+            )
+            val platformVersion = sanitizeHeaderDisplayName(
+                try { android.os.Build.VERSION.RELEASE } catch (_: Throwable) { null },
+                "14"
+            )
+            return linkedMapOf(
+                "X-Plex-Client-Identifier" to clientId,
+                "X-Plex-Device-Name" to deviceName,
+                "X-Plex-Product" to PLEX_PRODUCT_NAME,
+                "X-Plex-Version" to PLEX_APP_VERSION,
+                "X-Plex-Platform" to "Android",
+                "X-Plex-Platform-Version" to platformVersion,
+                "X-Plex-Device" to deviceModel,
+                "X-Plex-Model" to deviceModel,
+                "X-Plex-Provides" to "player,controller"
+            )
         }
 
         /**
@@ -97,7 +245,7 @@ class PlexServerStorage(context: Context) {
                     existing
                 } else {
                     val generated = "${clientId}_media_session"
-                    prefs.edit().putString(KEY_PERSISTENT_MEDIA_SESSION_ID, generated).commit()
+                    prefs.edit().putString(KEY_PERSISTENT_MEDIA_SESSION_ID, generated).apply()
                     cachedPersistentMediaSessionId = generated
                     generated
                 }
@@ -119,7 +267,7 @@ class PlexServerStorage(context: Context) {
             return existing
         }
         val generated = "zune-plexamp-" + java.util.UUID.randomUUID().toString()
-        prefs.edit().putString(KEY_PERSISTENT_CLIENT_ID, generated).commit()
+        prefs.edit().putString(KEY_PERSISTENT_CLIENT_ID, generated).apply()
         cachedPersistentClientId = generated
         return generated
     }
@@ -134,6 +282,7 @@ class PlexServerStorage(context: Context) {
 
         val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, null)
         val list = mutableListOf<PlexServerEntity>()
+        var needsTokenMigration = false
         try {
             val array = JSONArray(json)
             for (i in 0 until array.length()) {
@@ -141,11 +290,17 @@ class PlexServerStorage(context: Context) {
                 val id = obj.optString("id", "")
                 if (id.isBlank()) continue
 
+                val rawToken = obj.optString("token", "")
+                val decrypted = KeystoreSecretVault.decrypt(rawToken)
+                if (decrypted.needsMigration && decrypted.value.isNotEmpty()) {
+                    needsTokenMigration = true
+                }
+
                 val entity = PlexServerEntity(
                     id = id,
                     name = obj.optString("name", "Plex Media Server"),
                     serverUrl = obj.optString("serverUrl", ""),
-                    token = obj.optString("token", ""),
+                    token = decrypted.value,
                     selectedSectionIds = if (obj.has("selectedSectionIds")) obj.optString("selectedSectionIds", "") else "1",
                     availableSectionsJson = obj.optString("availableSectionsJson", "[]"),
                     isActive = if (!activeId.isNullOrBlank()) id == activeId else obj.optBoolean("isActive", false),
@@ -154,6 +309,9 @@ class PlexServerStorage(context: Context) {
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                 )
                 list.add(entity)
+            }
+            if (needsTokenMigration && list.isNotEmpty()) {
+                persistServersList(list, activeId)
             }
         } catch (e: Exception) {
             Log.e("PlexServerStorage", "Error reading saved servers from App Data", e)
@@ -172,7 +330,7 @@ class PlexServerStorage(context: Context) {
         val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, null)
         val matched = servers.firstOrNull { it.id == activeId } ?: servers.firstOrNull { it.isActive } ?: servers.first()
         if (activeId != matched.id) {
-            prefs.edit().putString(KEY_ACTIVE_SERVER_ID, matched.id).commit()
+            prefs.edit().putString(KEY_ACTIVE_SERVER_ID, matched.id).apply()
         }
         return matched.copy(isActive = true)
     }
@@ -272,7 +430,7 @@ class PlexServerStorage(context: Context) {
             val arr = JSONArray()
             merged.take(24).forEach { arr.put(it) }
             root.put(serverId, arr)
-            prefs.edit().putString(KEY_SERVER_CANDIDATES_JSON, root.toString()).commit()
+            prefs.edit().putString(KEY_SERVER_CANDIDATES_JSON, root.toString()).apply()
         } catch (e: Exception) {
             Log.w("PlexServerStorage", "Failed saving candidate URLs for $serverId", e)
         }
@@ -317,7 +475,7 @@ class PlexServerStorage(context: Context) {
             if (!raw.isNullOrBlank()) {
                 val root = JSONObject(raw)
                 root.remove(serverId)
-                prefs.edit().putString(KEY_SERVER_CANDIDATES_JSON, root.toString()).commit()
+                prefs.edit().putString(KEY_SERVER_CANDIDATES_JSON, root.toString()).apply()
             }
         } catch (_: Exception) {}
         persistServersList(remaining, newActiveId)
@@ -329,11 +487,15 @@ class PlexServerStorage(context: Context) {
     @Synchronized
     fun clearAll() {
         val clientId = prefs.getString(KEY_PERSISTENT_CLIENT_ID, cachedPersistentClientId)
+        val deviceName = prefs.getString(KEY_PERSISTENT_DEVICE_NAME, cachedPersistentDeviceName)
         val editor = prefs.edit().clear()
         if (!clientId.isNullOrBlank()) {
             editor.putString(KEY_PERSISTENT_CLIENT_ID, clientId)
         }
-        editor.commit()
+        if (!deviceName.isNullOrBlank()) {
+            editor.putString(KEY_PERSISTENT_DEVICE_NAME, deviceName)
+        }
+        editor.apply()
     }
 
     private fun persistServersList(servers: List<PlexServerEntity>, activeServerId: String?) {
@@ -344,7 +506,7 @@ class PlexServerStorage(context: Context) {
                 obj.put("id", s.id)
                 obj.put("name", s.name)
                 obj.put("serverUrl", s.serverUrl)
-                obj.put("token", s.token)
+                obj.put("token", KeystoreSecretVault.encrypt(s.token))
                 obj.put("selectedSectionIds", s.selectedSectionIds)
                 obj.put("availableSectionsJson", s.availableSectionsJson)
                 obj.put("isActive", s.id == activeServerId)
@@ -363,7 +525,7 @@ class PlexServerStorage(context: Context) {
                         remove(KEY_ACTIVE_SERVER_ID)
                     }
                 }
-                .commit() // Synchronous disk commit
+                .apply()
         } catch (e: Exception) {
             Log.e("PlexServerStorage", "Error persisting servers to App Data", e)
         }

@@ -81,8 +81,22 @@ data class Playlist(
     val isSystemPlaylist: Boolean = false,
     val aiPrompt: String = "",
     val aiProviderLabel: String = "",
-    val updatedAtMs: Long = 0L
-)
+    val updatedAtMs: Long = 0L,
+    val plexRatingKey: String = "",
+    val serverId: String = "",
+    val isSmartPlexPlaylist: Boolean = false,
+    val syncState: String = SYNC_STATE_LOCAL,
+    val lastSyncedAtMs: Long = 0L,
+    val syncErrorMessage: String = ""
+) {
+    companion object {
+        const val SYNC_STATE_LOCAL = "LOCAL"
+        const val SYNC_STATE_SYNCED = "SYNCED"
+        const val SYNC_STATE_PENDING_UPLOAD = "PENDING_UPLOAD"
+        const val SYNC_STATE_PENDING_UPDATE = "PENDING_UPDATE"
+        const val SYNC_STATE_ERROR = "SYNC_ERROR"
+    }
+}
 
 @Immutable
 data class PlexAccount(
@@ -238,6 +252,23 @@ data class AbrTransitionState(
     val targetTier: AudioQualityTier? = null
 )
 
+enum class PlexSonicAnalysisStatus {
+    UNKNOWN,
+    CHECKING,
+    ENABLED,
+    DISABLED
+}
+
+@Immutable
+data class PlexSonicCapabilityState(
+    val status: PlexSonicAnalysisStatus = PlexSonicAnalysisStatus.UNKNOWN,
+    val detailMessage: String = "",
+    val checkedServerUrl: String = ""
+) {
+    val isGuestDjEnabled: Boolean
+        get() = status == PlexSonicAnalysisStatus.ENABLED
+}
+
 @Immutable
 data class PlaybackState(
     val currentTrack: Track? = null,
@@ -248,6 +279,8 @@ data class PlaybackState(
     val smartShuffle: Boolean = true,
     val smartShuffleSummary: String = "",
     val djMode: DjMode = DjMode.OFF,
+    val sonicAnalysisStatus: PlexSonicAnalysisStatus = PlexSonicAnalysisStatus.UNKNOWN,
+    val sonicAnalysisMessage: String = "",
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val queue: List<Track> = emptyList(),
     val queueIndex: Int = 0,
@@ -279,4 +312,7 @@ data class PlaybackState(
     val mixSampledCatalogSize: Int = 0,
     val mixAutoRefillActive: Boolean = false,
     val playbackErrorBanner: String = ""
-)
+) {
+    val isGuestDjEnabled: Boolean
+        get() = sonicAnalysisStatus == PlexSonicAnalysisStatus.ENABLED
+}

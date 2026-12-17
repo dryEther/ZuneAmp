@@ -98,7 +98,7 @@ data class ActiveDownloadTask(
  */
 class ZuneStorageManager(
     private val context: Context,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = com.example.data.remote.ZuneHttpClientProvider.plexClientBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
@@ -516,14 +516,15 @@ class ZuneStorageManager(
 
                     for (url in targets) {
                         try {
-                            val req = Request.Builder()
+                            val reqBuilder = Request.Builder()
                                 .url(url)
                                 .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
-                                .header(
-                                    "X-Plex-Client-Identifier",
-                                    com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
-                                )
-                                .build()
+                            for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders(context)) {
+                                if (headerValue.isNotBlank()) {
+                                    reqBuilder.header(headerName, headerValue)
+                                }
+                            }
+                            val req = reqBuilder.build()
 
                             httpClient.newCall(req).execute().use { resp ->
                                 if (resp.isSuccessful) {
@@ -561,7 +562,7 @@ class ZuneStorageManager(
                             }
                             if (completed) break
                         } catch (e: Exception) {
-                            Log.w(TAG, "Download attempt failed for url: $url", e)
+                            Log.w(TAG, "Download attempt failed for url: ${com.example.data.remote.LogUrlRedactor.redact(url)}", e)
                         }
                     }
                 }

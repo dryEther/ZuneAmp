@@ -1,13 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Strict allowlist: only non-sensitive user preference files are eligible for backup.
+         All other SharedPreferences (Plex credentials, playback/AI settings, playlists, caches),
+         Room databases (zuneamp_database, -wal, -shm), and offline JSON snapshots are excluded by default. -->
+    <include domain="sharedpref" path="zune_device_audio_profiles_v1.xml" />
+    <include domain="sharedpref" path="zune_app_update_prefs_v1.xml" />
+    <include domain="sharedpref" path="zune_storage_prefs.xml" />
+    <include domain="sharedpref" path="zune_youtube_video_overrides.xml" />
 </full-backup-content>

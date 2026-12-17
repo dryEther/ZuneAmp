@@ -1,24 +1,31 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve annotations required by Room, WebView @JavascriptInterface, and reflection
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve WebView JavaScript bridge methods (YouTube IFrame player bridge)
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
-# Preserve Room Database and Entities for R8
+# Preserve Room Database, Entities, and DAOs for R8
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao interface * { *; }
 
-# Preserve data models and Room entities
+# Preserve data models, Room entities, and WorkManager workers
 -keep class com.example.model.** { *; }
 -keep class com.example.data.local.** { *; }
 -keepclassmembers class com.example.model.** { *; }
 -keepclassmembers class com.example.data.local.** { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Preserve Android MediaService & BroadcastReceiver components
+-keep class com.example.data.player.ZuneMediaSessionService { *; }
+-keep class com.example.data.player.MediaNotificationActionReceiver { *; }
+
+# Suppress harmless optional platform warnings from OkHttp / Conscrypt
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

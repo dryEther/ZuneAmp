@@ -9,6 +9,7 @@ import com.example.model.Track
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -96,107 +97,135 @@ class WholeLibraryDjAndShuffleTest {
             "Smart Shuffle should have wide whole-library spread (median > 1500), got ${shuffleIndices.sorted()[shuffleIndices.size / 2]}",
             shuffleIndices.sorted()[shuffleIndices.size / 2] > 1500
         )
-
-        // DJ Twofer must discover the exact cover sitting at index 5,420 right after anchor index 0!
-        val twoferBatch = SmartShuffleEngine.startDjSession(
-            mode = DjMode.DJ_TWOFER,
-            index = index,
-            anchorTrack = catalog[0],
-            initialBatchSize = 40,
-            seed = 202L
-        )
-        assertNotNull(twoferBatch)
-        assertEquals("trk_0", twoferBatch!!.tracks[0].ratingKey)
-        assertEquals(
-            "DJ Twofer must reach index 5420 across the full library to pair the cover of Midnight Mirage!",
-            "trk_5420",
-            twoferBatch.tracks[1].ratingKey
-        )
-        assertTrue(twoferBatch.tracks[1].smartShuffleReason.contains("DJ TWOFER"))
     }
 
     @Test
-    fun allEightGuestDjs_areStronglyDifferentiated_andEnforceSignatureRules() {
-        val catalog = buildMassiveLibrary(3000)
-        val index = LibraryCatalogIndex.build(catalog)
-        val anchor = catalog[0] // Artist_0000, Electronic, 1975, en
+    fun allSevenPlexampGuestDjs_enforceOfficialBehavior_andDisableWithoutSonicAnalysis() = kotlinx.coroutines.runBlocking {
+        val catalog = buildMassiveLibrary(200)
+        val anchor = catalog[0] // Artist_0000, Electronic, 1975
+        val upcoming = listOf(catalog[12], catalog[24])
+        val sonicBridge = catalog[50]
 
-        val batches = DjMode.entries
-            .filter { it != DjMode.OFF }
-            .associateWith { mode ->
-                SmartShuffleEngine.startDjSession(
-                    mode = mode,
-                    index = index,
-                    anchorTrack = anchor,
-                    initialBatchSize = 40,
-                    seed = 777L + mode.ordinal
-                )!!
+        val fakeSonicSource = object : com.example.data.player.PlexSonicDataSource {
+            override suspend fun fetchNearestTracks(
+                ratingKey: String,
+                limit: Int,
+                maxDistance: Float?
+            ): List<Track> {
+                val baseIdx = ratingKey.removePrefix("trk_").toIntOrNull() ?: 0
+                return catalog
+                    .filter { it.ratingKey != ratingKey }
+                    .sortedBy { abs((it.ratingKey.removePrefix("trk_").toIntOrNull() ?: 0) - (baseIdx + 1)) }
+                    .take(limit)
             }
 
-        // 1. DJ Gemini: strict 2-track same-artist pairs (tracks [0,1], [2,3], [4,5] ...)
-        val gemini = batches.getValue(DjMode.DJ_GEMINI).tracks
-        assertEquals(anchor.artist, gemini[0].artist)
-        assertEquals(anchor.artist, gemini[1].artist)
-        assertNotEquals("DJ Gemini should prefer a different album for the 2nd track", gemini[0].album, gemini[1].album)
-        assertEquals(gemini[2].artist, gemini[3].artist)
-        assertEquals(gemini[4].artist, gemini[5].artist)
-        assertNotEquals(gemini[1].artist, gemini[2].artist)
+            override suspend fun fetchSonicPath(
+                startRatingKey: String,
+                endRatingKey: String,
+                maxBridgeTracks: Int
+            ): List<Track> = listOf(sonicBridge).take(maxBridgeTracks)
 
-        // 2. DJ Groupie: strict 3-track artist mini-sets ([0,1,2], [3,4,5], [6,7,8])
-        val groupie = batches.getValue(DjMode.DJ_GROUPIE).tracks
-        assertEquals(anchor.artist, groupie[0].artist)
-        assertEquals(anchor.artist, groupie[1].artist)
-        assertEquals(anchor.artist, groupie[2].artist)
-        assertTrue(groupie[2].smartShuffleReason.contains("SET 3/3"))
-        assertEquals(groupie[3].artist, groupie[4].artist)
-        assertEquals(groupie[4].artist, groupie[5].artist)
-        assertNotEquals(groupie[2].artist, groupie[3].artist)
+            override suspend fun fetchArtistTracks(artistName: String, limit: Int): List<Track> =
+                catalog.filter { it.artist.equals(artistName, ignoreCase = true) }.take(limit)
 
-        // 3. DJ Freeze: strictly locks to anchor's Electronic genre pocket
-        val freeze = batches.getValue(DjMode.DJ_FREEZE).tracks.drop(1)
-        val freezeGenreMatchRatio = freeze.count { it.genre == anchor.genre }.toDouble() / freeze.size
-        assertTrue("DJ Freeze must lock >= 90% to anchor genre, got $freezeGenreMatchRatio", freezeGenreMatchRatio >= 0.90)
+            override suspend fun fetchEraTracks(targetYear: Int, spanYears: Int, limit: Int): List<Track> =
+                catalog.filter { abs(it.year - targetYear) <= spanYears }.take(limit)
+        }
 
-        // 4. DJ Contempo: strictly stays within ±5 years of anchor's release year (1975 -> 1970..1980)
-        val contempo = batches.getValue(DjMode.DJ_CONTEMPO).tracks.drop(1)
-        assertTrue(
-            "DJ Contempo must keep all tracks within ±5 years of ${anchor.year}",
-            contempo.all { abs(it.year - anchor.year) <= 5 }
-        )
-
-        // 5. DJ Crate Digger: strictly surfaces unplayed non-favorite vault tracks
-        val crate = batches.getValue(DjMode.DJ_CRATE_DIGGER).tracks.drop(1)
-        assertTrue("DJ Crate Digger must only emit 0-play vault tracks", crate.all { it.viewCount == 0 })
-        assertTrue("DJ Crate Digger must exclude favorites when vault is rich", crate.none { it.isFavorite })
-
-        // 6. DJ Doppelgänger: 100% cross-artist consecutive transitions
-        val doppel = batches.getValue(DjMode.DJ_DOPPELGANGER).tracks
-        for (i in 1 until doppel.size) {
-            assertNotEquals(
-                "DJ Doppelgänger must never play the same artist twice in a row",
-                doppel[i - 1].artist,
-                doppel[i].artist
+        // Verify strict Sonic Analysis gating: ALL 7 Guest DJs return null when disabled
+        val guestDjs = DjMode.entries.filter { it != DjMode.OFF }
+        assertEquals("Official Plexamp lineup has exactly 7 Guest DJs", 7, guestDjs.size)
+        for (mode in guestDjs) {
+            assertNull(
+                "Guest DJ $mode must be disabled when Sonic Analysis is not enabled",
+                com.example.data.player.PlexampGuestDjEngine.buildQueue(
+                    mode = mode,
+                    anchorTrack = anchor,
+                    upcomingTracks = upcoming,
+                    dataSource = fakeSonicSource,
+                    sonicAnalysisEnabled = false
+                )
             )
         }
 
-        // 7. DJ Stretch: emits sonic bridge + flow steps
-        val stretch = batches.getValue(DjMode.DJ_STRETCH).tracks.drop(1)
-        assertTrue(stretch.any { it.smartShuffleReason.contains("SONIC BRIDGE") })
+        // 1. DJ Stretch inserts Plex Sonic Path bridge between upcoming tracks
+        val stretch = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_STRETCH,
+            anchorTrack = anchor,
+            upcomingTracks = upcoming,
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals(anchor.ratingKey, stretch.tracks[0].ratingKey)
+        assertEquals(sonicBridge.ratingKey, stretch.tracks[1].ratingKey)
+        assertTrue(stretch.tracks[1].smartShuffleReason.contains("SONIC BRIDGE"))
 
-        // 8. Pairwise Dissimilarity Check across all 8 DJs (excluding anchor): max Jaccard overlap must be < 0.35!
-        val djList = batches.entries.toList()
-        for (i in djList.indices) {
-            for (j in (i + 1) until djList.size) {
-                val setA = djList[i].value.tracks.drop(1).map { it.ratingKey }.toSet()
-                val setB = djList[j].value.tracks.drop(1).map { it.ratingKey }.toSet()
-                val inter = setA.intersect(setB).size.toDouble()
-                val union = setA.union(setB).size.toDouble()
-                val jaccard = if (union > 0) inter / union else 0.0
-                assertTrue(
-                    "${djList[i].key} and ${djList[j].key} overlapped too much (Jaccard=$jaccard)",
-                    jaccard < 0.35
-                )
-            }
+        // 2. DJ Gemini follows each track with the nearest Plex Sonic track
+        val gemini = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_GEMINI,
+            anchorTrack = anchor,
+            upcomingTracks = upcoming,
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals(anchor.ratingKey, gemini.tracks[0].ratingKey)
+        assertTrue(gemini.tracks[1].smartShuffleReason.contains("DJ GEMINI"))
+
+        // 3. DJ Freeze locks onto anchor's Plex Sonic neighborhood
+        val freeze = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_FREEZE,
+            anchorTrack = anchor,
+            upcomingTracks = upcoming,
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals(anchor.ratingKey, freeze.tracks[0].ratingKey)
+        assertTrue(freeze.tracks.drop(1).all { it.smartShuffleReason.contains("DJ FREEZE") })
+
+        // 4. DJ Twofer inserts a second track by the exact same artist right after anchor
+        val twofer = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_TWOFER,
+            anchorTrack = anchor,
+            upcomingTracks = upcoming,
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals(anchor.artist, twofer.tracks[0].artist)
+        assertEquals(anchor.artist, twofer.tracks[1].artist)
+        assertNotEquals(anchor.album, twofer.tracks[1].album)
+
+        // 5. DJ Groupie queues tracks by current artist first
+        val groupie = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_GROUPIE,
+            anchorTrack = anchor,
+            upcomingTracks = emptyList(),
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals(anchor.artist, groupie.tracks[0].artist)
+        assertEquals(anchor.artist, groupie.tracks[1].artist)
+        assertEquals(anchor.artist, groupie.tracks[2].artist)
+
+        // 6. DJ Contempo prioritizes tracks within ±5 years of anchor
+        val contempo = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_CONTEMPO,
+            anchorTrack = anchor,
+            upcomingTracks = emptyList(),
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        assertTrue(contempo.tracks.drop(1).take(10).all { abs(it.year - anchor.year) <= 5 })
+
+        // 7. DJ Doppelgänger strictly picks a different artist right after each seed
+        val doppel = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = DjMode.DJ_DOPPELGANGER,
+            anchorTrack = anchor,
+            upcomingTracks = emptyList(),
+            dataSource = fakeSonicSource,
+            sonicAnalysisEnabled = true
+        )!!
+        for (i in 1 until doppel.tracks.size) {
+            assertNotEquals(doppel.tracks[i - 1].artist, doppel.tracks[i].artist)
         }
     }
 

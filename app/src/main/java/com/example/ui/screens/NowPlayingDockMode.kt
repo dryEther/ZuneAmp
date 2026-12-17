@@ -469,9 +469,7 @@ internal fun NowPlayingDockLayout(
                     ) {
                         IconButton(
                             onClick = onCollapse,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("collapse_now_playing_button")
+                            modifier = Modifier.testTag("collapse_now_playing_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowDown,
@@ -527,9 +525,7 @@ internal fun NowPlayingDockLayout(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = onEnterCarMode,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("now_playing_car_mode_button")
+                            modifier = Modifier.testTag("now_playing_car_mode_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DirectionsCar,
@@ -540,9 +536,7 @@ internal fun NowPlayingDockLayout(
                         }
                         IconButton(
                             onClick = onOpenPlaybackSettings,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("open_playback_settings_button")
+                            modifier = Modifier.testTag("open_playback_settings_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Tune,
@@ -553,9 +547,7 @@ internal fun NowPlayingDockLayout(
                         }
                         IconButton(
                             onClick = { onToggleQueue(!showQueue) },
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("toggle_queue_button")
+                            modifier = Modifier.testTag("toggle_queue_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.QueueMusic,
@@ -567,9 +559,7 @@ internal fun NowPlayingDockLayout(
                         val isDjActive = playbackState.djMode != DjMode.OFF
                         IconButton(
                             onClick = onOpenGuestDj,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("now_playing_guest_dj_button")
+                            modifier = Modifier.testTag("now_playing_guest_dj_button")
                         ) {
                             Box(contentAlignment = Alignment.TopEnd) {
                                 Icon(
@@ -798,9 +788,7 @@ internal fun NowPlayingDockLayout(
                                 val trackId = track.ratingKey.ifBlank { track.id }
                                 if (isCurrentTrackDownloaded) onRemoveDownload(trackId) else onDownloadTrack(track)
                             },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("now_playing_download_button")
+                            modifier = Modifier.testTag("now_playing_download_button")
                         ) {
                             if (isCurrentTrackDownloading) {
                                 CircularProgressIndicator(
@@ -840,7 +828,7 @@ internal fun NowPlayingDockLayout(
                                     )
                                 )
                             },
-                            buttonSize = 42.dp,
+                            buttonSize = 48.dp,
                             iconSize = 20.dp
                         )
                     }
@@ -848,29 +836,31 @@ internal fun NowPlayingDockLayout(
                     // Center 5-button Transport Cluster
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (compactHeight) 4.dp else 8.dp)
                     ) {
                         IconButton(
                             onClick = onToggleShuffle,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(sideBtnShape)
-                                .background(if (playbackState.shuffle) activeAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                .testTag("shuffle_toggle_button")
+                            modifier = Modifier.testTag("shuffle_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Shuffle,
-                                contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
-                                tint = if (playbackState.shuffle) activeAccent else ZuneTextTertiary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(sideBtnShape)
+                                    .background(if (playbackState.shuffle) activeAccent.copy(alpha = 0.22f) else Color.Transparent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
+                                    tint = if (playbackState.shuffle) activeAccent else ZuneTextTertiary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         IconButton(
                             onClick = onPrevious,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .testTag("previous_button")
+                            modifier = Modifier.testTag("previous_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipPrevious,
@@ -905,9 +895,7 @@ internal fun NowPlayingDockLayout(
 
                         IconButton(
                             onClick = onNext,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .testTag("next_button")
+                            modifier = Modifier.testTag("next_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipNext,
@@ -920,18 +908,22 @@ internal fun NowPlayingDockLayout(
                         val isRepeatActive = playbackState.repeatMode != RepeatMode.OFF
                         IconButton(
                             onClick = onToggleRepeat,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(sideBtnShape)
-                                .background(if (isRepeatActive) activeAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                .testTag("repeat_toggle_button")
+                            modifier = Modifier.testTag("repeat_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = if (playbackState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                contentDescription = "Repeat",
-                                tint = if (isRepeatActive) activeAccent else ZuneTextTertiary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(sideBtnShape)
+                                    .background(if (isRepeatActive) activeAccent.copy(alpha = 0.22f) else Color.Transparent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (playbackState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                    contentDescription = "Repeat",
+                                    tint = if (isRepeatActive) activeAccent else ZuneTextTertiary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
@@ -983,7 +975,7 @@ internal fun NowPlayingDockLayout(
                             }
                             IconButton(
                                 onClick = { onToggleQueue(false) },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.testTag("close_inline_queue_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,

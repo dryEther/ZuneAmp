@@ -116,7 +116,14 @@ class PlaybackSettingsStorage(context: Context) {
         val openAiEnabled = prefs.getBoolean(KEY_OPENAI_ENABLED, false)
         val openAiLabel = prefs.getString(KEY_OPENAI_LABEL, "OpenAI Compatible").orEmpty().ifBlank { "OpenAI Compatible" }
         val openAiBaseUrl = prefs.getString(KEY_OPENAI_BASE_URL, "https://api.openai.com/v1").orEmpty().ifBlank { "https://api.openai.com/v1" }
-        val openAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "").orEmpty()
+        val rawOpenAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "").orEmpty()
+        val decryptedOpenAiKey = KeystoreSecretVault.decrypt(rawOpenAiApiKey)
+        if (decryptedOpenAiKey.needsMigration && decryptedOpenAiKey.value.isNotEmpty()) {
+            prefs.edit()
+                .putString(KEY_OPENAI_API_KEY, KeystoreSecretVault.encrypt(decryptedOpenAiKey.value))
+                .apply()
+        }
+        val openAiApiKey = decryptedOpenAiKey.value
         val openAiModel = prefs.getString(KEY_OPENAI_MODEL, "gpt-4o-mini").orEmpty().ifBlank { "gpt-4o-mini" }
         val rawParametricEq = ParametricEqConfig.deserialize(prefs.getString(KEY_PARAMETRIC_EQ_CONFIG, null))
         val zuneEffectLevel = if (prefs.contains(KEY_ZUNE_EFFECT_LEVEL)) {
@@ -206,7 +213,7 @@ class PlaybackSettingsStorage(context: Context) {
             .putBoolean(KEY_OPENAI_ENABLED, settings.openAiProvider.enabled)
             .putString(KEY_OPENAI_LABEL, settings.openAiProvider.providerLabel.trim())
             .putString(KEY_OPENAI_BASE_URL, settings.openAiProvider.apiBaseUrl.trim())
-            .putString(KEY_OPENAI_API_KEY, settings.openAiProvider.apiKey.trim())
+            .putString(KEY_OPENAI_API_KEY, KeystoreSecretVault.encrypt(settings.openAiProvider.apiKey.trim()))
             .putString(KEY_OPENAI_MODEL, settings.openAiProvider.model.trim())
             .putString(KEY_ACTIVE_SKIN_MODE, settings.activeSkinMode.id)
             .putStringSet(KEY_INSTALLED_SKIN_PACK_IDS, settings.installedSkinPackIds)
@@ -215,7 +222,7 @@ class PlaybackSettingsStorage(context: Context) {
             .putBoolean(KEY_ZUNE_EFFECT_ENABLED, settings.zuneEffectLevel > 0)
             .putString(KEY_REPLAY_GAIN_MODE, settings.replayGainMode.id)
             .putBoolean(KEY_AUTO_EQ_PER_DEVICE_ENABLED, settings.autoEqPerDeviceEnabled)
-            .commit()
+            .apply()
     }
 
     @Synchronized
@@ -223,6 +230,6 @@ class PlaybackSettingsStorage(context: Context) {
         prefs.edit()
             .putBoolean(KEY_SHUFFLE_ENABLED, shuffleEnabled)
             .putString(KEY_REPEAT_MODE, repeatMode.name)
-            .commit()
+            .apply()
     }
 }

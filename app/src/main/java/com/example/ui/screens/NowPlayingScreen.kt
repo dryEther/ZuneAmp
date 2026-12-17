@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -1030,6 +1031,11 @@ fun NowPlayingScreen(
     onRefreshLyrics: () -> Unit = {},
     onToggleSmartShuffle: () -> Unit = {},
     onCycleDjMode: () -> Unit = {},
+    sonicCapabilityState: com.example.model.PlexSonicCapabilityState = com.example.model.PlexSonicCapabilityState(
+        status = playbackState.sonicAnalysisStatus,
+        detailMessage = playbackState.sonicAnalysisMessage
+    ),
+    onRecheckSonicAnalysis: () -> Unit = {},
     onRefreshMix: () -> Unit = {},
     onNavigateToArtist: (Track) -> Unit = {},
     onNavigateToAlbum: (Track) -> Unit = {},
@@ -2004,7 +2010,8 @@ fun NowPlayingScreen(
                             )
                         }
 
-                        val isDjActiveTopBar = playbackState.djMode != DjMode.OFF
+                        val isSonicEnabledTopBar = sonicCapabilityState.isGuestDjEnabled
+                        val isDjActiveTopBar = isSonicEnabledTopBar && playbackState.djMode != DjMode.OFF
                         IconButton(
                             onClick = { showGuestDjSheet = true },
                             modifier = Modifier.testTag("now_playing_guest_dj_button")
@@ -2012,12 +2019,16 @@ fun NowPlayingScreen(
                             Box(contentAlignment = Alignment.TopEnd) {
                                 Icon(
                                     imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = if (isDjActiveTopBar) {
-                                        "Guest DJ active: ${playbackState.djMode.title}"
-                                    } else {
-                                        "Guest DJ"
+                                    contentDescription = when {
+                                        isDjActiveTopBar -> "Guest DJ active: ${playbackState.djMode.title}"
+                                        !isSonicEnabledTopBar -> "Guest DJ disabled: Plex Sonic Analysis required"
+                                        else -> "Guest DJ"
                                     },
-                                    tint = if (isDjActiveTopBar) ZuneCyan else ZuneTextSecondary,
+                                    tint = when {
+                                        isDjActiveTopBar -> ZuneCyan
+                                        !isSonicEnabledTopBar -> ZuneTextTertiary.copy(alpha = 0.55f)
+                                        else -> ZuneTextSecondary
+                                    },
                                     modifier = Modifier.size(22.dp)
                                 )
                                 if (isDjActiveTopBar) {
@@ -3510,7 +3521,8 @@ fun NowPlayingScreen(
                             )
                         }
 
-                        val isQueueDjActive = playbackState.djMode != DjMode.OFF
+                        val isQueueSonicEnabled = sonicCapabilityState.isGuestDjEnabled
+                        val isQueueDjActive = isQueueSonicEnabled && playbackState.djMode != DjMode.OFF
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -3522,6 +3534,7 @@ fun NowPlayingScreen(
                                     color = if (isQueueDjActive) ZuneCyan.copy(alpha = 0.65f) else Color.Transparent,
                                     shape = RoundedCornerShape(8.dp)
                                 )
+                                .alpha(if (isQueueSonicEnabled) 1f else 0.6f)
                                 .clickable { showGuestDjSheet = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("guest_dj_mode_chip"),
@@ -3529,18 +3542,17 @@ fun NowPlayingScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = if (isQueueSonicEnabled) Icons.Default.AutoAwesome else Icons.Default.Lock,
                                 contentDescription = null,
                                 tint = if (isQueueDjActive) ZuneCyan else ZuneTextSecondary,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = if (isQueueDjActive) {
-                                    playbackState.djMode.displayTitle(playbackSettings.activeSkinMode).uppercase()
-                                } else if (playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS) {
-                                    "FREMEN DJ"
-                                } else {
-                                    "GUEST DJ"
+                                text = when {
+                                    !isQueueSonicEnabled -> "DJ OFF (NO SONIC)"
+                                    isQueueDjActive -> playbackState.djMode.displayTitle(playbackSettings.activeSkinMode).uppercase()
+                                    playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS -> "FREMEN DJ"
+                                    else -> "GUEST DJ"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isQueueDjActive) ZuneCyan else ZuneTextSecondary,
@@ -3624,12 +3636,16 @@ fun NowPlayingScreen(
 
         if (showGuestDjSheet) {
             GuestDjModalSheet(
-                activeDjMode = playbackState.djMode,
+                activeDjMode = if (sonicCapabilityState.isGuestDjEnabled) playbackState.djMode else DjMode.OFF,
+                sonicCapabilityState = sonicCapabilityState,
                 skinMode = playbackSettings.activeSkinMode,
                 onSelectDjMode = { selectedMode ->
-                    showGuestDjSheet = false
-                    onUpdatePlaybackSettings(playbackSettings.copy(djMode = selectedMode))
+                    if (selectedMode == DjMode.OFF || sonicCapabilityState.isGuestDjEnabled) {
+                        showGuestDjSheet = false
+                        onUpdatePlaybackSettings(playbackSettings.copy(djMode = selectedMode))
+                    }
                 },
+                onRecheckSonicAnalysis = onRecheckSonicAnalysis,
                 onDismiss = { showGuestDjSheet = false }
             )
         }
@@ -3725,9 +3741,7 @@ fun NowPlayingScreen(
                     }
                     IconButton(
                         onClick = onDismissPlaybackError,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .testTag("now_playing_error_dismiss_button")
+                        modifier = Modifier.testTag("now_playing_error_dismiss_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -3794,11 +3808,15 @@ fun NowPlayingScreen(
 @Composable
 private fun GuestDjModalSheet(
     activeDjMode: DjMode,
+    sonicCapabilityState: com.example.model.PlexSonicCapabilityState,
     skinMode: com.example.model.AppSkinMode = com.example.model.AppSkinMode.ZUNE_CLASSIC,
     onSelectDjMode: (DjMode) -> Unit,
+    onRecheckSonicAnalysis: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val isDuneSkin = skinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
+    val isSonicEnabled = sonicCapabilityState.isGuestDjEnabled
+    val isSonicChecking = sonicCapabilityState.status == com.example.model.PlexSonicAnalysisStatus.CHECKING
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
     val dismissWithAnimation: () -> Unit = {
@@ -3859,19 +3877,22 @@ private fun GuestDjModalSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(ZuneCyan.copy(alpha = 0.18f)),
+                            .background(
+                                if (isSonicEnabled) ZuneCyan.copy(alpha = 0.18f) else ZuneSurfaceHighlight
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.AutoAwesome,
+                            imageVector = if (isSonicEnabled) Icons.Default.AutoAwesome else Icons.Default.Lock,
                             contentDescription = null,
-                            tint = ZuneCyan,
+                            tint = if (isSonicEnabled) ZuneCyan else ZuneTextSecondary,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -3884,11 +3905,7 @@ private fun GuestDjModalSheet(
                             letterSpacing = (-0.5).sp
                         )
                         Text(
-                            text = if (isDuneSkin) {
-                                "Non-rhythmic Sandwalk & Spice Trance queue companions"
-                            } else {
-                                "Automated sonic & metadata queue companions"
-                            },
+                            text = stringResource(com.example.R.string.guest_dj_sheet_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = ZuneTextSecondary
                         )
@@ -3904,18 +3921,115 @@ private fun GuestDjModalSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (!isSonicEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSonicChecking) {
+                        ZuneCyan.copy(alpha = 0.10f)
+                    } else {
+                        ZunePink.copy(alpha = 0.12f)
+                    },
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 1.dp,
+                        color = if (isSonicChecking) {
+                            ZuneCyan.copy(alpha = 0.35f)
+                        } else {
+                            ZunePink.copy(alpha = 0.45f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("guest_dj_sonic_disabled_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isSonicChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ZuneCyan
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = stringResource(com.example.R.string.guest_dj_disabled_lock_cd),
+                                    tint = ZunePink,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isSonicChecking) {
+                                    stringResource(com.example.R.string.guest_dj_sonic_checking_title)
+                                } else {
+                                    stringResource(com.example.R.string.guest_dj_sonic_disabled_title)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isSonicChecking) ZuneCyan else ZuneWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = sonicCapabilityState.detailMessage.ifBlank {
+                                if (isSonicChecking) {
+                                    stringResource(com.example.R.string.guest_dj_sonic_checking_desc)
+                                } else {
+                                    stringResource(com.example.R.string.guest_dj_sonic_disabled_default_desc)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextSecondary
+                        )
+                        if (!isSonicChecking) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = onRecheckSonicAnalysis,
+                                    modifier = Modifier.testTag("guest_dj_recheck_sonic_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        tint = ZuneCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(com.example.R.string.guest_dj_recheck_server),
+                                        color = ZuneCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("guest_dj_options_list"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(DjMode.entries) { mode ->
-                    val isSelected = activeDjMode == mode
+                    val isOptionEnabled = mode == DjMode.OFF || isSonicEnabled
+                    val isSelected = activeDjMode == mode && isOptionEnabled
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
+                            .alpha(if (isOptionEnabled) 1f else 0.42f)
                             .background(
                                 if (isSelected) ZuneCyan.copy(alpha = 0.16f) else ZuneSurfaceVariant.copy(alpha = 0.65f)
                             )
@@ -3924,7 +4038,7 @@ private fun GuestDjModalSheet(
                                 color = if (isSelected) ZuneCyan else Color.White.copy(alpha = 0.06f),
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .clickable { onSelectDjMode(mode) }
+                            .clickable(enabled = isOptionEnabled) { onSelectDjMode(mode) }
                             .padding(horizontal = 14.dp, vertical = 12.dp)
                             .testTag("guest_dj_sheet_option_${mode.id}"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3969,7 +4083,15 @@ private fun GuestDjModalSheet(
                             )
                         }
 
-                        if (isSelected) {
+                        if (!isOptionEnabled) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = stringResource(com.example.R.string.guest_dj_disabled_lock_cd),
+                                tint = ZuneTextTertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else if (isSelected) {
                             Spacer(modifier = Modifier.width(10.dp))
                             Box(
                                 modifier = Modifier

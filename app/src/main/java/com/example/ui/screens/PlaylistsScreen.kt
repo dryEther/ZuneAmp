@@ -39,7 +39,9 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,18 +60,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import com.example.data.local.FavoriteTrackEntity
 import com.example.data.player.GeneratedAiPlaylistResult
 import com.example.data.player.LibraryDistributionDigest
@@ -136,8 +143,26 @@ fun PlaylistsScreen(
     isBuildingSonicAdventure: Boolean = false,
     onBuildSonicAdventure: (List<Track>) -> Unit = {},
     onClearSonicAdventureResult: () -> Unit = {},
+    sonicAdventurePickerState: com.example.model.SonicAdventurePickerState? = null,
+    onOpenSonicAdventurePicker: () -> Unit = {},
+    onSonicAdventureSearchQueryChange: ((String) -> Unit)? = null,
+    onLoadMoreSonicAdventureCandidates: () -> Unit = {},
+    playlistEditorPickerState: com.example.model.SonicAdventurePickerState? = null,
+    onOpenPlaylistEditorPicker: () -> Unit = {},
+    onPlaylistEditorSearchQueryChange: ((String) -> Unit)? = null,
+    onLoadMorePlaylistEditorCandidates: () -> Unit = {},
+    sonicCapabilityState: com.example.model.PlexSonicCapabilityState = com.example.model.PlexSonicCapabilityState(
+        status = com.example.model.PlexSonicAnalysisStatus.ENABLED
+    ),
+    onRecheckSonicAnalysis: () -> Unit = {},
     lastSonicSageBundle: com.example.model.SmartPlaylistBundle? = null,
     currentTrack: Track? = null,
+    isSyncingPlaylists: Boolean = false,
+    pendingPlaylistSyncCount: Int = 0,
+    failedPlaylistSyncCount: Int = 0,
+    onSyncPlaylistsWithPlex: (() -> Unit)? = null,
+    onRetryPlaylistSync: ((playlistId: String) -> Unit)? = null,
+    onDiscardPlaylistSyncError: ((playlistId: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -247,26 +272,124 @@ fun PlaylistsScreen(
                         )
                     }
 
-                    OutlinedButton(
-                        onClick = { showCreatePlaylistDialog = true },
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("create_playlist_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlaylistAdd,
-                            contentDescription = "Create New Playlist",
-                            tint = ZuneCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        if (onSyncPlaylistsWithPlex != null) {
+                            OutlinedButton(
+                                onClick = onSyncPlaylistsWithPlex,
+                                enabled = !isSyncingPlaylists,
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sync_plex_playlists_button")
+                            ) {
+                                if (isSyncingPlaylists) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = PlexGold
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Sync,
+                                        contentDescription = stringResource(com.example.R.string.playlists_sync_plex_cd),
+                                        tint = PlexGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (isSyncingPlaylists) {
+                                            com.example.R.string.playlists_syncing_plex
+                                        } else {
+                                            com.example.R.string.playlists_sync_plex_action
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { showCreatePlaylistDialog = true },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("create_playlist_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlaylistAdd,
+                                contentDescription = "Create New Playlist",
+                                tint = ZuneCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "New",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (pendingPlaylistSyncCount > 0) {
+                item(key = "playlists_pending_sync_banner") {
+                    Surface(
+                        color = ZuneOrange.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .border(1.dp, ZuneOrange.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .testTag("playlists_pending_sync_banner")
+                    ) {
                         Text(
-                            text = "New",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ZuneWhite,
-                            fontWeight = FontWeight.SemiBold
+                            text = stringResource(
+                                com.example.R.string.playlists_pending_sync_banner,
+                                pendingPlaylistSyncCount
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneOrange,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            if (failedPlaylistSyncCount > 0) {
+                item(key = "playlists_failed_sync_banner") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .testTag("playlists_failed_sync_banner")
+                    ) {
+                        Text(
+                            text = stringResource(
+                                com.example.R.string.playlists_failed_sync_banner,
+                                failedPlaylistSyncCount
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
                 }
@@ -943,6 +1066,75 @@ fun PlaylistsScreen(
                                             )
                                         }
                                     }
+                                    val isSyncError = playlist.syncState == Playlist.SYNC_STATE_ERROR
+                                    val isPendingSync = playlist.syncState == Playlist.SYNC_STATE_PENDING_UPLOAD ||
+                                        playlist.syncState == Playlist.SYNC_STATE_PENDING_UPDATE
+                                    when {
+                                        isSyncError -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                modifier = Modifier.testTag("playlist_sync_badge_${playlist.id}")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(com.example.R.string.playlist_badge_sync_failed),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        isPendingSync -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = ZuneOrange.copy(alpha = 0.22f),
+                                                modifier = Modifier.testTag("playlist_sync_badge_${playlist.id}")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(com.example.R.string.playlist_badge_sync_pending),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ZuneOrange,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        playlist.isSmartPlexPlaylist -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = PlexGold.copy(alpha = 0.22f),
+                                                modifier = Modifier.testTag("playlist_sync_badge_${playlist.id}")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(com.example.R.string.playlist_badge_plex_smart),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = PlexGold,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        playlist.plexRatingKey.isNotBlank() -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = PlexGold.copy(alpha = 0.20f),
+                                                modifier = Modifier.testTag("playlist_sync_badge_${playlist.id}")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(com.example.R.string.playlist_badge_plex_synced),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = PlexGold,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = playlist.description,
@@ -960,34 +1152,32 @@ fun PlaylistsScreen(
                                 )
                             }
 
-                            // Add Songs / Edit Button
-                            IconButton(
-                                onClick = { editingPlaylistId = playlist.id },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("edit_playlist_${playlist.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = "Edit playlist ${playlist.title}",
-                                    tint = ZuneCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            if (!playlist.isSmartPlexPlaylist) {
+                                // Add Songs / Edit Button
+                                IconButton(
+                                    onClick = { editingPlaylistId = playlist.id },
+                                    modifier = Modifier.testTag("edit_playlist_${playlist.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Edit playlist ${playlist.title}",
+                                        tint = ZuneCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
 
-                            // Delete Button
-                            IconButton(
-                                onClick = { pendingDeletePlaylist = playlist },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("delete_playlist_${playlist.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete playlist ${playlist.title}",
-                                    tint = ZunePink,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                // Delete Button
+                                IconButton(
+                                    onClick = { pendingDeletePlaylist = playlist },
+                                    modifier = Modifier.testTag("delete_playlist_${playlist.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete playlist ${playlist.title}",
+                                        tint = ZunePink,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
 
                             // Play Icon Indicator
@@ -998,9 +1188,7 @@ fun PlaylistsScreen(
                                     }
                                 },
                                 enabled = playlist.tracks.isNotEmpty(),
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("play_playlist_${playlist.id}")
+                                modifier = Modifier.testTag("play_playlist_${playlist.id}")
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -1015,6 +1203,82 @@ fun PlaylistsScreen(
                                         tint = ZuneWhite,
                                         modifier = Modifier.size(18.dp)
                                     )
+                                }
+                            }
+                        }
+
+                        val hasSyncError = playlist.syncState == Playlist.SYNC_STATE_ERROR
+                        AnimatedVisibility(visible = hasSyncError) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.32f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("playlist_sync_error_strip_${playlist.id}"),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = playlist.syncErrorMessage.ifBlank {
+                                        stringResource(com.example.R.string.playlist_sync_error_default)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (onRetryPlaylistSync != null) {
+                                        Button(
+                                            onClick = { onRetryPlaylistSync(playlist.id) },
+                                            enabled = !isSyncingPlaylists,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError
+                                            ),
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_playlist_sync_${playlist.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Sync,
+                                                contentDescription = stringResource(
+                                                    com.example.R.string.playlist_sync_retry_cd,
+                                                    playlist.title
+                                                ),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(com.example.R.string.playlist_sync_retry_action),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    if (onDiscardPlaylistSyncError != null) {
+                                        OutlinedButton(
+                                            onClick = { onDiscardPlaylistSyncError(playlist.id) },
+                                            enabled = !isSyncingPlaylists,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("discard_playlist_sync_${playlist.id}")
+                                        ) {
+                                            Text(
+                                                text = stringResource(com.example.R.string.playlist_sync_discard_action),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1266,7 +1530,11 @@ fun PlaylistsScreen(
                 {
                     pendingDeletePlaylist = activeEditorPlaylist
                 }
-            } else null
+            } else null,
+            pickerState = playlistEditorPickerState,
+            onOpenPicker = onOpenPlaylistEditorPicker,
+            onSearchQueryChange = onPlaylistEditorSearchQueryChange,
+            onLoadMoreCandidates = onLoadMorePlaylistEditorCandidates
         )
     }
 
@@ -1301,20 +1569,30 @@ fun PlaylistsScreen(
             onDismiss = {
                 onClearSonicAdventureResult()
                 showSonicAdventureDialog = false
-            }
+            },
+            pickerState = sonicAdventurePickerState,
+            onOpenPicker = onOpenSonicAdventurePicker,
+            onSearchQueryChange = onSonicAdventureSearchQueryChange,
+            onLoadMoreCandidates = onLoadMoreSonicAdventureCandidates,
+            sonicCapabilityState = sonicCapabilityState,
+            onRecheckSonicAnalysis = onRecheckSonicAnalysis
         )
     }
 }
 
 @Composable
-private fun PlaylistEditorDialog(
+internal fun PlaylistEditorDialog(
     initialPlaylist: Playlist?,
     allLibraryTracks: List<Track>,
     onDismiss: () -> Unit,
     onSave: (title: String, description: String, tracks: List<Track>) -> Unit,
     onDirectAddTrack: ((Track) -> Unit)? = null,
     onDirectRemoveTrack: ((String) -> Unit)? = null,
-    onRequestDelete: (() -> Unit)? = null
+    onRequestDelete: (() -> Unit)? = null,
+    pickerState: com.example.model.SonicAdventurePickerState? = null,
+    onOpenPicker: (() -> Unit)? = null,
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    onLoadMoreCandidates: (() -> Unit)? = null
 ) {
     val isEditing = initialPlaylist != null
     val isAi = initialPlaylist?.let { it.isAiGenerated || it.id.startsWith("ai_") } == true
@@ -1332,20 +1610,59 @@ private fun PlaylistEditorDialog(
     }
     var showAddTracksPanel by remember(initialPlaylist?.id) { mutableStateOf(true) }
     var trackSearchQuery by remember { mutableStateOf("") }
+    val addCandidateListState = rememberLazyListState()
 
-    val availableToAdd = remember(allLibraryTracks, editableTracks.toList(), trackSearchQuery) {
-        val existingKeys = editableTracks.map { it.ratingKey.ifBlank { it.id } }.toHashSet()
-        val q = trackSearchQuery.trim()
-        allLibraryTracks.asSequence()
-            .filter { !existingKeys.contains(it.ratingKey.ifBlank { it.id }) }
-            .filter { trk ->
-                q.isBlank() ||
-                    trk.title.contains(q, ignoreCase = true) ||
-                    trk.artist.contains(q, ignoreCase = true) ||
-                    trk.album.contains(q, ignoreCase = true)
+    val isServerBackedPicker = pickerState != null && onSearchQueryChange != null
+
+    LaunchedEffect(initialPlaylist?.id, isServerBackedPicker) {
+        if (isServerBackedPicker) {
+            onOpenPicker?.invoke()
+        }
+    }
+
+    val existingKeys = remember(editableTracks.toList()) {
+        editableTracks.map { it.ratingKey.ifBlank { it.id } }.toHashSet()
+    }
+
+    val availableToAdd = remember(allLibraryTracks, pickerState?.tracks, existingKeys, trackSearchQuery, isServerBackedPicker) {
+        if (isServerBackedPicker && pickerState != null) {
+            pickerState.tracks.filter { !existingKeys.contains(it.ratingKey.ifBlank { it.id }) }
+        } else {
+            val q = trackSearchQuery.trim()
+            allLibraryTracks.asSequence()
+                .filter { !existingKeys.contains(it.ratingKey.ifBlank { it.id }) }
+                .filter { trk ->
+                    q.isBlank() ||
+                        trk.title.contains(q, ignoreCase = true) ||
+                        trk.artist.contains(q, ignoreCase = true) ||
+                        trk.album.contains(q, ignoreCase = true)
+                }
+                .toList()
+        }
+    }
+
+    // Automatic infinite scroll pagination when user nears the bottom of the candidate list
+    LaunchedEffect(
+        addCandidateListState,
+        pickerState?.hasMore,
+        pickerState?.isLoading,
+        pickerState?.isLoadingMore,
+        availableToAdd.size
+    ) {
+        if (!isServerBackedPicker || pickerState == null) return@LaunchedEffect
+        snapshotFlow {
+            val layoutInfo = addCandidateListState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            totalItems > 0 && lastVisible >= (totalItems - 6)
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (pickerState.hasMore && !pickerState.isLoading && !pickerState.isLoadingMore) {
+                    onLoadMoreCandidates?.invoke()
+                }
             }
-            .take(150)
-            .toList()
     }
 
     Dialog(
@@ -1462,7 +1779,7 @@ private fun PlaylistEditorDialog(
                     }
                 }
 
-                AnimatedVisibility(visible = showAddTracksPanel && allLibraryTracks.isNotEmpty()) {
+                AnimatedVisibility(visible = showAddTracksPanel && (isServerBackedPicker || allLibraryTracks.isNotEmpty())) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1472,8 +1789,39 @@ private fun PlaylistEditorDialog(
                     ) {
                         OutlinedTextField(
                             value = trackSearchQuery,
-                            onValueChange = { trackSearchQuery = it },
-                            placeholder = { Text("Search tracks to add...") },
+                            onValueChange = { next ->
+                                trackSearchQuery = next
+                                onSearchQueryChange?.invoke(next)
+                            },
+                            placeholder = {
+                                Text(stringResource(com.example.R.string.playlist_editor_search_placeholder))
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = ZuneTextTertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = if (trackSearchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            trackSearchQuery = ""
+                                            onSearchQueryChange?.invoke("")
+                                        },
+                                        modifier = Modifier.testTag("editor_clear_track_search_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(com.example.R.string.playlist_editor_clear_search_cd),
+                                            tint = ZuneTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = ZuneWhite,
@@ -1485,55 +1833,160 @@ private fun PlaylistEditorDialog(
                                 .fillMaxWidth()
                                 .testTag("editor_add_track_search_input")
                         )
+
+                        if (isServerBackedPicker && pickerState != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val statusText = when {
+                                pickerState.isLoading -> stringResource(com.example.R.string.playlist_editor_searching)
+                                pickerState.totalCount > availableToAdd.size ->
+                                    "Showing ${availableToAdd.size} of ${pickerState.totalCount} matching tracks" +
+                                        if (pickerState.isServerBacked) " • Plex" else ""
+                                else ->
+                                    "${availableToAdd.size} tracks available" +
+                                        if (pickerState.isServerBacked) " • Plex" else ""
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZuneTextTertiary,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("editor_add_track_status_text")
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(6.dp))
                         LazyColumn(
+                            state = addCandidateListState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 140.dp)
+                                .heightIn(max = 165.dp)
+                                .testTag("editor_add_track_candidates_list")
                         ) {
-                            items(
-                                items = availableToAdd,
-                                key = { "add_candidate_${it.ratingKey.ifBlank { it.id }}" }
-                            ) { candidate ->
-                                val key = candidate.ratingKey.ifBlank { candidate.id }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = candidate.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = ZuneWhite,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                            if (isServerBackedPicker && pickerState?.isLoading == true && availableToAdd.isEmpty()) {
+                                item(key = "editor_picker_loading") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = ZuneCyan,
+                                            strokeWidth = 2.dp
                                         )
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = candidate.artist,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ZuneTextTertiary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = stringResource(com.example.R.string.playlist_editor_searching),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = ZuneTextSecondary
                                         )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            if (editableTracks.none { it.ratingKey.ifBlank { it.id } == key }) {
-                                                editableTracks.add(candidate)
-                                                onDirectAddTrack?.invoke(candidate)
-                                            }
-                                        },
+                                }
+                            } else if (availableToAdd.isEmpty()) {
+                                item(key = "editor_picker_empty") {
+                                    Text(
+                                        text = stringResource(com.example.R.string.playlist_editor_no_matches),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ZuneTextTertiary,
+                                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp)
+                                    )
+                                }
+                            } else {
+                                items(
+                                    items = availableToAdd,
+                                    key = { "add_candidate_${it.ratingKey.ifBlank { it.id }}" }
+                                ) { candidate ->
+                                    val key = candidate.ratingKey.ifBlank { candidate.id }
+                                    Row(
                                         modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("editor_add_track_$key")
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Add,
-                                            contentDescription = "Add ${candidate.title}",
-                                            tint = ZuneCyan
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = candidate.title,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ZuneWhite,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (candidate.album.isNotBlank()) {
+                                                    "${candidate.artist} • ${candidate.album}"
+                                                } else {
+                                                    candidate.artist
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ZuneTextTertiary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (editableTracks.none { it.ratingKey.ifBlank { it.id } == key }) {
+                                                    editableTracks.add(candidate)
+                                                    onDirectAddTrack?.invoke(candidate)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("editor_add_track_$key")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Add ${candidate.title}",
+                                                tint = ZuneCyan
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (isServerBackedPicker && pickerState != null) {
+                                    if (pickerState.isLoadingMore) {
+                                        item(key = "editor_picker_loading_more") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    color = ZuneCyan,
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = stringResource(com.example.R.string.playlist_editor_loading_more),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ZuneTextSecondary
+                                                )
+                                            }
+                                        }
+                                    } else if (pickerState.hasMore && onLoadMoreCandidates != null) {
+                                        item(key = "editor_picker_load_more_btn") {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                TextButton(
+                                                    onClick = onLoadMoreCandidates,
+                                                    modifier = Modifier.testTag("editor_load_more_tracks_button")
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(com.example.R.string.playlist_editor_load_more_action),
+                                                        color = ZuneCyan,
+                                                        style = MaterialTheme.typography.labelMedium
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

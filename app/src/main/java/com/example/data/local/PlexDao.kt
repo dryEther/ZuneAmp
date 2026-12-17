@@ -162,6 +162,24 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%' ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun searchAllIndexedTracksDelta(query: String, limit: Int = 100): List<IndexedTrackEntity>
 
+    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchTracksPaged(serverId: String, sectionIds: List<String>, query: String, limit: Int, offset: Int): List<IndexedTrackEntity>
+
+    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchTracksForServerPaged(serverId: String, query: String, limit: Int, offset: Int): List<IndexedTrackEntity>
+
+    @Query("SELECT * FROM indexed_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%' ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchAllIndexedTracksPaged(query: String, limit: Int, offset: Int): List<IndexedTrackEntity>
+
+    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%')")
+    suspend fun countMatchingTracks(serverId: String, sectionIds: List<String>, query: String): Int
+
+    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId = :serverId AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%')")
+    suspend fun countMatchingTracksForServer(serverId: String, query: String): Int
+
+    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%'")
+    suspend fun countAllMatchingTracks(query: String): Int
+
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND UPPER(SUBSTR(title, 1, 1)) >= UPPER(:letter) ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getTracksStartingFromDelta(serverId: String, sectionIds: List<String>, letter: String, limit: Int = 100): List<IndexedTrackEntity>
 
@@ -1648,4 +1666,191 @@ interface PlexDao {
         """
     )
     suspend fun syncListeningHabitsFromRecentlyPlayedCache(nowMs: Long = System.currentTimeMillis())
+
+    // --- Offline Playlist Caching & Bidirectional Plex Sync (Room v11) ---
+    @Query("SELECT * FROM cached_playlists WHERE isDeletedLocally = 0 ORDER BY updatedAtMs DESC")
+    fun getVisiblePlaylistsFlow(): Flow<List<CachedPlaylistEntity>>
+
+    @Query("SELECT * FROM cached_playlists WHERE isDeletedLocally = 0 AND (serverId = :serverId OR serverId = '') ORDER BY updatedAtMs DESC")
+    fun getVisiblePlaylistsForServerFlow(serverId: String): Flow<List<CachedPlaylistEntity>>
+
+    @Query("SELECT * FROM cached_playlists WHERE isDeletedLocally = 0 AND (serverId = :serverId OR serverId = '') ORDER BY updatedAtMs DESC")
+    suspend fun getVisiblePlaylistsForServer(serverId: String): List<CachedPlaylistEntity>
+
+    @Query("SELECT * FROM cached_playlists ORDER BY updatedAtMs DESC")
+    suspend fun getAllCachedPlaylists(): List<CachedPlaylistEntity>
+
+    @Query("SELECT * FROM cached_playlists WHERE id = :playlistId LIMIT 1")
+    suspend fun getCachedPlaylistById(playlistId: String): CachedPlaylistEntity?
+
+    @Query("SELECT * FROM cached_playlists WHERE serverId = :serverId AND plexRatingKey = :plexRatingKey LIMIT 1")
+    suspend fun getCachedPlaylistByPlexKey(serverId: String, plexRatingKey: String): CachedPlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedPlaylist(playlist: CachedPlaylistEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedPlaylists(playlists: List<CachedPlaylistEntity>)
+
+    @Query("UPDATE cached_playlists SET isDeletedLocally = 1, updatedAtMs = :updatedAtMs WHERE id = :playlistId")
+    suspend fun markCachedPlaylistDeletedLocally(playlistId: String, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM cached_playlists WHERE id = :playlistId")
+    suspend fun deleteCachedPlaylistById(playlistId: String)
+
+    @Query("SELECT * FROM cached_playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
+    fun getPlaylistTracksFlow(playlistId: String): Flow<List<CachedPlaylistTrackEntity>>
+
+    @Query("SELECT * FROM cached_playlist_tracks ORDER BY playlistId ASC, position ASC")
+    fun getAllPlaylistTracksFlow(): Flow<List<CachedPlaylistTrackEntity>>
+
+    @Query("SELECT * FROM cached_playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getPlaylistTracks(playlistId: String): List<CachedPlaylistTrackEntity>
+
+    @Query("SELECT * FROM cached_playlist_tracks WHERE trackRatingKey = :ratingKey ORDER BY cachedAtMs DESC LIMIT 1")
+    suspend fun getPlaylistTrackMetadataByRatingKey(ratingKey: String): CachedPlaylistTrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylistTracks(tracks: List<CachedPlaylistTrackEntity>)
+
+    @Query("DELETE FROM cached_playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deletePlaylistTracks(playlistId: String)
+
+    @Query("UPDATE cached_playlist_tracks SET userRating = :userRating, isFavorite = :isFavorite WHERE trackRatingKey = :ratingKey")
+    suspend fun updateCachedPlaylistTrackRating(ratingKey: String, userRating: Float, isFavorite: Boolean)
+
+    @Transaction
+    suspend fun upsertPlaylistWithTracks(
+        playlist: CachedPlaylistEntity,
+        tracks: List<CachedPlaylistTrackEntity>
+    ) {
+        upsertCachedPlaylist(playlist)
+        deletePlaylistTracks(playlist.id)
+        if (tracks.isNotEmpty()) {
+            insertPlaylistTracks(tracks)
+        }
+    }
+
+    @Transaction
+    suspend fun deletePlaylistAndTracks(playlistId: String) {
+        deletePlaylistTracks(playlistId)
+        deleteCachedPlaylistById(playlistId)
+    }
+
+    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND ratingKey IN (:ratingKeys)")
+    suspend fun getIndexedTracksByKeys(serverId: String, ratingKeys: List<String>): List<IndexedTrackEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueuePlaylistMutation(mutation: PendingPlaylistMutationEntity): Long
+
+    @Query("SELECT * FROM pending_playlist_mutations WHERE serverId = :serverId AND isFailed = 0 ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getPendingPlaylistMutationsForServer(serverId: String): List<PendingPlaylistMutationEntity>
+
+    @Query("SELECT * FROM pending_playlist_mutations WHERE serverId = :serverId ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getAllPlaylistMutationsForServer(serverId: String): List<PendingPlaylistMutationEntity>
+
+    @Query("SELECT * FROM pending_playlist_mutations WHERE playlistId = :playlistId ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getPlaylistMutationsForPlaylist(playlistId: String): List<PendingPlaylistMutationEntity>
+
+    @Query("SELECT * FROM pending_playlist_mutations ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getAllPendingPlaylistMutations(): List<PendingPlaylistMutationEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_playlist_mutations WHERE isFailed = 0")
+    fun getPendingPlaylistMutationCountFlow(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending_playlist_mutations WHERE isFailed = 0")
+    suspend fun getPendingPlaylistMutationCount(): Int
+
+    @Query("SELECT COUNT(*) FROM pending_playlist_mutations WHERE isFailed = 1")
+    fun getFailedPlaylistMutationCountFlow(): Flow<Int>
+
+    @Query("DELETE FROM pending_playlist_mutations WHERE id = :id")
+    suspend fun deletePendingPlaylistMutation(id: Long)
+
+    @Query("DELETE FROM pending_playlist_mutations WHERE playlistId = :playlistId")
+    suspend fun deletePendingPlaylistMutationsForPlaylist(playlistId: String)
+
+    @Query("UPDATE pending_playlist_mutations SET plexRatingKey = :plexRatingKey WHERE playlistId = :playlistId")
+    suspend fun updatePendingPlaylistMutationPlexKey(playlistId: String, plexRatingKey: String)
+
+    @Query("UPDATE pending_playlist_mutations SET retryCount = retryCount + 1 WHERE id = :id")
+    suspend fun incrementPendingPlaylistMutationRetry(id: Long)
+
+    @Query(
+        """
+        UPDATE pending_playlist_mutations
+        SET retryCount = :retryCount, lastError = :lastError, isFailed = :isFailed
+        WHERE id = :id
+        """
+    )
+    suspend fun recordPendingPlaylistMutationFailure(
+        id: Long,
+        retryCount: Int,
+        lastError: String,
+        isFailed: Boolean
+    )
+
+    @Query(
+        """
+        UPDATE pending_playlist_mutations
+        SET retryCount = 0, lastError = '', isFailed = 0
+        WHERE playlistId = :playlistId
+        """
+    )
+    suspend fun resetFailedMutationsForPlaylist(playlistId: String)
+
+    @Query(
+        """
+        UPDATE cached_playlists
+        SET syncState = :syncState, syncErrorMessage = :syncErrorMessage, updatedAtMs = :updatedAtMs
+        WHERE id = :playlistId
+        """
+    )
+    suspend fun updateCachedPlaylistSyncStatus(
+        playlistId: String,
+        syncState: String,
+        syncErrorMessage: String,
+        updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    @Query("SELECT * FROM cached_playlists WHERE serverId = :serverId")
+    suspend fun getCachedPlaylistsForServer(serverId: String): List<CachedPlaylistEntity>
+
+    @Query("SELECT * FROM cached_playlist_tracks WHERE serverId = :serverId")
+    suspend fun getCachedPlaylistTracksForServer(serverId: String): List<CachedPlaylistTrackEntity>
+
+    @Query("UPDATE cached_playlists SET thumbUrl = :thumbUrl WHERE id = :playlistId")
+    suspend fun updateCachedPlaylistThumbUrl(playlistId: String, thumbUrl: String)
+
+    @Query(
+        """
+        UPDATE cached_playlist_tracks
+        SET streamUrl = :streamUrl, thumbUrl = :thumbUrl, artistThumbUrl = :artistThumbUrl
+        WHERE playlistId = :playlistId AND position = :position
+        """
+    )
+    suspend fun updateCachedPlaylistTrackUrls(
+        playlistId: String,
+        position: Int,
+        streamUrl: String,
+        thumbUrl: String,
+        artistThumbUrl: String
+    )
+
+    @Query("DELETE FROM cached_playlist_tracks WHERE serverId = :serverId")
+    suspend fun clearCachedPlaylistTracksForServer(serverId: String)
+
+    @Query("DELETE FROM cached_playlists WHERE serverId = :serverId")
+    suspend fun clearCachedPlaylistsForServer(serverId: String)
+
+    @Query("DELETE FROM pending_playlist_mutations WHERE serverId = :serverId")
+    suspend fun clearPendingPlaylistMutationsForServer(serverId: String)
+
+    @Transaction
+    suspend fun clearPlaylistsForServer(serverId: String) {
+        if (serverId.isBlank()) return
+        clearPendingPlaylistMutationsForServer(serverId)
+        clearCachedPlaylistTracksForServer(serverId)
+        clearCachedPlaylistsForServer(serverId)
+    }
 }

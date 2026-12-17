@@ -364,6 +364,7 @@ class MusicLibraryRepository(
     suspend fun deleteServer(serverId: String) = withContext(Dispatchers.IO) {
         if (serverId.isBlank()) return@withContext
         clearCacheForServer(serverId)
+        plexDao.clearPlaylistsForServer(serverId)
         plexDao.deleteServer(serverId)
     }
 }

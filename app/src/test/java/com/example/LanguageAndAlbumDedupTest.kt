@@ -166,14 +166,6 @@ class LanguageAndAlbumDedupTest {
         assertEquals("h1", smartResult.orderedQueue.first().id)
         assertEquals(listOf("hi", "hi", "hi"), smartResult.orderedQueue.take(3).map { it.languageCode })
 
-        // Guest DJ Stretch anchored on Hindi should also keep Hindi wave together
-        val stretchResult = SmartShuffleEngine.applyDjMode(
-            mode = DjMode.DJ_STRETCH,
-            tracks = mixedCatalog,
-            anchorTrack = mixedCatalog.first()
-        )
-        assertEquals(listOf("hi", "hi", "hi"), stretchResult.orderedQueue.take(3).map { it.languageCode })
-
         // AI Playlist explicitly requesting Hindi should surface Hindi tracks at top
         val aiResult = LibraryDistributionPromptEngine.generateDynamicPlaylistFromPrompt(
             userQuery = "Late night Hindi chill",

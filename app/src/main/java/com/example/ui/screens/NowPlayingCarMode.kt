@@ -431,6 +431,7 @@ internal fun NowPlayingCarModeOverlay(
                             isFavorite = track.isFavorite,
                             shuffle = playbackState.shuffle,
                             djMode = playbackState.djMode,
+                            isGuestDjEnabled = playbackState.isGuestDjEnabled,
                             skinMode = playbackSettings.activeSkinMode,
                             accentPrimary = accentPrimary,
                             onToggleFavorite = { onToggleFavorite(track) },
@@ -505,6 +506,7 @@ internal fun NowPlayingCarModeOverlay(
                         isFavorite = track.isFavorite,
                         shuffle = playbackState.shuffle,
                         djMode = playbackState.djMode,
+                        isGuestDjEnabled = playbackState.isGuestDjEnabled,
                         skinMode = playbackSettings.activeSkinMode,
                         accentPrimary = accentPrimary,
                         onToggleFavorite = { onToggleFavorite(track) },
@@ -1098,6 +1100,7 @@ private fun CarModeUtilityPillRow(
     isFavorite: Boolean,
     shuffle: Boolean,
     djMode: DjMode,
+    isGuestDjEnabled: Boolean,
     skinMode: AppSkinMode,
     accentPrimary: Color,
     onToggleFavorite: () -> Unit,
@@ -1132,8 +1135,13 @@ private fun CarModeUtilityPillRow(
         )
         CarUtilityCapsule(
             icon = Icons.Default.AutoAwesome,
-            label = if (djMode != DjMode.OFF) djMode.displayShortLabel(skinMode) else stringResource(R.string.now_playing_car_dj_label),
-            active = djMode != DjMode.OFF,
+            label = if (isGuestDjEnabled && djMode != DjMode.OFF) {
+                djMode.displayShortLabel(skinMode)
+            } else {
+                stringResource(R.string.now_playing_car_dj_label)
+            },
+            active = isGuestDjEnabled && djMode != DjMode.OFF,
+            enabled = isGuestDjEnabled,
             activeColor = ZuneCyan,
             onClick = onCycleDjMode,
             modifier = Modifier
@@ -1160,19 +1168,20 @@ private fun CarUtilityCapsule(
     active: Boolean,
     activeColor: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     Surface(
-        color = if (active) activeColor.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
+        color = if (active && enabled) activeColor.copy(alpha = 0.20f) else Color.White.copy(alpha = if (enabled) 0.06f else 0.03f),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
             width = 1.dp,
-            color = if (active) activeColor.copy(alpha = 0.68f) else Color.White.copy(alpha = 0.12f)
+            color = if (active && enabled) activeColor.copy(alpha = 0.68f) else Color.White.copy(alpha = if (enabled) 0.12f else 0.06f)
         ),
         modifier = modifier
             .height(50.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Row(
             modifier = Modifier
@@ -1184,14 +1193,22 @@ private fun CarUtilityCapsule(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) activeColor else ZuneWhite.copy(alpha = 0.78f),
+                tint = when {
+                    !enabled -> ZuneTextSecondary.copy(alpha = 0.40f)
+                    active -> activeColor
+                    else -> ZuneWhite.copy(alpha = 0.78f)
+                },
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (active) ZuneWhite else ZuneTextSecondary,
+                color = when {
+                    !enabled -> ZuneTextSecondary.copy(alpha = 0.45f)
+                    active -> ZuneWhite
+                    else -> ZuneTextSecondary
+                },
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

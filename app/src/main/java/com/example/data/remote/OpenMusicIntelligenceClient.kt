@@ -55,7 +55,7 @@ class OpenMusicIntelligenceClient(
         Context.MODE_PRIVATE
     )
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = ZuneHttpClientProvider.publicHttpsClientBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS)

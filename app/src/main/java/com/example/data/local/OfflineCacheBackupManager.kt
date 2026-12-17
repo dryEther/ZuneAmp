@@ -45,9 +45,11 @@ class OfflineCacheBackupManager(private val context: Context) {
                 val albums = dao.getAllIndexedAlbumsDelta(limit = 1000, offset = 0)
                 val artists = dao.getAllIndexedArtistsDelta(limit = 1000, offset = 0)
                 val tracks = dao.getAllIndexedTracksDelta(limit = 2500, offset = 0)
+                val playlists = dao.getAllCachedPlaylists().filterNot { it.isDeletedLocally }
+                val playlistTracks = playlists.flatMap { pl -> dao.getPlaylistTracks(pl.id) }
 
                 // Don't overwrite a non-empty backup with a completely empty database
-                if (recentlyPlayed.isEmpty() && favorites.isEmpty() && tracks.isEmpty() && backupFile.exists() && backupFile.length() > 256L) {
+                if (recentlyPlayed.isEmpty() && favorites.isEmpty() && tracks.isEmpty() && playlists.isEmpty() && backupFile.exists() && backupFile.length() > 256L) {
                     return@runCatching
                 }
 
@@ -62,7 +64,9 @@ class OfflineCacheBackupManager(private val context: Context) {
                                 pins = pins,
                                 albums = albums,
                                 artists = artists,
-                                tracks = tracks
+                                tracks = tracks,
+                                playlists = playlists,
+                                playlistTracks = playlistTracks
                             )
                         }
                     }
@@ -97,9 +101,10 @@ class OfflineCacheBackupManager(private val context: Context) {
             val existingTrackCount = runCatching { dao.getTotalIndexedTracksCount() }.getOrDefault(0)
             val existingFavCount = runCatching { dao.getFavoriteRatingKeys().size }.getOrDefault(0)
             val existingHabitsCount = runCatching { dao.getAllListeningHabits().size }.getOrDefault(0)
+            val existingPlaylistsCount = runCatching { dao.getAllCachedPlaylists().size }.getOrDefault(0)
 
             // If primary tables are already populated, just make sure orphaned serverIds are consolidated
-            if (existingCacheCount > 0 && existingTrackCount > 0) {
+            if (existingCacheCount > 0 && existingTrackCount > 0 && existingPlaylistsCount > 0) {
                 if (!activeServerId.isNullOrBlank()) {
                     runCatching { dao.consolidateOrphanedLibraryToServer(activeServerId) }
                 }
@@ -117,7 +122,8 @@ class OfflineCacheBackupManager(private val context: Context) {
                                 restoreCache = existingCacheCount == 0,
                                 restoreFavorites = existingFavCount == 0,
                                 restoreHabits = existingHabitsCount == 0,
-                                restoreCatalog = existingTrackCount == 0
+                                restoreCatalog = existingTrackCount == 0,
+                                restorePlaylists = existingPlaylistsCount == 0
                             )
                         }
                     }
@@ -138,10 +144,12 @@ class OfflineCacheBackupManager(private val context: Context) {
         pins: List<PinnedItemEntity>,
         albums: List<IndexedAlbumEntity>,
         artists: List<IndexedArtistEntity>,
-        tracks: List<IndexedTrackEntity>
+        tracks: List<IndexedTrackEntity>,
+        playlists: List<CachedPlaylistEntity>,
+        playlistTracks: List<CachedPlaylistTrackEntity>
     ) {
         beginObject()
-        name("version").value(1)
+        name("version").value(2)
         name("savedAt").value(System.currentTimeMillis())
 
         name("servers")
@@ -151,7 +159,8 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("id").value(s.id)
             name("name").value(s.name)
             name("serverUrl").value(s.serverUrl)
-            name("token").value(s.token)
+            // Never persist plaintext Plex auth tokens in offline cache snapshot JSON.
+            name("token").value("")
             name("isActive").value(s.isActive)
             name("selectedSectionIds").value(s.selectedSectionIds)
             name("availableSectionsJson").value(s.availableSectionsJson)
@@ -174,9 +183,9 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("artist").value(c.artist)
             name("album").value(c.album)
             name("durationMs").value(c.durationMs)
-            name("streamUrl").value(c.streamUrl)
-            name("thumbUrl").value(c.thumbUrl)
-            name("artistThumbUrl").value(c.artistThumbUrl)
+            name("streamUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(c.streamUrl))
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(c.thumbUrl))
+            name("artistThumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(c.artistThumbUrl))
             name("year").value(c.year)
             name("genre").value(c.genre)
             name("bitrate").value(c.bitrate)
@@ -206,9 +215,9 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("artist").value(f.artist)
             name("album").value(f.album)
             name("durationMs").value(f.durationMs)
-            name("streamUrl").value(f.streamUrl)
-            name("thumbUrl").value(f.thumbUrl)
-            name("artistThumbUrl").value(f.artistThumbUrl)
+            name("streamUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(f.streamUrl))
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(f.thumbUrl))
+            name("artistThumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(f.artistThumbUrl))
             name("addedAt").value(f.addedAt)
             endObject()
         }
@@ -241,7 +250,7 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("itemType").value(p.itemType)
             name("title").value(p.title)
             name("subtitle").value(p.subtitle)
-            name("thumbUrl").value(p.thumbUrl)
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(p.thumbUrl))
             name("colorHex").value(p.colorHex)
             name("pinnedAt").value(p.pinnedAt)
             endObject()
@@ -258,7 +267,7 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("title").value(a.title)
             name("artist").value(a.artist)
             name("year").value(a.year)
-            name("thumbUrl").value(a.thumbUrl)
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(a.thumbUrl))
             name("trackCount").value(a.trackCount)
             name("genre").value(a.genre)
             name("addedAt").value(a.addedAt)
@@ -275,7 +284,7 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("ratingKey").value(ar.ratingKey)
             name("sectionId").value(ar.sectionId)
             name("name").value(ar.name)
-            name("thumbUrl").value(ar.thumbUrl)
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(ar.thumbUrl))
             name("bio").value(ar.bio)
             name("albumCount").value(ar.albumCount)
             name("trackCount").value(ar.trackCount)
@@ -295,9 +304,9 @@ class OfflineCacheBackupManager(private val context: Context) {
             name("artist").value(t.artist)
             name("album").value(t.album)
             name("durationMs").value(t.durationMs)
-            name("streamUrl").value(t.streamUrl)
-            name("thumbUrl").value(t.thumbUrl)
-            name("artistThumbUrl").value(t.artistThumbUrl)
+            name("streamUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.streamUrl))
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.thumbUrl))
+            name("artistThumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.artistThumbUrl))
             name("year").value(t.year)
             name("genre").value(t.genre)
             name("bitrate").value(t.bitrate)
@@ -317,6 +326,63 @@ class OfflineCacheBackupManager(private val context: Context) {
         }
         endArray()
 
+        name("cachedPlaylists")
+        beginArray()
+        for (pl in playlists) {
+            beginObject()
+            name("id").value(pl.id)
+            name("serverId").value(pl.serverId)
+            name("plexRatingKey").value(pl.plexRatingKey)
+            name("title").value(pl.title)
+            name("description").value(pl.description)
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(pl.thumbUrl))
+            name("trackCount").value(pl.trackCount)
+            name("durationTotalMs").value(pl.durationTotalMs)
+            name("isAiGenerated").value(pl.isAiGenerated)
+            name("isSystemPlaylist").value(pl.isSystemPlaylist)
+            name("isSmartPlexPlaylist").value(pl.isSmartPlexPlaylist)
+            name("aiPrompt").value(pl.aiPrompt)
+            name("aiProviderLabel").value(pl.aiProviderLabel)
+            name("updatedAtMs").value(pl.updatedAtMs)
+            name("lastSyncedAtMs").value(pl.lastSyncedAtMs)
+            name("syncState").value(pl.syncState)
+            endObject()
+        }
+        endArray()
+
+        name("cachedPlaylistTracks")
+        beginArray()
+        for (pt in playlistTracks) {
+            beginObject()
+            name("playlistId").value(pt.playlistId)
+            name("position").value(pt.position)
+            name("trackRatingKey").value(pt.trackRatingKey)
+            name("plexPlaylistItemId").value(pt.plexPlaylistItemId)
+            name("serverId").value(pt.serverId)
+            name("parentRatingKey").value(pt.parentRatingKey)
+            name("title").value(pt.title)
+            name("artist").value(pt.artist)
+            name("album").value(pt.album)
+            name("durationMs").value(pt.durationMs)
+            name("streamUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(pt.streamUrl))
+            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(pt.thumbUrl))
+            name("artistThumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(pt.artistThumbUrl))
+            name("year").value(pt.year)
+            name("genre").value(pt.genre)
+            name("bitrate").value(pt.bitrate)
+            name("format").value(pt.format)
+            name("trackIndex").value(pt.trackIndex)
+            name("isFavorite").value(pt.isFavorite)
+            name("userRating").value(pt.userRating.toDouble())
+            name("lyrics").value(pt.lyrics)
+            name("addedAt").value(pt.addedAt)
+            name("lastViewedAt").value(pt.lastViewedAt)
+            name("viewCount").value(pt.viewCount)
+            name("cachedAtMs").value(pt.cachedAtMs)
+            endObject()
+        }
+        endArray()
+
         endObject()
     }
 
@@ -326,7 +392,8 @@ class OfflineCacheBackupManager(private val context: Context) {
         restoreCache: Boolean,
         restoreFavorites: Boolean,
         restoreHabits: Boolean,
-        restoreCatalog: Boolean
+        restoreCatalog: Boolean,
+        restorePlaylists: Boolean
     ): Boolean {
         if (peek() != JsonToken.BEGIN_OBJECT) return false
         var restoredAny = false
@@ -336,12 +403,18 @@ class OfflineCacheBackupManager(private val context: Context) {
                 "servers" -> {
                     val existingServers = dao.getAllServers()
                     if (existingServers.isEmpty() && peek() == JsonToken.BEGIN_ARRAY) {
+                        val storedTokensById = runCatching {
+                            PlexServerStorage(context).getAllServers().associate { it.id to it.token }
+                        }.getOrDefault(emptyMap())
                         beginArray()
                         while (hasNext()) {
                             val s = readServerEntity()
                             if (s != null) {
-                                dao.upsertServer(s)
-                                restoredAny = true
+                                val resolvedToken = s.token.ifBlank { storedTokensById[s.id].orEmpty() }
+                                if (resolvedToken.isNotBlank()) {
+                                    dao.upsertServer(s.copy(token = resolvedToken))
+                                    restoredAny = true
+                                }
                             }
                         }
                         endArray()
@@ -495,6 +568,47 @@ class OfflineCacheBackupManager(private val context: Context) {
                         endArray()
                         if (batch.isNotEmpty()) {
                             dao.upsertIndexedTracks(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "cachedPlaylists" -> {
+                    if (restorePlaylists && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<CachedPlaylistEntity>(32)
+                        beginArray()
+                        while (hasNext()) {
+                            val pl = readCachedPlaylistEntity(activeServerId)
+                            if (pl != null) batch.add(pl)
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.upsertCachedPlaylists(batch)
+                            restoredAny = true
+                        }
+                    } else {
+                        skipValue()
+                    }
+                }
+                "cachedPlaylistTracks" -> {
+                    if (restorePlaylists && peek() == JsonToken.BEGIN_ARRAY) {
+                        val batch = ArrayList<CachedPlaylistTrackEntity>(200)
+                        beginArray()
+                        while (hasNext()) {
+                            val pt = readCachedPlaylistTrackEntity(activeServerId)
+                            if (pt != null) {
+                                batch.add(pt)
+                                if (batch.size >= 250) {
+                                    dao.insertPlaylistTracks(batch)
+                                    batch.clear()
+                                    restoredAny = true
+                                }
+                            }
+                        }
+                        endArray()
+                        if (batch.isNotEmpty()) {
+                            dao.insertPlaylistTracks(batch)
                             restoredAny = true
                         }
                     } else {
@@ -973,6 +1087,179 @@ class OfflineCacheBackupManager(private val context: Context) {
             filePath = filePath,
             languageCode = languageCode
         )
+    }
+
+    private fun JsonReader.readCachedPlaylistEntity(activeServerId: String?): CachedPlaylistEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var id = ""
+        var serverId = activeServerId ?: ""
+        var plexRatingKey = ""
+        var title = ""
+        var description = ""
+        var thumbUrl = ""
+        var trackCount = 0
+        var durationTotalMs = 0L
+        var isAiGenerated = false
+        var isSystemPlaylist = false
+        var isSmartPlexPlaylist = false
+        var aiPrompt = ""
+        var aiProviderLabel = ""
+        var updatedAtMs = 0L
+        var lastSyncedAtMs = 0L
+        var syncState = com.example.model.Playlist.SYNC_STATE_SYNCED
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "id" -> id = nextStringOrDefault("")
+                "serverId" -> serverId = nextStringOrDefault(serverId)
+                "plexRatingKey" -> plexRatingKey = nextStringOrDefault("")
+                "title" -> title = nextStringOrDefault("")
+                "description" -> description = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "trackCount" -> trackCount = nextIntOrDefault(0)
+                "durationTotalMs" -> durationTotalMs = nextLongOrDefault(0L)
+                "isAiGenerated" -> isAiGenerated = nextBooleanOrDefault(false)
+                "isSystemPlaylist" -> isSystemPlaylist = nextBooleanOrDefault(false)
+                "isSmartPlexPlaylist" -> isSmartPlexPlaylist = nextBooleanOrDefault(false)
+                "aiPrompt" -> aiPrompt = nextStringOrDefault("")
+                "aiProviderLabel" -> aiProviderLabel = nextStringOrDefault("")
+                "updatedAtMs" -> updatedAtMs = nextLongOrDefault(0L)
+                "lastSyncedAtMs" -> lastSyncedAtMs = nextLongOrDefault(0L)
+                "syncState" -> syncState = nextStringOrDefault(com.example.model.Playlist.SYNC_STATE_SYNCED)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (id.isBlank()) return null
+        return CachedPlaylistEntity(
+            id = id,
+            serverId = serverId.ifBlank { activeServerId.orEmpty() },
+            plexRatingKey = plexRatingKey,
+            title = title.ifBlank { "Untitled Playlist" },
+            description = description,
+            thumbUrl = thumbUrl,
+            trackCount = trackCount,
+            durationTotalMs = durationTotalMs,
+            isAiGenerated = isAiGenerated,
+            isSystemPlaylist = isSystemPlaylist,
+            isSmartPlexPlaylist = isSmartPlexPlaylist,
+            aiPrompt = aiPrompt,
+            aiProviderLabel = aiProviderLabel,
+            updatedAtMs = updatedAtMs,
+            lastSyncedAtMs = lastSyncedAtMs,
+            syncState = syncState,
+            isDeletedLocally = false
+        )
+    }
+
+    private fun JsonReader.readCachedPlaylistTrackEntity(activeServerId: String?): CachedPlaylistTrackEntity? {
+        if (peek() != JsonToken.BEGIN_OBJECT) {
+            skipValue()
+            return null
+        }
+        var playlistId = ""
+        var position = 0
+        var trackRatingKey = ""
+        var plexPlaylistItemId = ""
+        var serverId = activeServerId ?: ""
+        var parentRatingKey = ""
+        var title = ""
+        var artist = ""
+        var album = ""
+        var durationMs = 0L
+        var streamUrl = ""
+        var thumbUrl = ""
+        var artistThumbUrl = ""
+        var year = 0
+        var genre = "Music"
+        var bitrate = ""
+        var format = ""
+        var trackIndex = 1
+        var isFavorite = false
+        var userRating = 0f
+        var lyrics = ""
+        var addedAt = 0L
+        var lastViewedAt = 0L
+        var viewCount = 0
+        var cachedAtMs = System.currentTimeMillis()
+        beginObject()
+        while (hasNext()) {
+            when (nextName()) {
+                "playlistId" -> playlistId = nextStringOrDefault("")
+                "position" -> position = nextIntOrDefault(0)
+                "trackRatingKey" -> trackRatingKey = nextStringOrDefault("")
+                "plexPlaylistItemId" -> plexPlaylistItemId = nextStringOrDefault("")
+                "serverId" -> serverId = nextStringOrDefault(serverId)
+                "parentRatingKey" -> parentRatingKey = nextStringOrDefault("")
+                "title" -> title = nextStringOrDefault("")
+                "artist" -> artist = nextStringOrDefault("")
+                "album" -> album = nextStringOrDefault("")
+                "durationMs" -> durationMs = nextLongOrDefault(0L)
+                "streamUrl" -> streamUrl = nextStringOrDefault("")
+                "thumbUrl" -> thumbUrl = nextStringOrDefault("")
+                "artistThumbUrl" -> artistThumbUrl = nextStringOrDefault("")
+                "year" -> year = nextIntOrDefault(0)
+                "genre" -> genre = nextStringOrDefault("Music")
+                "bitrate" -> bitrate = nextStringOrDefault("")
+                "format" -> format = nextStringOrDefault("")
+                "trackIndex" -> trackIndex = nextIntOrDefault(1)
+                "isFavorite" -> isFavorite = nextBooleanOrDefault(false)
+                "userRating" -> userRating = nextDoubleOrDefault(0.0).toFloat()
+                "lyrics" -> lyrics = nextStringOrDefault("")
+                "addedAt" -> addedAt = nextLongOrDefault(0L)
+                "lastViewedAt" -> lastViewedAt = nextLongOrDefault(0L)
+                "viewCount" -> viewCount = nextIntOrDefault(0)
+                "cachedAtMs" -> cachedAtMs = nextLongOrDefault(cachedAtMs)
+                else -> skipValue()
+            }
+        }
+        endObject()
+        if (playlistId.isBlank() || trackRatingKey.isBlank()) return null
+        return CachedPlaylistTrackEntity(
+            playlistId = playlistId,
+            position = position,
+            trackRatingKey = trackRatingKey,
+            plexPlaylistItemId = plexPlaylistItemId,
+            serverId = serverId.ifBlank { activeServerId.orEmpty() },
+            parentRatingKey = parentRatingKey,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            streamUrl = streamUrl,
+            thumbUrl = thumbUrl,
+            artistThumbUrl = artistThumbUrl,
+            year = year,
+            genre = genre,
+            bitrate = bitrate,
+            format = format,
+            trackIndex = trackIndex,
+            isFavorite = isFavorite,
+            userRating = userRating,
+            lyrics = lyrics,
+            addedAt = addedAt,
+            lastViewedAt = lastViewedAt,
+            viewCount = viewCount,
+            cachedAtMs = cachedAtMs
+        )
+    }
+
+    private fun JsonReader.nextDoubleOrDefault(default: Double): Double {
+        return when (peek()) {
+            JsonToken.NUMBER -> runCatching { nextDouble() }.getOrDefault(default)
+            JsonToken.STRING -> nextString().toDoubleOrNull() ?: default
+            JsonToken.NULL -> {
+                nextNull()
+                default
+            }
+            else -> {
+                skipValue()
+                default
+            }
+        }
     }
 
     private fun JsonReader.nextStringOrDefault(default: String): String {

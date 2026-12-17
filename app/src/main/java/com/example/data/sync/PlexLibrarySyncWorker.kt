@@ -688,6 +688,17 @@ class PlexLibrarySyncWorker(
                         dao.pruneUnplayedVisitedTracksFromMetadataCache()
                         dao.syncListeningHabitsFromRecentlyPlayedCache(completedAt)
 
+                        runCatching {
+                            val playlistSyncRepo = com.example.data.repository.PlaylistSyncRepository(
+                                dao = dao,
+                                plexClient = plexClient,
+                                offlineMetadataRepository = com.example.data.repository.OfflineMetadataCacheRepository(
+                                    plexDao = dao
+                                )
+                            )
+                            playlistSyncRepo.syncPlaylistsWithPlex(serverId, serverUrl, token)
+                        }
+
                         dao.updateServerLastSynced(serverId, completedAt)
                         serverStorage.updateLastSynced(serverId, completedAt)
 
@@ -998,6 +1009,17 @@ class PlexLibrarySyncWorker(
                 dao.syncTopIndexedTracksIntoMetadataCache(serverId, completedAt)
                 dao.pruneUnplayedVisitedTracksFromMetadataCache()
                 dao.syncListeningHabitsFromRecentlyPlayedCache(completedAt)
+
+                runCatching {
+                    val playlistSyncRepo = com.example.data.repository.PlaylistSyncRepository(
+                        dao = dao,
+                        plexClient = plexClient,
+                        offlineMetadataRepository = com.example.data.repository.OfflineMetadataCacheRepository(
+                            plexDao = dao
+                        )
+                    )
+                    playlistSyncRepo.syncPlaylistsWithPlex(serverId, serverUrl, token)
+                }
 
                 dao.updateServerLastSynced(serverId, completedAt)
                 serverStorage.updateLastSynced(serverId, completedAt)

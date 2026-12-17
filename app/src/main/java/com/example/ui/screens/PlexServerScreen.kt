@@ -157,6 +157,9 @@ fun PlexServerScreen(
     savedDeviceAudioProfiles: List<com.example.model.DeviceAudioProfile> = emptyList(),
     onDeleteDeviceAudioProfile: (String) -> Unit = {},
     onClearAllDeviceAudioProfiles: () -> Unit = {},
+    plexDeviceName: String = "",
+    onUpdatePlexDeviceName: ((String) -> Unit)? = null,
+    onRegeneratePlexDeviceName: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -473,7 +476,10 @@ fun PlexServerScreen(
                         onDeltaSyncLibrary = onDeltaSyncLibrary,
                         onToggleBackgroundSync = onToggleBackgroundSync,
                         onStartPinFlow = onStartPinFlow,
-                        onCancelPinFlow = onCancelPinFlow
+                        onCancelPinFlow = onCancelPinFlow,
+                        plexDeviceName = plexDeviceName,
+                        onUpdatePlexDeviceName = onUpdatePlexDeviceName,
+                        onRegeneratePlexDeviceName = onRegeneratePlexDeviceName
                     )
                 }
             }

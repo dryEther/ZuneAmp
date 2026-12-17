@@ -32,8 +32,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
-        android:largeHeap="true"
-        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.MyApplication">
         <activity
             android:name=".MainActivity"
@@ -54,6 +53,12 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
+        <provider
+            android:name=".data.player.MediaArtworkProxyProvider"
+            android:authorities="${applicationId}.mediaartwork"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".data.player.ZuneMediaSessionService"
             android:exported="true"
@@ -66,7 +71,7 @@
 
         <receiver
             android:name=".data.player.MediaNotificationActionReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
                 <action android:name="android.media.AUDIO_BECOMING_NOISY" />

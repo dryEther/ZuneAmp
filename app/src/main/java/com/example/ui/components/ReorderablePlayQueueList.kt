@@ -318,9 +318,7 @@ fun ReorderablePlayQueueList(
                 } else {
                     IconButton(
                         onClick = { onRemoveQueueItem(idx) },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("queue_remove_item_$idx")
+                        modifier = Modifier.testTag("queue_remove_item_$idx")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,

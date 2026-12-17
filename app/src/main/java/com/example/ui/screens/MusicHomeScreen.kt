@@ -132,6 +132,7 @@ fun MusicHomeScreen(
     onSelectArtist: (Artist) -> Unit,
     onUnpin: (String) -> Unit,
     activeDjMode: com.example.model.DjMode = com.example.model.DjMode.OFF,
+    isGuestDjEnabled: Boolean = false,
     onSelectDjMode: ((com.example.model.DjMode) -> Unit)? = null,
     selectedAtmosphere: AtmosphereType = AtmosphereType.NONE,
     onSelectAtmosphere: ((AtmosphereType) -> Unit)? = null,
@@ -368,7 +369,9 @@ fun MusicHomeScreen(
                     onToggleOfflineBrowse = onToggleOfflineBrowse,
                     onSelectAtmosphere = onSelectAtmosphere,
                     onLaunchSandwalk = {
-                        onSelectDjMode?.invoke(com.example.model.DjMode.DJ_STRETCH)
+                        if (isGuestDjEnabled) {
+                            onSelectDjMode?.invoke(com.example.model.DjMode.DJ_STRETCH)
+                        }
                         val pool = allTracks.ifEmpty { combinedRecentlyPlayed }
                         if (pool.isNotEmpty()) {
                             onPlayTrack(pool.first(), pool.shuffled())

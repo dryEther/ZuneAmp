@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import leakcanary.AppWatcher
 
 @Immutable
 data class MemoryPressureSnapshot(
@@ -83,16 +82,7 @@ object ZuneMemoryManager {
         synchronized(this) {
             if (isInitialized) return
             appContext = application.applicationContext
-            try {
-                if (!AppWatcher.isInstalled) {
-                    AppWatcher.manualInstall(
-                        application = application,
-                        retainedDelayMillis = RETAINED_CHECK_DELAY_MS
-                    )
-                }
-            } catch (t: Throwable) {
-                try { Log.w(TAG, "AppWatcher initialization skipped or already active: ${t.message}") } catch (_: Throwable) {}
-            }
+            LeakWatcherBridge.install(application, RETAINED_CHECK_DELAY_MS)
 
             application.registerComponentCallbacks(object : ComponentCallbacks2 {
                 override fun onTrimMemory(level: Int) {
@@ -140,14 +130,8 @@ object ZuneMemoryManager {
             weakRef = WeakReference(target)
         )
 
-        // Forward to Square LeakCanary ObjectWatcher when installed
-        try {
-            if (AppWatcher.isInstalled) {
-                AppWatcher.objectWatcher.expectWeaklyReachable(target, description)
-            }
-        } catch (t: Throwable) {
-            try { Log.d(TAG, "ObjectWatcher fallback for $description: ${t.message}") } catch (_: Throwable) {}
-        }
+        // Forward to debug-only LeakCanary ObjectWatcher when running a debug build
+        LeakWatcherBridge.watch(target, description)
 
         pruneCollectedEntries()
         refreshHeapSnapshot()

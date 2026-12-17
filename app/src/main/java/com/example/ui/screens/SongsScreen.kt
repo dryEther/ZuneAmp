@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -271,6 +272,8 @@ fun SongsScreen(
     onRateTrack: ((Track, Float) -> Unit)? = null,
     activeDjMode: DjMode = DjMode.OFF,
     onSelectDjMode: ((DjMode) -> Unit)? = null,
+    sonicCapabilityState: com.example.model.PlexSonicCapabilityState = com.example.model.PlexSonicCapabilityState(),
+    onRecheckSonicAnalysis: (() -> Unit)? = null,
     playlists: List<Playlist> = emptyList(),
     onAddTrackToPlaylist: ((String, Track) -> Unit)? = null,
     onRemoveTrackFromPlaylist: ((String, String) -> Unit)? = null,
@@ -496,25 +499,29 @@ fun SongsScreen(
                             IconButton(
                                 onClick = onRescanLibrary,
                                 enabled = !isIndexing,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ZuneSurfaceVariant)
-                                    .testTag("rescan_songs_button")
+                                modifier = Modifier.testTag("rescan_songs_button")
                             ) {
-                                if (isIndexing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = ZunePink,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.Sync,
-                                        contentDescription = "Scan & Index All Songs",
-                                        tint = PlexGold,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ZuneSurfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isIndexing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = ZunePink,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Sync,
+                                            contentDescription = "Scan & Index All Songs",
+                                            tint = PlexGold,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -851,23 +858,31 @@ fun SongsScreen(
 fun ZuneGuestDjConsoleStrip(
     activeDjMode: DjMode,
     onSelectDjMode: (DjMode) -> Unit,
+    sonicCapabilityState: com.example.model.PlexSonicCapabilityState = com.example.model.PlexSonicCapabilityState(
+        status = com.example.model.PlexSonicAnalysisStatus.ENABLED
+    ),
+    onRecheckSonicAnalysis: (() -> Unit)? = null,
     testTag: String = "guest_dj_console_strip",
     modifier: Modifier = Modifier
 ) {
+    val isSonicEnabled = sonicCapabilityState.isGuestDjEnabled
+    val isChecking = sonicCapabilityState.status == com.example.model.PlexSonicAnalysisStatus.CHECKING
+    val effectiveActiveMode = if (isSonicEnabled) activeDjMode else DjMode.OFF
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .testTag(testTag),
         shape = RoundedCornerShape(12.dp),
-        color = if (activeDjMode != DjMode.OFF) {
+        color = if (effectiveActiveMode != DjMode.OFF) {
             ZunePink.copy(alpha = 0.14f)
         } else {
             ZuneSurfaceVariant.copy(alpha = 0.72f)
         },
         border = BorderStroke(
             width = 1.dp,
-            color = if (activeDjMode != DjMode.OFF) {
+            color = if (effectiveActiveMode != DjMode.OFF) {
                 ZunePink.copy(alpha = 0.55f)
             } else {
                 ZuneTextTertiary.copy(alpha = 0.22f)
@@ -889,18 +904,27 @@ fun ZuneGuestDjConsoleStrip(
                     Icon(
                         imageVector = Icons.Default.Radio,
                         contentDescription = null,
-                        tint = if (activeDjMode != DjMode.OFF) ZunePink else PlexGold,
+                        tint = when {
+                            effectiveActiveMode != DjMode.OFF -> ZunePink
+                            isSonicEnabled -> PlexGold
+                            else -> ZuneTextTertiary
+                        },
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (activeDjMode == DjMode.OFF) {
-                            "GUEST DJs • TAP TO MIX WHOLE LIBRARY"
-                        } else {
-                            "${activeDjMode.shortLabel} • ${activeDjMode.subtitle}"
+                        text = when {
+                            isChecking -> androidx.compose.ui.res.stringResource(com.example.R.string.guest_dj_strip_checking_header)
+                            !isSonicEnabled -> androidx.compose.ui.res.stringResource(com.example.R.string.guest_dj_strip_disabled_header)
+                            effectiveActiveMode == DjMode.OFF -> androidx.compose.ui.res.stringResource(com.example.R.string.guest_dj_strip_ready_header)
+                            else -> "${effectiveActiveMode.shortLabel} • ${effectiveActiveMode.subtitle}"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (activeDjMode != DjMode.OFF) ZunePink else ZuneWhite,
+                        color = when {
+                            effectiveActiveMode != DjMode.OFF -> ZunePink
+                            isSonicEnabled -> ZuneWhite
+                            else -> ZuneTextSecondary
+                        },
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,
                         maxLines = 1,
@@ -908,7 +932,25 @@ fun ZuneGuestDjConsoleStrip(
                     )
                 }
 
-                if (activeDjMode != DjMode.OFF) {
+                if (!isSonicEnabled && !isChecking && onRecheckSonicAnalysis != null) {
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onRecheckSonicAnalysis() }
+                            .testTag("${testTag}_recheck"),
+                        shape = RoundedCornerShape(6.dp),
+                        color = ZuneSurfaceHighlight
+                    ) {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.example.R.string.guest_dj_recheck_server),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneCyan,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                } else if (effectiveActiveMode != DjMode.OFF) {
                     Surface(
                         modifier = Modifier
                             .clickable { onSelectDjMode(DjMode.OFF) }
@@ -954,10 +996,11 @@ fun ZuneGuestDjConsoleStrip(
                     )
             ) {
                 items(DjMode.entries, key = { it.id }) { mode ->
-                    val isSelected = mode == activeDjMode
+                    val isOptionEnabled = mode == DjMode.OFF || isSonicEnabled
+                    val isSelected = mode == effectiveActiveMode && isOptionEnabled
                     Surface(
                         modifier = Modifier
-                            .clickable {
+                            .clickable(enabled = isOptionEnabled) {
                                 val nextMode = if (isSelected && mode != DjMode.OFF) DjMode.OFF else mode
                                 onSelectDjMode(nextMode)
                             }
@@ -966,6 +1009,7 @@ fun ZuneGuestDjConsoleStrip(
                         color = when {
                             isSelected && mode != DjMode.OFF -> ZunePink
                             isSelected -> ZuneSurfaceHighlight
+                            !isOptionEnabled -> ZuneDarkBackground.copy(alpha = 0.35f)
                             else -> ZuneDarkBackground.copy(alpha = 0.65f)
                         },
                         border = BorderStroke(
@@ -973,6 +1017,7 @@ fun ZuneGuestDjConsoleStrip(
                             color = when {
                                 isSelected && mode != DjMode.OFF -> ZunePink
                                 isSelected -> PlexGold.copy(alpha = 0.6f)
+                                !isOptionEnabled -> ZuneTextTertiary.copy(alpha = 0.12f)
                                 else -> ZuneTextTertiary.copy(alpha = 0.25f)
                             }
                         )
@@ -984,7 +1029,11 @@ fun ZuneGuestDjConsoleStrip(
                             Text(
                                 text = mode.title,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) ZuneWhite else ZuneTextSecondary,
+                                color = when {
+                                    !isOptionEnabled -> ZuneTextTertiary.copy(alpha = 0.55f)
+                                    isSelected -> ZuneWhite
+                                    else -> ZuneTextSecondary
+                                },
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
                         }
@@ -1113,9 +1162,7 @@ fun SongItemRow(
         if (onAddToPlaylist != null) {
             IconButton(
                 onClick = onAddToPlaylist,
-                modifier = Modifier
-                    .size(34.dp)
-                    .testTag("song_add_to_playlist_${track.id}")
+                modifier = Modifier.testTag("song_add_to_playlist_${track.id}")
             ) {
                 Icon(
                     imageVector = Icons.Default.PlaylistAdd,
@@ -1129,7 +1176,7 @@ fun SongItemRow(
         // Favorite button
         IconButton(
             onClick = onToggleFavorite,
-            modifier = Modifier.size(36.dp)
+            modifier = Modifier.testTag("song_favorite_${track.id}")
         ) {
             Icon(
                 imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,

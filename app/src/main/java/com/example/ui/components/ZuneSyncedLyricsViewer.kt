@@ -969,15 +969,13 @@ fun ZuneSyncedLyricsViewer(
                         }
                         IconButton(
                             onClick = onDismissTranslationNotice,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .testTag("lyrics_dismiss_translation_notice")
+                            modifier = Modifier.testTag("lyrics_dismiss_translation_notice")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Dismiss notice",
                                 tint = ZuneTextSecondary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -1296,9 +1294,7 @@ private fun ArtistBioSubTabContent(
 
             IconButton(
                 onClick = onRefreshArtistBio,
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("artist_bio_refresh_button")
+                modifier = Modifier.testTag("artist_bio_refresh_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,

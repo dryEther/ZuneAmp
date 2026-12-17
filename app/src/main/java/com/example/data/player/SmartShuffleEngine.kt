@@ -28,12 +28,15 @@ data class StreamingMixBatch(
 )
 
 /**
- * Whole-Library Shuffle & Guest DJ Engine.
+ * Whole-Library Smart Shuffle & Uniform Shuffle Engine.
  *
  * Uses [LibraryCatalogIndex] for O(1) bucketed whole-library reach (never truncating to index-0
- * subsets), [WholeLibrarySampler] for alphabetically unbiased Floyd reservoir sampling,
+ * subsets), [WholeLibrarySampler] for alphabetically unbiased Floyd reservoir sampling, and
  * [MixSessionState] for cross-session repeat cooldowns, adaptive artist/album spacing, and
- * natural 3–6 song language streaks, and [GuestDjEngines] for all 8 distinct Guest DJs.
+ * natural 3–6 song language streaks.
+ *
+ * Guest DJ modes are handled exclusively by [PlexampGuestDjEngine] using Plex Media Server
+ * Sonic Analysis APIs.
  */
 object SmartShuffleEngine {
 
@@ -233,102 +236,8 @@ object SmartShuffleEngine {
     }
 
     /**
-     * Starts a fresh Whole-Library Guest DJ session anchored to [anchorTrack] (or a uniform random
-     * track across the entire library if nothing is playing), emitting an initial rolling batch
-     * + [MixSessionState] ready for automatic background refills.
-     */
-    fun startDjSession(
-        mode: DjMode,
-        index: LibraryCatalogIndex,
-        anchorTrack: Track? = null,
-        habitsByRatingKey: Map<String, TrackListeningHabitEntity> = index.habitsByKey,
-        initialBatchSize: Int = MixSessionState.DEFAULT_INITIAL_BATCH_SIZE,
-        nowMs: Long = System.currentTimeMillis(),
-        seed: Long = System.nanoTime()
-    ): StreamingMixBatch? {
-        if (index.size == 0) return null
-        if (mode == DjMode.OFF) {
-            return startWholeLibraryShuffleSession(
-                index = index,
-                smartShuffle = true,
-                anchorTrack = anchorTrack,
-                habitsByRatingKey = habitsByRatingKey,
-                initialBatchSize = initialBatchSize,
-                nowMs = nowMs,
-                seed = seed
-            )
-        }
-
-        val random = Random(seed)
-        val resolvedAnchor = resolveOrPickUniformAnchor(
-            index = index,
-            requestedAnchor = anchorTrack,
-            habitsByRatingKey = habitsByRatingKey,
-            smartShuffle = false,
-            nowMs = nowMs,
-            random = random
-        )
-
-        val session = MixSessionState(
-            mode = mode,
-            isSmartShuffle = true,
-            anchorTrack = resolvedAnchor,
-            sessionSeed = seed,
-            catalogRevisionHash = index.revisionHash,
-            sampledCatalogSize = index.size
-        )
-        session.crossSessionCooldownKeys.addAll(
-            MixSessionState.computeCrossSessionCooldownKeys(index, habitsByRatingKey, nowMs)
-        )
-        session.targetLanguageStreakLength = random.nextInt(
-            session.languageStreakMin,
-            session.languageStreakMax + 1
-        )
-
-        val anchorReason = when (mode) {
-            DjMode.DJ_GEMINI -> "DJ GEMINI • PAIR 1/2"
-            DjMode.DJ_GROUPIE -> "DJ GROUPIE • SET 1/3"
-            DjMode.DJ_FREEZE -> "DJ FREEZE • ANCHOR VIBE"
-            DjMode.DJ_CONTEMPO -> {
-                val yr = index.effectiveYear(resolvedAnchor)
-                if (yr in 1900..2100) "DJ CONTEMPO • $yr ANCHOR" else "DJ CONTEMPO • ANCHOR"
-            }
-            DjMode.DJ_TWOFER -> "DJ TWOFER • ANCHOR"
-            DjMode.DJ_DOPPELGANGER -> "DJ DOPPELGÄNGER • ANCHOR"
-            DjMode.DJ_CRATE_DIGGER -> "DJ CRATE • ANCHOR"
-            DjMode.DJ_STRETCH -> "DJ STRETCH • ANCHOR"
-            DjMode.OFF -> ""
-        }
-        val taggedAnchor = resolvedAnchor.copy(smartShuffleReason = anchorReason)
-        // For Gemini & Groupie, don't put anchor artist on cooldown yet so its immediate pair/set follows!
-        val countAnchorArtistCooldown = mode != DjMode.DJ_GEMINI && mode != DjMode.DJ_GROUPIE
-        session.recordEmitted(taggedAnchor, index, random, countTowardsArtistSpacing = countAnchorArtistCooldown)
-
-        val targetRemaining = (initialBatchSize - 1).coerceAtLeast(0).coerceAtMost((index.size - 1).coerceAtLeast(0))
-        val djTail = GuestDjEngines.generateBatch(
-            index = index,
-            session = session,
-            batchSize = targetRemaining,
-            random = random
-        )
-
-        val fullBatch = ArrayList<Track>(1 + djTail.size).apply {
-            add(taggedAnchor)
-            addAll(djTail)
-        }
-        val summary = GuestDjEngines.buildSessionSummary(session, index)
-        return StreamingMixBatch(
-            tracks = fullBatch,
-            summary = summary,
-            sessionState = session,
-            sampledCatalogSize = index.size
-        )
-    }
-
-    /**
      * Generates the next rolling refill batch (default +30 tracks) for an active Whole-Library
-     * Shuffle or Guest DJ session, seamlessly preserving cooldowns, artist/album spacing,
-     * language streaks, and DJ continuity.
+     * Shuffle session, seamlessly preserving cooldowns, artist/album spacing, and language streaks.
      */
     fun refillSessionBatch(
         index: LibraryCatalogIndex,
@@ -338,8 +247,6 @@ object SmartShuffleEngine {
         seed: Long = System.nanoTime()
     ): StreamingMixBatch {
         val random = Random(seed)
-        // If we have exhausted >92% of the entire library in one giant marathon session, rotate the emitted ledger
-        // keeping only the last 30 tracks on cooldown so endless radio never stalls!
         if (index.size > 0 && session.emittedKeys.size >= (index.size * 0.92).toInt().coerceAtLeast(index.size - 2)) {
             val recentTail = session.emittedKeys.toList().takeLast(minOf(30, index.size / 2))
             session.emittedKeys.clear()
@@ -348,24 +255,16 @@ object SmartShuffleEngine {
             session.usedTwoferTitles.clear()
         }
 
-        val nextTracks = if (session.mode != DjMode.OFF) {
-            GuestDjEngines.generateBatch(index, session, batchSize, random)
-        } else {
-            generateShuffleBatchInternal(
-                index = index,
-                session = session,
-                batchSize = batchSize,
-                smartShuffle = session.isSmartShuffle,
-                nowMs = nowMs,
-                random = random
-            )
-        }
+        val nextTracks = generateShuffleBatchInternal(
+            index = index,
+            session = session,
+            batchSize = batchSize,
+            smartShuffle = session.isSmartShuffle,
+            nowMs = nowMs,
+            random = random
+        )
 
-        val summary = if (session.mode != DjMode.OFF) {
-            GuestDjEngines.buildSessionSummary(session, index)
-        } else {
-            buildShuffleSummary(index, session, session.isSmartShuffle)
-        }
+        val summary = buildShuffleSummary(index, session, session.isSmartShuffle)
 
         return StreamingMixBatch(
             tracks = nextTracks,
@@ -490,72 +389,6 @@ object SmartShuffleEngine {
             summary = summary,
             skippedPriorityCount = skippedCount,
             rarelyPlayedCount = rarelyPlayedCount
-        )
-    }
-
-    /**
-     * Applies any Guest DJ mode using the full [LibraryCatalogIndex] built across BOTH [tracks]
-     * and [libraryCatalog] — completely eliminating the old 400/200 linear cap and `.take(12)` limit.
-     */
-    fun applyDjMode(
-        mode: DjMode,
-        tracks: List<Track>,
-        anchorTrack: Track? = null,
-        habitsByRatingKey: Map<String, TrackListeningHabitEntity> = emptyMap(),
-        libraryCatalog: List<Track> = emptyList(),
-        nowMs: Long = System.currentTimeMillis(),
-        random: Random = Random.Default
-    ): SmartShuffleResult {
-        val mergedPool = if (libraryCatalog.isEmpty()) {
-            tracks
-        } else {
-            val seen = HashSet<String>(tracks.size + libraryCatalog.size)
-            val combined = ArrayList<Track>(tracks.size + libraryCatalog.size)
-            for (t in tracks) {
-                if (seen.add(LibraryCatalogIndex.trackKey(t))) combined.add(t)
-            }
-            for (t in libraryCatalog) {
-                if (seen.add(LibraryCatalogIndex.trackKey(t))) combined.add(t)
-            }
-            combined
-        }
-
-        if (mergedPool.isEmpty()) return SmartShuffleResult(emptyList(), "", 0, 0)
-        if (mode == DjMode.OFF) {
-            return SmartShuffleResult(
-                orderedQueue = tracks,
-                summary = "",
-                skippedPriorityCount = tracks.count { it.skipCount > 0 },
-                rarelyPlayedCount = tracks.count { it.viewCount <= 2 }
-            )
-        }
-
-        val index = LibraryCatalogIndex.build(
-            rawCatalog = mergedPool,
-            habitsByRatingKey = habitsByRatingKey,
-            deduplicateAlbumVariants = true
-        )
-        val targetSize = if (index.size <= 80) {
-            index.size
-        } else {
-            MixSessionState.DEFAULT_INITIAL_BATCH_SIZE
-        }
-        val effectiveAnchor = anchorTrack ?: tracks.firstOrNull()
-        val batch = startDjSession(
-            mode = mode,
-            index = index,
-            anchorTrack = effectiveAnchor,
-            habitsByRatingKey = habitsByRatingKey,
-            initialBatchSize = targetSize,
-            nowMs = nowMs,
-            seed = random.nextLong()
-        ) ?: return SmartShuffleResult(emptyList(), "", 0, 0)
-
-        return SmartShuffleResult(
-            orderedQueue = batch.tracks,
-            summary = batch.summary,
-            skippedPriorityCount = batch.tracks.count { it.skipCount > 0 },
-            rarelyPlayedCount = batch.tracks.count { it.viewCount <= 2 }
         )
     }
 

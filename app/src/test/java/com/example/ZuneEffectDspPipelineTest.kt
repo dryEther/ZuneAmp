@@ -47,7 +47,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class ZuneEffectDspPipelineTest {
 
     @OptIn(UnstableApi::class)

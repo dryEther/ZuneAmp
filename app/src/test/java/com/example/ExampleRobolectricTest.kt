@@ -1391,8 +1391,7 @@ class ExampleRobolectricTest {
     assertEquals(controller.mediaSession.sessionToken, service.sessionToken)
 
     // Verify Wear OS & System MediaBrowser onGetRoot capabilities
-    val browserRoot = service.onGetRoot("com.google.android.wearable.app", 1000, null)
-    assertNotNull(browserRoot)
+    val browserRoot = checkNotNull(service.onGetRoot("com.google.android.wearable.app", 1000, null))
     assertEquals(com.example.data.player.ZuneMediaSessionService.MEDIA_ROOT_ID, browserRoot.rootId)
     assertTrue(
       browserRoot.extras.getBoolean(
@@ -3442,7 +3441,8 @@ class ExampleRobolectricTest {
         durationMs = 0L, // Simulate 0L durationMs from live transcode stream -> must fall back to track.durationMs
         queue = listOf(track1, track2, track3),
         queueIndex = 0,
-        djMode = com.example.model.DjMode.OFF
+        djMode = com.example.model.DjMode.OFF,
+        sonicAnalysisStatus = com.example.model.PlexSonicAnalysisStatus.ENABLED
       )
     )
     var currentSettings by androidx.compose.runtime.mutableStateOf(
@@ -3551,23 +3551,36 @@ class ExampleRobolectricTest {
     assertTrue("Cached library albums must be adopted into active server", dao.getAlbumsDeltaForServer(newActiveServerId, 50, 0).size >= 3)
     assertTrue("Cached library artists must be adopted into active server", dao.getArtistsDeltaForServer(newActiveServerId, 50, 0).size >= 2)
 
-    // 2. Verify Guest DJ generates a multi-track session even when starting from a 1-track queue
+    // 2. Verify Plexamp Guest DJ generates a multi-track session via Plex Sonic APIs when Sonic Analysis is enabled
     val catalogModels = cachedEntities.map { it.toModel() }
-    val singleAnchorQueue = listOf(catalogModels.first())
+    val fakeSonicSource = object : com.example.data.player.PlexSonicDataSource {
+      override suspend fun fetchNearestTracks(ratingKey: String, limit: Int, maxDistance: Float?) =
+        catalogModels.filter { it.ratingKey != ratingKey }.take(limit)
+
+      override suspend fun fetchSonicPath(startRatingKey: String, endRatingKey: String, maxBridgeTracks: Int) =
+        catalogModels.filter { it.ratingKey != startRatingKey && it.ratingKey != endRatingKey }.take(maxBridgeTracks)
+
+      override suspend fun fetchArtistTracks(artistName: String, limit: Int) =
+        catalogModels.filter { it.artist.equals(artistName, ignoreCase = true) }.take(limit)
+
+      override suspend fun fetchEraTracks(targetYear: Int, spanYears: Int, limit: Int) =
+        catalogModels.take(limit)
+    }
 
     for (djMode in com.example.model.DjMode.entries.filter { it != com.example.model.DjMode.OFF }) {
-      val djResult = com.example.data.player.SmartShuffleEngine.applyDjMode(
+      val djResult = com.example.data.player.PlexampGuestDjEngine.buildQueue(
         mode = djMode,
-        tracks = singleAnchorQueue,
-        libraryCatalog = catalogModels,
-        habitsByRatingKey = emptyMap(),
-        anchorTrack = catalogModels.first()
+        anchorTrack = catalogModels.first(),
+        upcomingTracks = emptyList(),
+        dataSource = fakeSonicSource,
+        sonicAnalysisEnabled = true
       )
+      assertNotNull("Guest DJ ${djMode.title} must succeed when Sonic Analysis is enabled", djResult)
       assertTrue(
-        "Guest DJ ${djMode.title} must expand a 1-track queue using the whole library catalog (got ${djResult.orderedQueue.size})",
-        djResult.orderedQueue.size >= 6
+        "Guest DJ ${djMode.title} must expand a 1-track queue via Plex Sonic APIs (got ${djResult!!.tracks.size})",
+        djResult.tracks.size >= 4
       )
-      assertEquals(catalogModels.first().ratingKey, djResult.orderedQueue.first().ratingKey)
+      assertEquals(catalogModels.first().ratingKey, djResult.tracks.first().ratingKey)
     }
 
     // 3. Verify Direct Playlist Add & Remove persistence in PlaylistStorage
@@ -3736,6 +3749,27 @@ class ExampleRobolectricTest {
       }
     }
 
+    playerManager.configureSonicGuestDj(
+      sectionId = "1",
+      dataSourceProvider = {
+        object : com.example.data.player.PlexSonicDataSource {
+          override suspend fun fetchNearestTracks(ratingKey: String, limit: Int, maxDistance: Float?) =
+            catalog.filter { it.ratingKey != ratingKey }.take(limit)
+          override suspend fun fetchSonicPath(startRatingKey: String, endRatingKey: String, maxBridgeTracks: Int) =
+            catalog.filter { it.ratingKey != startRatingKey && it.ratingKey != endRatingKey }.take(maxBridgeTracks)
+          override suspend fun fetchArtistTracks(artistName: String, limit: Int) =
+            catalog.filter { it.artist.equals(artistName, ignoreCase = true) }.take(limit)
+          override suspend fun fetchEraTracks(targetYear: Int, spanYears: Int, limit: Int) =
+            catalog.take(limit)
+        }
+      }
+    )
+    playerManager.updateSonicCapability(
+      com.example.model.PlexSonicCapabilityState(
+        status = com.example.model.PlexSonicAnalysisStatus.ENABLED,
+        detailMessage = "Plex Sonic Analysis active on server"
+      )
+    )
     playerManager.updateLibraryCatalog(catalog)
     // Start with only a single track in the queue
     playerManager.playTrack(catalog.first(), listOf(catalog.first()))

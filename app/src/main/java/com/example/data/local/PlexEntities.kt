@@ -521,3 +521,215 @@ fun Artist.toIndexedEntity(serverId: String, sectionId: String = "1"): IndexedAr
     trackCount = trackCount,
     userRating = userRating
 )
+
+/**
+ * Room table storing synced Plex playlists as well as user/AI playlists so they load
+ * instantaneously offline and stay synchronized with Plex Media Server.
+ */
+@Entity(
+    tableName = "cached_playlists",
+    indices = [
+        Index(value = ["serverId"]),
+        Index(value = ["plexRatingKey"]),
+        Index(value = ["updatedAtMs"])
+    ]
+)
+data class CachedPlaylistEntity(
+    @PrimaryKey val id: String,
+    val serverId: String = "",
+    val plexRatingKey: String = "",
+    val title: String,
+    val description: String = "",
+    val trackCount: Int = 0,
+    val durationTotalMs: Long = 0L,
+    val thumbUrl: String = "",
+    val isAiGenerated: Boolean = false,
+    val isSystemPlaylist: Boolean = false,
+    val isSmartPlexPlaylist: Boolean = false,
+    val aiPrompt: String = "",
+    val aiProviderLabel: String = "",
+    val syncState: String = com.example.model.Playlist.SYNC_STATE_LOCAL,
+    val syncErrorMessage: String = "",
+    val isDeletedLocally: Boolean = false,
+    val updatedAtMs: Long = 0L,
+    val lastSyncedAtMs: Long = 0L
+) {
+    fun toModel(tracks: List<Track>): com.example.model.Playlist = com.example.model.Playlist(
+        id = id,
+        title = title,
+        description = description,
+        trackCount = if (tracks.isNotEmpty()) tracks.size else trackCount,
+        durationTotalMs = if (tracks.isNotEmpty()) tracks.sumOf { it.durationMs } else durationTotalMs,
+        thumbUrl = thumbUrl.ifBlank { tracks.firstOrNull()?.thumbUrl.orEmpty() },
+        tracks = tracks,
+        isAiGenerated = isAiGenerated,
+        isSystemPlaylist = isSystemPlaylist,
+        aiPrompt = aiPrompt,
+        aiProviderLabel = aiProviderLabel,
+        updatedAtMs = updatedAtMs,
+        plexRatingKey = plexRatingKey,
+        serverId = serverId,
+        isSmartPlexPlaylist = isSmartPlexPlaylist,
+        syncState = syncState,
+        lastSyncedAtMs = lastSyncedAtMs,
+        syncErrorMessage = syncErrorMessage
+    )
+}
+
+fun com.example.model.Playlist.toCachedPlaylistEntity(
+    fallbackServerId: String = ""
+): CachedPlaylistEntity = CachedPlaylistEntity(
+    id = id,
+    serverId = serverId.ifBlank { fallbackServerId },
+    plexRatingKey = plexRatingKey,
+    title = title,
+    description = description,
+    trackCount = tracks.size.coerceAtLeast(trackCount),
+    durationTotalMs = if (tracks.isNotEmpty()) tracks.sumOf { it.durationMs } else durationTotalMs,
+    thumbUrl = thumbUrl.ifBlank { tracks.firstOrNull()?.thumbUrl.orEmpty() },
+    isAiGenerated = isAiGenerated,
+    isSystemPlaylist = isSystemPlaylist,
+    isSmartPlexPlaylist = isSmartPlexPlaylist,
+    aiPrompt = aiPrompt,
+    aiProviderLabel = aiProviderLabel,
+    syncState = syncState,
+    syncErrorMessage = syncErrorMessage,
+    isDeletedLocally = false,
+    updatedAtMs = if (updatedAtMs > 0L) updatedAtMs else System.currentTimeMillis(),
+    lastSyncedAtMs = lastSyncedAtMs
+)
+
+/**
+ * Room table storing ordered playlist track entries along with a full offline metadata snapshot
+ * and the Plex server `playlistItemID` needed for precise server-side item removal.
+ */
+@Entity(
+    tableName = "cached_playlist_tracks",
+    primaryKeys = ["playlistId", "position"],
+    indices = [
+        Index(value = ["playlistId"]),
+        Index(value = ["trackRatingKey"]),
+        Index(value = ["serverId"])
+    ]
+)
+data class CachedPlaylistTrackEntity(
+    val playlistId: String,
+    val position: Int,
+    val serverId: String = "",
+    val trackRatingKey: String,
+    val plexPlaylistItemId: String = "",
+    val parentRatingKey: String = "",
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long = 0L,
+    val streamUrl: String = "",
+    val thumbUrl: String = "",
+    val artistThumbUrl: String = "",
+    val year: Int = 0,
+    val genre: String = "Music",
+    val bitrate: String = "",
+    val format: String = "",
+    val trackIndex: Int = 0,
+    val isFavorite: Boolean = false,
+    val lyrics: String = "",
+    val addedAt: Long = 0L,
+    val lastViewedAt: Long = 0L,
+    val viewCount: Int = 0,
+    val userRating: Float = 0f,
+    val cachedAtMs: Long = 0L
+) {
+    fun toTrackModel(): Track = Track(
+        id = trackRatingKey,
+        ratingKey = trackRatingKey,
+        parentRatingKey = parentRatingKey,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        streamUrl = streamUrl,
+        thumbUrl = thumbUrl,
+        artistThumbUrl = artistThumbUrl.ifBlank { thumbUrl },
+        year = year,
+        genre = genre,
+        bitrate = bitrate,
+        format = format,
+        trackIndex = trackIndex,
+        isFavorite = isFavorite || com.example.model.PlexRating.isFavoriteRating(userRating),
+        lyrics = lyrics,
+        addedAt = addedAt,
+        lastViewedAt = lastViewedAt,
+        viewCount = viewCount,
+        userRating = userRating
+    )
+}
+
+fun Track.toCachedPlaylistTrackEntity(
+    playlistId: String,
+    position: Int,
+    serverId: String = "",
+    plexPlaylistItemId: String = "",
+    nowMs: Long = System.currentTimeMillis()
+): CachedPlaylistTrackEntity = CachedPlaylistTrackEntity(
+    playlistId = playlistId,
+    position = position,
+    serverId = serverId,
+    trackRatingKey = ratingKey.ifBlank { id },
+    plexPlaylistItemId = plexPlaylistItemId,
+    parentRatingKey = parentRatingKey,
+    title = title,
+    artist = artist,
+    album = album,
+    durationMs = durationMs,
+    streamUrl = streamUrl,
+    thumbUrl = thumbUrl,
+    artistThumbUrl = artistThumbUrl.ifBlank { thumbUrl },
+    year = year,
+    genre = genre.ifBlank { "Music" },
+    bitrate = bitrate,
+    format = format,
+    trackIndex = trackIndex,
+    isFavorite = isFavorite || com.example.model.PlexRating.isFavoriteRating(userRating),
+    lyrics = lyrics,
+    addedAt = addedAt,
+    lastViewedAt = lastViewedAt,
+    viewCount = viewCount,
+    userRating = userRating,
+    cachedAtMs = nowMs
+)
+
+/**
+ * Durable offline queue of playlist mutations (create, rename/edit, add track, remove track,
+ * replace tracklist, delete) waiting to be synchronized to Plex Media Server on reconnect.
+ */
+@Entity(
+    tableName = "pending_playlist_mutations",
+    indices = [
+        Index(value = ["serverId"]),
+        Index(value = ["playlistId"]),
+        Index(value = ["createdAtMs"])
+    ]
+)
+data class PendingPlaylistMutationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val serverId: String,
+    val playlistId: String,
+    val plexRatingKey: String = "",
+    val operation: String,
+    val payloadJson: String = "{}",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val retryCount: Int = 0,
+    val lastError: String = "",
+    val isFailed: Boolean = false
+) {
+    companion object {
+        const val OP_CREATE = "CREATE"
+        const val OP_UPDATE_META = "UPDATE_META"
+        const val OP_ADD_TRACK = "ADD_TRACK"
+        const val OP_REMOVE_TRACK = "REMOVE_TRACK"
+        const val OP_REPLACE_TRACKS = "REPLACE_TRACKS"
+        const val OP_DELETE = "DELETE"
+        const val MAX_RETRY_ATTEMPTS = 5
+    }
+}
+

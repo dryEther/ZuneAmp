@@ -17,10 +17,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         IndexedAlbumEntity::class,
         IndexedArtistEntity::class,
         RecentlyPlayedMetadataCacheEntity::class,
-        TrackListeningHabitEntity::class
+        TrackListeningHabitEntity::class,
+        CachedPlaylistEntity::class,
+        CachedPlaylistTrackEntity::class,
+        PendingPlaylistMutationEntity::class
     ],
-    version = 10,
-    exportSchema = false
+    version = 12,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun plexDao(): PlexDao
@@ -320,13 +323,120 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_listening_habits_lastSkippedAt` ON `track_listening_habits` (`lastSkippedAt`)")
         }
 
-        private val ALL_MIGRATIONS: Array<Migration> = (1..9).map { startVer ->
-            object : Migration(startVer, 10) {
+        private fun ensureV12PlaylistTables(db: SupportSQLiteDatabase) {
+            migrateTablePreservingData(
+                db = db,
+                tableName = "cached_playlists",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `cached_playlists` (`id` TEXT NOT NULL, `serverId` TEXT NOT NULL, `plexRatingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `trackCount` INTEGER NOT NULL, `durationTotalMs` INTEGER NOT NULL, `thumbUrl` TEXT NOT NULL, `isAiGenerated` INTEGER NOT NULL, `isSystemPlaylist` INTEGER NOT NULL, `isSmartPlexPlaylist` INTEGER NOT NULL, `aiPrompt` TEXT NOT NULL, `aiProviderLabel` TEXT NOT NULL, `syncState` TEXT NOT NULL, `syncErrorMessage` TEXT NOT NULL, `isDeletedLocally` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, `lastSyncedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                columns = listOf(
+                    ColSpec("id", "TEXT", "''"),
+                    ColSpec("serverId", "TEXT", "''"),
+                    ColSpec("plexRatingKey", "TEXT", "''"),
+                    ColSpec("title", "TEXT", "''"),
+                    ColSpec("description", "TEXT", "''"),
+                    ColSpec("trackCount", "INTEGER", "0"),
+                    ColSpec("durationTotalMs", "INTEGER", "0"),
+                    ColSpec("thumbUrl", "TEXT", "''"),
+                    ColSpec("isAiGenerated", "INTEGER", "0"),
+                    ColSpec("isSystemPlaylist", "INTEGER", "0"),
+                    ColSpec("isSmartPlexPlaylist", "INTEGER", "0"),
+                    ColSpec("aiPrompt", "TEXT", "''"),
+                    ColSpec("aiProviderLabel", "TEXT", "''"),
+                    ColSpec("syncState", "TEXT", "'LOCAL'"),
+                    ColSpec("syncErrorMessage", "TEXT", "''"),
+                    ColSpec("isDeletedLocally", "INTEGER", "0"),
+                    ColSpec("updatedAtMs", "INTEGER", "0"),
+                    ColSpec("lastSyncedAtMs", "INTEGER", "0")
+                )
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_playlists_serverId` ON `cached_playlists` (`serverId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_playlists_plexRatingKey` ON `cached_playlists` (`plexRatingKey`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_playlists_updatedAtMs` ON `cached_playlists` (`updatedAtMs`)")
+
+            migrateTablePreservingData(
+                db = db,
+                tableName = "cached_playlist_tracks",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `cached_playlist_tracks` (`playlistId` TEXT NOT NULL, `position` INTEGER NOT NULL, `serverId` TEXT NOT NULL, `trackRatingKey` TEXT NOT NULL, `plexPlaylistItemId` TEXT NOT NULL, `parentRatingKey` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `thumbUrl` TEXT NOT NULL, `artistThumbUrl` TEXT NOT NULL, `year` INTEGER NOT NULL, `genre` TEXT NOT NULL, `bitrate` TEXT NOT NULL, `format` TEXT NOT NULL, `trackIndex` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `lyrics` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, `lastViewedAt` INTEGER NOT NULL, `viewCount` INTEGER NOT NULL, `userRating` REAL NOT NULL, `cachedAtMs` INTEGER NOT NULL, PRIMARY KEY(`playlistId`, `position`))",
+                columns = listOf(
+                    ColSpec("playlistId", "TEXT", "''"),
+                    ColSpec("position", "INTEGER", "0"),
+                    ColSpec("serverId", "TEXT", "''"),
+                    ColSpec("trackRatingKey", "TEXT", "''"),
+                    ColSpec("plexPlaylistItemId", "TEXT", "''"),
+                    ColSpec("parentRatingKey", "TEXT", "''"),
+                    ColSpec("title", "TEXT", "''"),
+                    ColSpec("artist", "TEXT", "''"),
+                    ColSpec("album", "TEXT", "''"),
+                    ColSpec("durationMs", "INTEGER", "0"),
+                    ColSpec("streamUrl", "TEXT", "''"),
+                    ColSpec("thumbUrl", "TEXT", "''"),
+                    ColSpec("artistThumbUrl", "TEXT", "''"),
+                    ColSpec("year", "INTEGER", "0"),
+                    ColSpec("genre", "TEXT", "'Music'"),
+                    ColSpec("bitrate", "TEXT", "''"),
+                    ColSpec("format", "TEXT", "''"),
+                    ColSpec("trackIndex", "INTEGER", "0"),
+                    ColSpec("isFavorite", "INTEGER", "0"),
+                    ColSpec("lyrics", "TEXT", "''"),
+                    ColSpec("addedAt", "INTEGER", "0"),
+                    ColSpec("lastViewedAt", "INTEGER", "0"),
+                    ColSpec("viewCount", "INTEGER", "0"),
+                    ColSpec("userRating", "REAL", "0.0"),
+                    ColSpec("cachedAtMs", "INTEGER", "0")
+                )
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_playlist_tracks_playlistId` ON `cached_playlist_tracks` (`playlistId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_playlist_tracks_trackRatingKey` ON `cached_playlist_tracks` (`trackRatingKey`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_playlist_tracks_serverId` ON `cached_playlist_tracks` (`serverId`)")
+
+            migrateTablePreservingData(
+                db = db,
+                tableName = "pending_playlist_mutations",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `pending_playlist_mutations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `serverId` TEXT NOT NULL, `playlistId` TEXT NOT NULL, `plexRatingKey` TEXT NOT NULL, `operation` TEXT NOT NULL, `payloadJson` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `retryCount` INTEGER NOT NULL, `lastError` TEXT NOT NULL, `isFailed` INTEGER NOT NULL)",
+                columns = listOf(
+                    ColSpec("id", "INTEGER", "0"),
+                    ColSpec("serverId", "TEXT", "''"),
+                    ColSpec("playlistId", "TEXT", "''"),
+                    ColSpec("plexRatingKey", "TEXT", "''"),
+                    ColSpec("operation", "TEXT", "''"),
+                    ColSpec("payloadJson", "TEXT", "'{}'"),
+                    ColSpec("createdAtMs", "INTEGER", "0"),
+                    ColSpec("retryCount", "INTEGER", "0"),
+                    ColSpec("lastError", "TEXT", "''"),
+                    ColSpec("isFailed", "INTEGER", "0")
+                )
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_playlist_mutations_serverId` ON `pending_playlist_mutations` (`serverId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_playlist_mutations_playlistId` ON `pending_playlist_mutations` (`playlistId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_playlist_mutations_createdAtMs` ON `pending_playlist_mutations` (`createdAtMs`)")
+        }
+
+        val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureV12PlaylistTables(db)
+            }
+        }
+
+        val MIGRATION_11_12: Migration = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureV12PlaylistTables(db)
+            }
+        }
+
+        val MIGRATION_10_12: Migration = object : Migration(10, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureV12PlaylistTables(db)
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = ((1..9).map { startVer ->
+            object : Migration(startVer, 12) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     ensureV10Schema(db)
+                    ensureV12PlaylistTables(db)
                 }
             }
-        }.toTypedArray()
+        } + listOf(MIGRATION_10_11, MIGRATION_11_12, MIGRATION_10_12)).toTypedArray()
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -336,13 +446,6 @@ abstract class AppDatabase : RoomDatabase() {
                     "zuneamp_database"
                 )
                     .addMigrations(*ALL_MIGRATIONS)
-                    .addCallback(object : RoomDatabase.Callback() {
-                        override fun onOpen(db: SupportSQLiteDatabase) {
-                            super.onOpen(db)
-                            runCatching { ensureV10Schema(db) }
-                        }
-                    })
-                    .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
                 instance

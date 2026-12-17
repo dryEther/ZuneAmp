@@ -992,9 +992,7 @@ fun YouTubeNowPlayingStage(
                             keyboardController?.hide()
                             showVideoPicker = false
                         },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("youtube_close_picker_button")
+                        modifier = Modifier.testTag("youtube_close_picker_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1063,9 +1061,7 @@ fun YouTubeNowPlayingStage(
                     if (queryDraft.isNotEmpty()) {
                         IconButton(
                             onClick = { queryDraft = "" },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("youtube_search_clear_button")
+                            modifier = Modifier.testTag("youtube_search_clear_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -1082,9 +1078,7 @@ fun YouTubeNowPlayingStage(
                             autoFailoverCount = 0
                             onSearch(queryDraft.trim().ifBlank { null }, true)
                         },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("youtube_search_submit_button")
+                        modifier = Modifier.testTag("youtube_search_submit_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -1706,6 +1700,7 @@ private fun YouTubeIFrameWebViewPlayer(
                                 return false
                             }
                             if (isImmersiveBackground) return true
+                            if (!isAllowedExternalWebUri(uri)) return true
                             runCatching {
                                 ctx.startActivity(
                                     Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1820,6 +1815,13 @@ private fun openYouTubeSearchExternally(context: Context, query: String) {
             Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
+}
+
+internal fun isAllowedExternalWebUri(uri: Uri?): Boolean {
+    if (uri == null) return false
+    val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+    if (scheme != "https" && scheme != "http") return false
+    return !uri.host.isNullOrBlank()
 }
 
 internal fun formatVideoTimestamp(positionMs: Long): String {

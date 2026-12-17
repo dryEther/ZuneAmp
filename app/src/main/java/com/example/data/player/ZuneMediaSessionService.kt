@@ -470,7 +470,11 @@ class ZuneMediaSessionService : MediaBrowserService() {
         clientPackageName: String,
         clientUid: Int,
         rootHints: Bundle?
-    ): BrowserRoot {
+    ): BrowserRoot? {
+        if (!MediaBrowserCallerValidator.isTrustedCaller(this, clientPackageName, clientUid)) {
+            Log.w(TAG, "Rejected untrusted MediaBrowserService caller: $clientPackageName (uid=$clientUid)")
+            return null
+        }
         val extras = Bundle().apply {
             putBoolean(BrowserRoot.EXTRA_RECENT, true)
             putBoolean(BrowserRoot.EXTRA_SUGGESTED, true)
@@ -497,6 +501,20 @@ class ZuneMediaSessionService : MediaBrowserService() {
         }
 
         val items = controller.buildBrowserMediaItems(parentId)
+        val callerPackage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { currentBrowserInfo?.packageName }.getOrNull()
+        } else {
+            null
+        }
+        if (!callerPackage.isNullOrBlank()) {
+            items.forEach { item ->
+                MediaArtworkProxyProvider.grantReadPermissionToCaller(
+                    context = this,
+                    callerPackageName = callerPackage,
+                    proxyUri = item.description.iconUri
+                )
+            }
+        }
         result.sendResult(items.toMutableList())
     }
 
@@ -590,7 +608,10 @@ class ZuneMediaSessionService : MediaBrowserService() {
             return !hasOtherActiveExternalMediaSink
         }
 
-        fun buildAutoMediaItem(node: AutoBrowseNode): MediaBrowser.MediaItem {
+        fun buildAutoMediaItem(
+            node: AutoBrowseNode,
+            context: Context? = null
+        ): MediaBrowser.MediaItem {
             val extras = Bundle().apply {
                 if (node.durationMs > 0L) putLong("durationMs", node.durationMs)
                 if (node.preferGridStyle) {
@@ -606,9 +627,9 @@ class ZuneMediaSessionService : MediaBrowserService() {
                 .setExtras(extras)
 
             if (node.iconUri.isNotBlank()) {
-                try {
-                    descBuilder.setIconUri(Uri.parse(node.iconUri))
-                } catch (_: Exception) {}
+                MediaArtworkProxyProvider.registerAndBuildProxyUri(context, node.iconUri)?.let { safeUri ->
+                    descBuilder.setIconUri(safeUri)
+                }
             }
 
             var flags = 0
@@ -627,7 +648,8 @@ class ZuneMediaSessionService : MediaBrowserService() {
             thumbUrl: String,
             durationMs: Long,
             queueIndex: Int,
-            isFavorite: Boolean
+            isFavorite: Boolean,
+            context: Context? = null
         ): MediaBrowser.MediaItem {
             val extras = Bundle().apply {
                 putLong("durationMs", durationMs)
@@ -643,9 +665,9 @@ class ZuneMediaSessionService : MediaBrowserService() {
                 .setExtras(extras)
 
             if (thumbUrl.isNotBlank()) {
-                try {
-                    descBuilder.setIconUri(Uri.parse(thumbUrl))
-                } catch (_: Exception) {}
+                MediaArtworkProxyProvider.registerAndBuildProxyUri(context, thumbUrl)?.let { safeUri ->
+                    descBuilder.setIconUri(safeUri)
+                }
             }
 
             return MediaBrowser.MediaItem(

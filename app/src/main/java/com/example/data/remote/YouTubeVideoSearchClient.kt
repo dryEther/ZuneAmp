@@ -196,7 +196,7 @@ class YouTubeVideoSearchClient(
             "ytInitialData ="
         )
 
-        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        private fun defaultHttpClient(): OkHttpClient = ZuneHttpClientProvider.publicHttpsClientBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)

@@ -30,7 +30,7 @@ data class ParsedLyricsTranslation(
  * Uses ONLY the user-configured API base URL, API key, and model from Settings — never Google APIs/keys.
  */
 class OpenAiCompatibleClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = ZuneHttpClientProvider.publicHttpsClientBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(40, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

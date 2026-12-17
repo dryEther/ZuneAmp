@@ -14,8 +14,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -725,13 +723,7 @@ class OnlineLyricsClient(
         }
 
         fun buildFastLyricsHttpClient(): OkHttpClient {
-            val dispatcher = Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 12
-            }
-            return OkHttpClient.Builder()
-                .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            return ZuneHttpClientProvider.publicHttpsClientBuilder()
                 .connectTimeout(2200, TimeUnit.MILLISECONDS)
                 .readTimeout(2800, TimeUnit.MILLISECONDS)
                 .callTimeout(3500, TimeUnit.MILLISECONDS)

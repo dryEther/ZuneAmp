@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
@@ -43,10 +44,12 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -154,8 +157,13 @@ internal fun SettingsMusicLibrarySection(
     onDeltaSyncLibrary: (() -> Unit)?,
     onToggleBackgroundSync: ((Boolean) -> Unit)?,
     onStartPinFlow: () -> Unit,
-    onCancelPinFlow: () -> Unit
+    onCancelPinFlow: () -> Unit,
+    plexDeviceName: String = "",
+    onUpdatePlexDeviceName: ((String) -> Unit)? = null,
+    onRegeneratePlexDeviceName: (() -> Unit)? = null
 ) {
+    var showRenameDeviceDialog by remember { mutableStateOf(false) }
+    var deviceNameDraft by remember(plexDeviceName) { mutableStateOf(plexDeviceName) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -460,6 +468,134 @@ internal fun SettingsMusicLibrarySection(
                             )
                         }
                     }
+                }
+
+                if (plexDeviceName.isNotBlank()) {
+                    AppleDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("plex_device_identity_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AppleSettingIcon(
+                            icon = Icons.Default.Smartphone,
+                            backgroundColor = ZuneCyan
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(com.example.R.string.plex_device_identity_title),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = plexDeviceName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PlexGold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.testTag("plex_device_name_value")
+                            )
+                            Text(
+                                text = stringResource(com.example.R.string.plex_device_identity_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuneTextSecondary
+                            )
+                        }
+                        if (onUpdatePlexDeviceName != null) {
+                            IconButton(
+                                onClick = {
+                                    deviceNameDraft = plexDeviceName
+                                    showRenameDeviceDialog = true
+                                },
+                                modifier = Modifier.testTag("plex_device_name_edit_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = stringResource(com.example.R.string.plex_device_identity_edit_cd),
+                                    tint = ZuneCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        if (onRegeneratePlexDeviceName != null) {
+                            IconButton(
+                                onClick = onRegeneratePlexDeviceName,
+                                modifier = Modifier.testTag("plex_device_name_regenerate_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = stringResource(com.example.R.string.plex_device_identity_regenerate_cd),
+                                    tint = PlexGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showRenameDeviceDialog && onUpdatePlexDeviceName != null) {
+                    AlertDialog(
+                        onDismissRequest = { showRenameDeviceDialog = false },
+                        containerColor = ZuneSurface,
+                        title = {
+                            Text(
+                                text = stringResource(com.example.R.string.plex_device_identity_dialog_title),
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        text = {
+                            OutlinedTextField(
+                                value = deviceNameDraft,
+                                onValueChange = { deviceNameDraft = it.take(48) },
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(com.example.R.string.plex_device_identity_dialog_hint),
+                                        color = ZuneTextSecondary
+                                    )
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = ZuneWhite,
+                                    unfocusedTextColor = ZuneWhite,
+                                    focusedBorderColor = ZuneCyan,
+                                    unfocusedBorderColor = ZuneSurfaceHighlight
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("plex_device_name_input")
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    val trimmed = deviceNameDraft.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        onUpdatePlexDeviceName(trimmed)
+                                    }
+                                    showRenameDeviceDialog = false
+                                },
+                                modifier = Modifier.testTag("plex_device_name_save_button")
+                            ) {
+                                Text(
+                                    text = stringResource(com.example.R.string.plex_device_identity_dialog_save),
+                                    color = PlexGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showRenameDeviceDialog = false }) {
+                                Text(
+                                    text = stringResource(com.example.R.string.plex_device_identity_dialog_cancel),
+                                    color = ZuneTextSecondary
+                                )
+                            }
+                        }
+                    )
                 }
 
                 AnimatedVisibility(visible = plexPinCode != null) {

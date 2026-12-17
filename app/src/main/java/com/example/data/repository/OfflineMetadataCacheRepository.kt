@@ -739,6 +739,91 @@ class OfflineMetadataCacheRepository(
         }
     }
 
+    /**
+     * Caches full track metadata (e.g., tracks pulled from Plex playlists or browsed albums)
+     * into Room's `indexed_tracks` table and the LRU disk cache for offline browsing,
+     * preserving any existing local lyrics, ratings, or favorite flags without falsely
+     * marking unplayed tracks as recently played.
+     */
+    suspend fun cacheTracksMetadataForOffline(
+        tracks: List<Track>,
+        serverId: String,
+        sectionId: String = "1"
+    ): Int {
+        if (tracks.isEmpty()) return 0
+        val effectiveServerId = serverId.trim().ifBlank { "local" }
+        val normalized = tracks
+            .filter { it.ratingKey.isNotBlank() || it.id.isNotBlank() }
+            .distinctBy { it.ratingKey.ifBlank { it.id } }
+        if (normalized.isEmpty()) return 0
+
+        val keys = normalized.map { it.ratingKey.ifBlank { it.id } }
+        val existingByKey = keys.chunked(200)
+            .flatMap { chunk -> plexDao.getIndexedTracksByKeys(effectiveServerId, chunk) }
+            .associateBy { it.ratingKey }
+
+        val entitiesToUpsert = normalized.map { trk ->
+            val key = trk.ratingKey.ifBlank { trk.id }
+            val existing = existingByKey[key]
+            val mergedTrack = trk.copy(
+                id = key,
+                ratingKey = key,
+                parentRatingKey = trk.parentRatingKey.ifBlank { existing?.parentRatingKey.orEmpty() },
+                streamUrl = trk.streamUrl.ifBlank { existing?.streamUrl.orEmpty() },
+                thumbUrl = trk.thumbUrl.ifBlank { existing?.thumbUrl.orEmpty() },
+                artistThumbUrl = trk.artistThumbUrl.ifBlank { existing?.artistThumbUrl.orEmpty() },
+                bitrate = trk.bitrate.ifBlank { existing?.bitrate.orEmpty() },
+                format = trk.format.ifBlank { existing?.format.orEmpty() },
+                lyrics = trk.lyrics.ifBlank { existing?.lyrics.orEmpty() },
+                isFavorite = trk.isFavorite || (existing?.isFavorite == true),
+                userRating = if (trk.userRating > 0f) trk.userRating else (existing?.userRating ?: 0f),
+                viewCount = maxOf(trk.viewCount, existing?.viewCount ?: 0),
+                lastViewedAt = maxOf(trk.lastViewedAt, existing?.lastViewedAt ?: 0L),
+                addedAt = maxOf(trk.addedAt, existing?.addedAt ?: 0L),
+                skipCount = maxOf(trk.skipCount, existing?.skipCount ?: 0),
+                lastSkippedAt = maxOf(trk.lastSkippedAt, existing?.lastSkippedAt ?: 0L)
+            )
+            libraryCacheManager?.putTrackMetadata(mergedTrack)
+            mergedTrack.toIndexedEntity(
+                serverId = effectiveServerId,
+                sectionId = existing?.sectionId?.ifBlank { sectionId } ?: sectionId
+            )
+        }
+
+        entitiesToUpsert.chunked(250).forEach { batch ->
+            plexDao.upsertIndexedTracks(batch)
+        }
+        return entitiesToUpsert.size
+    }
+
+    /**
+     * Unified offline track metadata resolver checking LRU memory/disk cache, Room recently played
+     * metadata, Room indexed tracks, and Room cached playlist tracks.
+     */
+    suspend fun getOfflineTrackMetadata(ratingKey: String): Track? {
+        val cleanKey = ratingKey.trim()
+        if (cleanKey.isBlank()) return null
+
+        libraryCacheManager?.getTrackMetadata(cleanKey)?.let { return it }
+
+        plexDao.getCachedRecentlyPlayedByKey(cleanKey)?.toModel()?.let {
+            libraryCacheManager?.putTrackMetadata(it)
+            return it
+        }
+
+        plexDao.getIndexedTrackByKey(cleanKey)?.toModel()?.let {
+            libraryCacheManager?.putTrackMetadata(it)
+            return it
+        }
+
+        plexDao.getPlaylistTrackMetadataByRatingKey(cleanKey)?.toTrackModel()?.let {
+            libraryCacheManager?.putTrackMetadata(it)
+            return it
+        }
+
+        return null
+    }
+
     companion object {
         fun deriveAlbumsFromCachedTracks(tracks: List<Track>): List<Album> {
             if (tracks.isEmpty()) return emptyList()

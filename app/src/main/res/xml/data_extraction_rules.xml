@@ -1,19 +1,18 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <!-- Strict allowlist: only non-sensitive user preference files are eligible for cloud backup.
+             All credential stores, Room databases, and offline JSON snapshots are excluded by default. -->
+        <include domain="sharedpref" path="zune_device_audio_profiles_v1.xml" />
+        <include domain="sharedpref" path="zune_app_update_prefs_v1.xml" />
+        <include domain="sharedpref" path="zune_storage_prefs.xml" />
+        <include domain="sharedpref" path="zune_youtube_video_overrides.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <!-- Strict allowlist for device-to-device transfer: excludes credentials, databases, and snapshots. -->
+        <include domain="sharedpref" path="zune_device_audio_profiles_v1.xml" />
+        <include domain="sharedpref" path="zune_app_update_prefs_v1.xml" />
+        <include domain="sharedpref" path="zune_storage_prefs.xml" />
+        <include domain="sharedpref" path="zune_youtube_video_overrides.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

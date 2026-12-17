@@ -2,6 +2,7 @@ package com.example.data.skins
 
 import android.content.Context
 import com.example.data.player.AtmosphereSoundPackRepository
+import com.example.data.remote.ZuneHttpClientProvider
 import com.example.model.AppSkinMode
 import com.example.model.AtmosphereType
 import kotlinx.coroutines.Dispatchers
@@ -9,11 +10,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
 
 enum class CustomizationPackInstallState {
     AVAILABLE_IN_REPO,
@@ -506,16 +507,20 @@ class CustomizationPackManager(
             val trimmedBase = remoteBranchRawBaseUrl.trimEnd('/')
             val fullUrl = "$trimmedBase/$cleanPath"
             runCatching {
-                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4500
-                    readTimeout = 4500
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/json")
-                }
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    if (body.isNotBlank()) {
-                        return body to ""
+                val client = ZuneHttpClientProvider.publicHttpsClientBuilder()
+                    .connectTimeout(4500, TimeUnit.MILLISECONDS)
+                    .readTimeout(4500, TimeUnit.MILLISECONDS)
+                    .build()
+                val request = Request.Builder()
+                    .url(fullUrl)
+                    .header("Accept", "application/json")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string().orEmpty()
+                        if (body.isNotBlank()) {
+                            return body to ""
+                        }
                     }
                 }
             }

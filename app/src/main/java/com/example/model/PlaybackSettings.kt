@@ -523,55 +523,49 @@ enum class DjMode(
         id = "off",
         title = "DJ Off",
         shortLabel = "DJ OFF",
-        subtitle = "Standard queue playback without Guest DJ intervention"
+        subtitle = "Standard queue playback without Guest DJ"
     ),
     DJ_STRETCH(
         id = "stretch",
         title = "DJ Stretch",
         shortLabel = "DJ STRETCH",
-        subtitle = "Sonic bridge: inserts & sequences tracks for smooth transitions between songs"
+        subtitle = "Adds a Sonic Adventure bridge between tracks in your queue"
     ),
     DJ_GEMINI(
         id = "gemini",
         title = "DJ Gemini",
         shortLabel = "DJ GEMINI",
-        subtitle = "Same-artist two-fers: follows each song with another track by the same artist"
+        subtitle = "Follows each track with the most sonically similar track on your server"
     ),
     DJ_FREEZE(
         id = "freeze",
         title = "DJ Freeze",
         shortLabel = "DJ FREEZE",
-        subtitle = "Vibe lock: freezes the current track's sonic mood & genre pocket"
+        subtitle = "Freezes on the current track's sonic vibe with similar tracks"
     ),
     DJ_TWOFER(
         id = "twofer",
         title = "DJ Twofer",
         shortLabel = "DJ TWOFER",
-        subtitle = "Version hunter: pairs songs with covers, live/remix takes, or title matches"
-    ),
-    DJ_DOPPELGANGER(
-        id = "doppelganger",
-        title = "DJ Doppelgänger",
-        shortLabel = "DOPPELGÄNGER",
-        subtitle = "Sonic twin: follows each song with a track by a sonically similar artist"
+        subtitle = "Follows each track with a second track by the same artist"
     ),
     DJ_GROUPIE(
         id = "groupie",
         title = "DJ Groupie",
         shortLabel = "DJ GROUPIE",
-        subtitle = "Artist mini-set: digs into 3-track blocks from each artist's catalog"
+        subtitle = "Keeps playing tracks by the current artist and kindred artists"
     ),
     DJ_CONTEMPO(
         id = "contempo",
         title = "DJ Contempo",
         shortLabel = "DJ CONTEMPO",
-        subtitle = "Time machine: plays tracks released in the same era (±5 years) as the current song"
+        subtitle = "Queues sonically related tracks from the same release era"
     ),
-    DJ_CRATE_DIGGER(
-        id = "crate_digger",
-        title = "DJ Crate Digger",
-        shortLabel = "DEEP CUTS",
-        subtitle = "Crate digger: surfaces unplayed B-sides, album deep cuts & dormant gems"
+    DJ_DOPPELGANGER(
+        id = "doppelganger",
+        title = "DJ Doppelgänger",
+        shortLabel = "DOPPELGÄNGER",
+        subtitle = "Follows each track with a sonically similar track by a different artist"
     );
 
     fun displayTitle(skinMode: AppSkinMode): String {
@@ -579,13 +573,12 @@ enum class DjMode(
         return when (this) {
             OFF -> "Sandwalk Off"
             DJ_STRETCH -> "Sandwalk Bridge"
-            DJ_GEMINI -> "Fedaykin Twin-Step"
+            DJ_GEMINI -> "Sonic Twin-Step"
             DJ_FREEZE -> "Stillsuit Lock"
-            DJ_TWOFER -> "Ghola Echo"
-            DJ_DOPPELGANGER -> "Face Dancer Twin"
-            DJ_GROUPIE -> "Sietch Troop Triad"
+            DJ_TWOFER -> "Fedaykin Twofer"
+            DJ_GROUPIE -> "Sietch Groupie"
             DJ_CONTEMPO -> "Imperial Chronicle"
-            DJ_CRATE_DIGGER -> "Deep Desert Cache"
+            DJ_DOPPELGANGER -> "Face Dancer Twin"
         }
     }
 
@@ -594,37 +587,36 @@ enum class DjMode(
         return when (this) {
             OFF -> "CADENCE OFF"
             DJ_STRETCH -> "SANDWALK"
-            DJ_GEMINI -> "FEDAYKIN"
+            DJ_GEMINI -> "GEMINI"
             DJ_FREEZE -> "STILLSUIT"
-            DJ_TWOFER -> "GHOLA"
-            DJ_DOPPELGANGER -> "TWIN"
+            DJ_TWOFER -> "TWOFER"
             DJ_GROUPIE -> "SIETCH"
             DJ_CONTEMPO -> "CHRONICLE"
-            DJ_CRATE_DIGGER -> "DEEP ERG"
+            DJ_DOPPELGANGER -> "TWIN"
         }
     }
 
     fun displaySubtitle(skinMode: AppSkinMode): String {
         if (!skinMode.isDune) return subtitle
         return when (this) {
-            OFF -> "Direct linear march without Fremen Sandwalk sequencing"
-            DJ_STRETCH -> "Non-rhythmic Sandwalk bridge: links songs across the open erg without attracting worms"
-            DJ_GEMINI -> "Fedaykin two-step: pairs each transmission with a second track by the same artist"
-            DJ_FREEZE -> "Stillsuit seal: locks the current acoustic mood and harmonic pocket"
-            DJ_TWOFER -> "Ghola resonance: pairs songs with alternate versions, live takes, or echoes"
-            DJ_DOPPELGANGER -> "Face Dancer mimic: follows each track with a sonically kindred artist"
-            DJ_GROUPIE -> "Sietch triad: sequences 3-track formations from each artist's archive"
-            DJ_CONTEMPO -> "Imperial calendar: plays transmissions from the same era (±5 standard years)"
-            DJ_CRATE_DIGGER -> "Deep desert excavation: uncovers buried B-sides and unplayed spice caches"
+            OFF -> "Direct linear march without Plex Sonic Guest DJ"
+            DJ_STRETCH -> "Sonic Adventure bridge: links tracks smoothly via Plex Sonic Path"
+            DJ_GEMINI -> "Follows each transmission with the nearest Plex Sonic match"
+            DJ_FREEZE -> "Stillsuit seal: locks onto the current track's Plex Sonic vibe"
+            DJ_TWOFER -> "Fedaykin pair: follows each transmission with a second track by the same artist"
+            DJ_GROUPIE -> "Sietch focus: stays with the current artist and sonically kindred archives"
+            DJ_CONTEMPO -> "Imperial calendar: plays Plex Sonic tracks from the same release era"
+            DJ_DOPPELGANGER -> "Face Dancer mimic: follows each track with a sonically similar different artist"
         }
     }
 
     companion object {
-        /** Alias for backwards compatibility with Two-Fer artist blocks. */
-        val DJ_TWINS: DjMode = DJ_GEMINI
+        /** Alias for backwards compatibility with legacy callers. */
+        val DJ_TWINS: DjMode = DJ_TWOFER
 
         fun fromId(id: String): DjMode {
-            if (id.equals("twins", ignoreCase = true)) return DJ_GEMINI
+            if (id.equals("twins", ignoreCase = true)) return DJ_TWOFER
+            if (id.equals("crate_digger", ignoreCase = true)) return OFF
             return entries.find { it.id.equals(id, ignoreCase = true) } ?: OFF
         }
     }

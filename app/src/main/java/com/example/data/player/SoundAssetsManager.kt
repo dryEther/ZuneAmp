@@ -2,6 +2,7 @@ package com.example.data.player
 
 import android.content.Context
 import android.util.Log
+import com.example.data.remote.ZuneHttpClientProvider
 import com.example.model.AtmosphereType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,7 +104,7 @@ class SoundAssetsManager(
         )
 
         private fun defaultHttpClient(): OkHttpClient {
-            return OkHttpClient.Builder()
+            return ZuneHttpClientProvider.publicHttpsClientBuilder()
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(true)

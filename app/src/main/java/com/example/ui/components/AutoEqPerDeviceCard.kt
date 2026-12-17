@@ -284,9 +284,7 @@ fun AutoEqPerDeviceCard(
                                             }
                                             IconButton(
                                                 onClick = { onDeleteProfile(profile.deviceKey) },
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .testTag("auto_eq_delete_${profile.deviceKey}")
+                                                modifier = Modifier.testTag("auto_eq_delete_${profile.deviceKey}")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.DeleteOutline,

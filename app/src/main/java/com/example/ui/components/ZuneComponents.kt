@@ -1553,69 +1553,72 @@ fun ZuneMiniPlayer(
                             val controlShape = if (isDuneSkin) CutCornerShape(7.dp) else CircleShape
                             IconButton(
                                 onClick = onToggleShuffle,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(controlShape)
-                                    .background(
-                                        if (playbackState.shuffle) {
-                                            if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.22f) else ZunePink.copy(alpha = 0.20f)
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    )
-                                    .testTag("mini_player_shuffle")
+                                modifier = Modifier.testTag("mini_player_shuffle")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Shuffle,
-                                    contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
-                                    tint = if (playbackState.shuffle) {
-                                        if (isDuneSkin) DunePoisonBlue else ZunePink
-                                    } else {
-                                        ZuneTextTertiary
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(controlShape)
+                                        .background(
+                                            if (playbackState.shuffle) {
+                                                if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.22f) else ZunePink.copy(alpha = 0.20f)
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shuffle,
+                                        contentDescription = if (playbackState.shuffle) "Shuffle On" else "Shuffle Off",
+                                        tint = if (playbackState.shuffle) {
+                                            if (isDuneSkin) DunePoisonBlue else ZunePink
+                                        } else {
+                                            ZuneTextTertiary
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(2.dp))
                         }
 
                         val playBtnShape = if (isDuneSkin) CutCornerShape(10.dp) else CircleShape
                         IconButton(
                             onClick = onTogglePlayPause,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(playBtnShape)
-                                .background(
-                                    if (isDuneSkin) {
-                                        Brush.linearGradient(listOf(DuneSpiceOrange, Color(0xFF9E3A0E)))
-                                    } else {
-                                        Brush.linearGradient(listOf(ZuneSurfaceHighlight, ZuneSurfaceHighlight))
-                                    }
-                                )
-                                .then(
-                                    if (isDuneSkin) {
-                                        Modifier.border(1.dp, DunePoisonBlue.copy(alpha = 0.75f), playBtnShape)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .testTag("mini_player_play_pause")
+                            modifier = Modifier.testTag("mini_player_play_pause")
                         ) {
-                            Icon(
-                                imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                                tint = ZuneWhite,
-                                modifier = Modifier.size(24.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(playBtnShape)
+                                    .background(
+                                        if (isDuneSkin) {
+                                            Brush.linearGradient(listOf(DuneSpiceOrange, Color(0xFF9E3A0E)))
+                                        } else {
+                                            Brush.linearGradient(listOf(ZuneSurfaceHighlight, ZuneSurfaceHighlight))
+                                        }
+                                    )
+                                    .then(
+                                        if (isDuneSkin) {
+                                            Modifier.border(1.dp, DunePoisonBlue.copy(alpha = 0.75f), playBtnShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                    tint = ZuneWhite,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
-
-                        Spacer(modifier = Modifier.width(2.dp))
 
                         IconButton(
                             onClick = onNext,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("mini_player_next")
+                            modifier = Modifier.testTag("mini_player_next")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipNext,
@@ -1629,28 +1632,32 @@ fun ZuneMiniPlayer(
                             val repeatShape = if (isDuneSkin) CutCornerShape(7.dp) else CircleShape
                             IconButton(
                                 onClick = onToggleRepeat,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(repeatShape)
-                                    .background(
-                                        if (playbackState.repeatMode != RepeatMode.OFF) {
-                                            if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.22f) else ZunePink.copy(alpha = 0.20f)
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    )
-                                    .testTag("mini_player_repeat")
+                                modifier = Modifier.testTag("mini_player_repeat")
                             ) {
-                                Icon(
-                                imageVector = if (playbackState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                contentDescription = "Repeat ${playbackState.repeatMode.name}",
-                                tint = if (playbackState.repeatMode != RepeatMode.OFF) ZunePink else ZuneTextTertiary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(repeatShape)
+                                        .background(
+                                            if (playbackState.repeatMode != RepeatMode.OFF) {
+                                                if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.22f) else ZunePink.copy(alpha = 0.20f)
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (playbackState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                        contentDescription = "Repeat ${playbackState.repeatMode.name}",
+                                        tint = if (playbackState.repeatMode != RepeatMode.OFF) ZunePink else ZuneTextTertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
             }
         }
     }

@@ -284,6 +284,33 @@ class SonicIntelligenceAndAutoEqTest {
     }
 
     @Test
+    fun sonicAdventure_usesExactPlexComputePathOrderWhenProvided() {
+        val library = createSampleLibrary()
+        val a1 = library.first { it.id == "t1" }
+        val a2 = library.first { it.id == "t5" }
+        val a3 = library.first { it.id == "t10" }
+        val leg1Bridge = listOf(library.first { it.id == "t3" }, library.first { it.id == "t9" })
+        val leg2Bridge = listOf(library.first { it.id == "t7" }, library.first { it.id == "t8" })
+
+        val adventure = SonicAdventureEngine.buildSonicAdventure(
+            anchors = listOf(a1, a2, a3),
+            allTracks = library,
+            computedPathsByPairKey = mapOf(
+                "${a1.ratingKey}->${a2.ratingKey}" to leg1Bridge,
+                "${a2.ratingKey}->${a3.ratingKey}" to leg2Bridge
+            )
+        )
+
+        assertEquals(
+            listOf("t1", "t3", "t9", "t5", "t7", "t8", "t10"),
+            adventure.tracks.map { it.id }
+        )
+        assertEquals(setOf(0, 3, 6), adventure.anchorTrackIndices)
+        assertEquals("PLEX SONIC ADVENTURE", adventure.sourceBadge)
+        assertTrue(adventure.reasonLine.contains("Plex Media Server Sonic Path"))
+    }
+
+    @Test
     fun hybridSonicSage_parsesNaturalLanguagePromptLocallyWithoutApiKey() {
         val library = createSampleLibrary()
         val bundle = SonicAdventureEngine.buildLocalHybridSonicSage(

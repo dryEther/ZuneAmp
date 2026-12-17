@@ -8,7 +8,9 @@ import com.example.ui.animation.ZunePivotSnapDistance
 import com.example.ui.components.formatTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -961,85 +963,98 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun smartShuffleEngine_applyDjMode_sequencesTwinsContempoAndCrateDigger() {
+    fun plexampGuestDjEngine_sequencesOfficialLineupAndGatesOnSonicAnalysis() = kotlinx.coroutines.runBlocking {
         val t1 = com.example.model.Track(id = "1", ratingKey = "1", title = "Song A1", artist = "Daft Punk", album = "Homework", durationMs = 200_000L, streamUrl = "https://plex.local/1", year = 1997, genre = "Electronic", viewCount = 10, trackIndex = 1)
         val t2 = com.example.model.Track(id = "2", ratingKey = "2", title = "Song B1", artist = "Radiohead", album = "OK Computer", durationMs = 240_000L, streamUrl = "https://plex.local/2", year = 1997, genre = "Alt Rock", viewCount = 5, trackIndex = 2)
         val t3 = com.example.model.Track(id = "3", ratingKey = "3", title = "Song A2", artist = "Daft Punk", album = "Discovery", durationMs = 210_000L, streamUrl = "https://plex.local/3", year = 2001, genre = "Electronic", viewCount = 0, trackIndex = 8)
         val t4 = com.example.model.Track(id = "4", ratingKey = "4", title = "Song C1", artist = "Massive Attack", album = "Mezzanine", durationMs = 220_000L, streamUrl = "https://plex.local/4", year = 1998, genre = "Electronic", viewCount = 0, trackIndex = 9)
-        val pool = listOf(t1, t2, t3, t4)
+        val t5 = com.example.model.Track(id = "5", ratingKey = "5", title = "Song A3", artist = "Daft Punk", album = "Human After All", durationMs = 205_000L, streamUrl = "https://plex.local/5", year = 2005, genre = "Electronic")
+        val bridge = com.example.model.Track(id = "6", ratingKey = "6", title = "Bridge Track", artist = "Air", album = "Moon Safari", durationMs = 215_000L, streamUrl = "https://plex.local/6", year = 1998, genre = "Electronic")
 
-        // 1. DJ Twins pairs anchor track (Daft Punk) with its companion track (t3)
-        val twins = com.example.data.player.SmartShuffleEngine.applyDjMode(com.example.model.DjMode.DJ_TWINS, pool, anchorTrack = t1)
-        assertEquals("1", twins.orderedQueue[0].ratingKey)
-        assertEquals("3", twins.orderedQueue[1].ratingKey)
-        assertTrue(twins.orderedQueue[1].smartShuffleReason.contains("2-FER"))
+        val fakeSonic = object : com.example.data.player.PlexSonicDataSource {
+            override suspend fun fetchNearestTracks(ratingKey: String, limit: Int, maxDistance: Float?): List<com.example.model.Track> =
+                listOf(t4, bridge, t3, t2, t5).filter { it.ratingKey != ratingKey }
 
-        // 2. DJ Freeze locks to Electronic genre pocket first
-        val freeze = com.example.data.player.SmartShuffleEngine.applyDjMode(com.example.model.DjMode.DJ_FREEZE, pool, anchorTrack = t1)
-        assertEquals("1", freeze.orderedQueue[0].ratingKey)
-        assertEquals("Electronic", freeze.orderedQueue[1].genre)
-        assertEquals("Electronic", freeze.orderedQueue[2].genre)
+            override suspend fun fetchSonicPath(startRatingKey: String, endRatingKey: String, maxBridgeTracks: Int): List<com.example.model.Track> =
+                listOf(bridge)
 
-        // 3. DJ Crate Digger surfaces unplayed deep cuts first after anchor
-        val crate = com.example.data.player.SmartShuffleEngine.applyDjMode(com.example.model.DjMode.DJ_CRATE_DIGGER, pool, anchorTrack = t1)
-        assertEquals("1", crate.orderedQueue[0].ratingKey)
-        assertEquals(0, crate.orderedQueue[1].viewCount)
-        assertTrue(crate.orderedQueue[1].smartShuffleReason.contains("DJ CRATE"))
+            override suspend fun fetchArtistTracks(artistName: String, limit: Int): List<com.example.model.Track> =
+                listOf(t1, t3, t5).filter { it.artist.equals(artistName, ignoreCase = true) }
 
-        // 4. DJ Twofer finds a cover / alternate recording with the same normalized title from libraryCatalog
-        val coverTrack = com.example.model.Track(
-            id = "5",
-            ratingKey = "5",
-            title = "Song A1 (Live Acoustic Version)",
-            artist = "Justice",
-            album = "Live Sessions",
-            durationMs = 215_000L,
-            streamUrl = "https://plex.local/5",
-            year = 2007,
-            genre = "Electronic"
+            override suspend fun fetchEraTracks(targetYear: Int, spanYears: Int, limit: Int): List<com.example.model.Track> =
+                listOf(t2, t4, bridge, t3).filter { kotlin.math.abs(it.year - targetYear) <= spanYears }
+        }
+
+        // 0. Disabled Sonic Analysis must refuse to build any Guest DJ queue (no local fallback)
+        assertNull(
+            com.example.data.player.PlexampGuestDjEngine.buildQueue(
+                mode = com.example.model.DjMode.DJ_GEMINI,
+                anchorTrack = t1,
+                upcomingTracks = listOf(t2),
+                dataSource = fakeSonic,
+                sonicAnalysisEnabled = false
+            )
         )
-        val twofer = com.example.data.player.SmartShuffleEngine.applyDjMode(
+
+        // 1. DJ Stretch inserts Sonic Path bridge between t1 and t2
+        val stretch = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = com.example.model.DjMode.DJ_STRETCH,
+            anchorTrack = t1,
+            upcomingTracks = listOf(t2),
+            dataSource = fakeSonic,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals(listOf("1", "6", "2"), stretch.tracks.map { it.ratingKey })
+
+        // 2. DJ Gemini inserts nearest sonic match (t4) right after anchor (t1)
+        val gemini = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = com.example.model.DjMode.DJ_GEMINI,
+            anchorTrack = t1,
+            upcomingTracks = listOf(t2),
+            dataSource = fakeSonic,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals("1", gemini.tracks[0].ratingKey)
+        assertEquals("4", gemini.tracks[1].ratingKey)
+        assertTrue(gemini.tracks[1].smartShuffleReason.contains("DJ GEMINI"))
+
+        // 3. DJ Twofer inserts second track by the exact same artist (Daft Punk) right after t1
+        val twofer = com.example.data.player.PlexampGuestDjEngine.buildQueue(
             mode = com.example.model.DjMode.DJ_TWOFER,
-            tracks = pool,
             anchorTrack = t1,
-            libraryCatalog = listOf(coverTrack)
-        )
-        assertEquals("1", twofer.orderedQueue[0].ratingKey)
-        assertEquals("5", twofer.orderedQueue[1].ratingKey)
-        assertTrue(twofer.orderedQueue[1].smartShuffleReason.contains("DJ TWOFER"))
+            upcomingTracks = listOf(t2),
+            dataSource = fakeSonic,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals("1", twofer.tracks[0].ratingKey)
+        assertEquals("Daft Punk", twofer.tracks[1].artist)
+        assertEquals("3", twofer.tracks[1].ratingKey)
 
-        // 5. DJ Doppelgänger pairs anchor track with a different artist in the same genre/era (Massive Attack, Electronic, 1998)
-        val doppel = com.example.data.player.SmartShuffleEngine.applyDjMode(
+        // 4. DJ Doppelgänger inserts a sonically similar track strictly by a different artist
+        val doppel = com.example.data.player.PlexampGuestDjEngine.buildQueue(
             mode = com.example.model.DjMode.DJ_DOPPELGANGER,
-            tracks = pool,
-            anchorTrack = t1
-        )
-        assertEquals("1", doppel.orderedQueue[0].ratingKey)
-        assertEquals("4", doppel.orderedQueue[1].ratingKey)
-        assertTrue(doppel.orderedQueue[1].smartShuffleReason.contains("DOPPELGÄNGER"))
-
-        // 6. DJ Groupie builds up to a 3-track artist mini-set using queue + libraryCatalog
-        val daft3 = com.example.model.Track(
-            id = "6",
-            ratingKey = "6",
-            title = "Song A3",
-            artist = "Daft Punk",
-            album = "Human After All",
-            durationMs = 205_000L,
-            streamUrl = "https://plex.local/6",
-            year = 2005,
-            genre = "Electronic"
-        )
-        val groupie = com.example.data.player.SmartShuffleEngine.applyDjMode(
-            mode = com.example.model.DjMode.DJ_GROUPIE,
-            tracks = pool,
             anchorTrack = t1,
-            libraryCatalog = listOf(daft3)
-        )
-        assertEquals("Daft Punk", groupie.orderedQueue[0].artist)
-        assertEquals("Daft Punk", groupie.orderedQueue[1].artist)
-        assertEquals("Daft Punk", groupie.orderedQueue[2].artist)
-        assertTrue(groupie.orderedQueue[2].smartShuffleReason.contains("DJ GROUPIE • SET 3/3"))
+            upcomingTracks = emptyList(),
+            dataSource = fakeSonic,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals("1", doppel.tracks[0].ratingKey)
+        assertNotEquals(t1.artist, doppel.tracks[1].artist)
+
+        // 5. DJ Groupie plays current artist's tracks first
+        val groupie = com.example.data.player.PlexampGuestDjEngine.buildQueue(
+            mode = com.example.model.DjMode.DJ_GROUPIE,
+            anchorTrack = t1,
+            upcomingTracks = emptyList(),
+            dataSource = fakeSonic,
+            sonicAnalysisEnabled = true
+        )!!
+        assertEquals("Daft Punk", groupie.tracks[0].artist)
+        assertEquals("Daft Punk", groupie.tracks[1].artist)
+        assertEquals("Daft Punk", groupie.tracks[2].artist)
+
+        // 6. Legacy crate_digger ID maps safely to OFF
+        assertEquals(com.example.model.DjMode.OFF, com.example.model.DjMode.fromId("crate_digger"))
     }
 
     @Test
@@ -1733,21 +1748,32 @@ class ExampleUnitTest {
     fun trackTransitionAntiSkipGuards_isolateTranscodeSessionsAndEvictTruncatedCacheFiles() {
         val playerManagerSource = java.io.File("src/main/java/com/example/data/player/MusicPlayerManager.kt").readText()
 
-        // 1. Transcode URLs must use per-session X-Plex-Client-Identifier=zune-plexamp-$sessionId
-        //    so concurrent or sequential requests never terminate an active Plex Universal Transcode session.
+        // 1. Transcode URLs must isolate each transcode stream via per-session X-Plex-Session-Identifier=$sessionId
+        //    (allocated via allocateScopedPlexSessionId) while preserving a persistent X-Plex-Client-Identifier=$clientId
+        //    so Plex does not register a new device on every song.
         assertTrue(
-            "Transcode URLs must isolate X-Plex-Client-Identifier per sessionId",
-            playerManagerSource.contains("X-Plex-Client-Identifier=zune-plexamp-\$sessionId")
+            "Transcode URLs must allocate a scoped per-playback Plex session ID",
+            playerManagerSource.contains("allocateScopedPlexSessionId(\"play\")")
+        )
+        assertTrue(
+            "Transcode URLs must isolate X-Plex-Session-Identifier per sessionId",
+            playerManagerSource.contains("X-Plex-Session-Identifier=\$sessionId")
+        )
+        assertTrue(
+            "Transcode URLs must preserve persistent X-Plex-Client-Identifier",
+            playerManagerSource.contains("X-Plex-Client-Identifier=\$clientId")
         )
 
-        // 2. onIsPlayingChanged(true) must NOT immediately call prefetchNextTrackInQueue() at 250ms buffer threshold
+        // 2. loadAndStart must cancel competing background prefetches (keeping only the active track's own prefetch)
+        //    and premature/mid-song STATE_ENDED must trigger attemptFallbackRecovery rather than skipping.
         assertTrue(
-            "loadAndStart must cancel any competing background prefetches when a new track starts",
-            playerManagerSource.contains("audioCacheManager.cancelAllPrefetches()")
+            "loadAndStart must cancel competing background prefetches when a new track starts",
+            playerManagerSource.contains("audioCacheManager.cancelAllPrefetchesExcept(ratingKey)")
         )
         assertTrue(
-            "Premature STATE_ENDED right after buffering must trigger attemptFallbackRecovery rather than skipping",
-            playerManagerSource.contains("Premature STATE_ENDED detected right after buffering")
+            "Premature or mid-song STATE_ENDED must trigger attemptFallbackRecovery rather than skipping",
+            playerManagerSource.contains("Unexpected premature STATE_ENDED") &&
+                playerManagerSource.contains("isEarlyPrematureEnd || isMidSongTruncation")
         )
 
         // 3. PlexAudioCacheManager must require MIN_COMPLETE_TRANSCODE_CACHE_BYTES for headerless transcode streams
@@ -1759,7 +1785,7 @@ class ExampleUnitTest {
         )
         assertTrue(
             "PlexAudioCacheManager must evict truncated smart cache files when smaller than duration floor",
-            cacheManagerSource.contains("Evicting truncated smart cache file")
+            cacheManagerSource.contains("Evicting truncated cache file")
         )
     }
 

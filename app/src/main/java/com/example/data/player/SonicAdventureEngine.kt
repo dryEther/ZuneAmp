@@ -22,12 +22,18 @@ import kotlin.math.abs
 object SonicAdventureEngine {
 
     /**
-     * Builds a smooth Sonic Adventure journey connecting [anchors] (2 to 4 tracks) in order,
-     * placing up to [stepsPerBridge] acoustically interpolated tracks between each consecutive pair.
+     * Builds a smooth Sonic Adventure journey connecting [anchors] (2 to 6 tracks) in order.
+     *
+     * Follows the original Plex / Plexamp Sonic Adventure design:
+     * 1. First uses Plex Media Server's native `GET /library/sections/{sectionId}/computePath`
+     *    tracks supplied in [computedPathsByPairKey] (keyed by `"$startKey->$endKey"`).
+     * 2. Only when a leg has no direct `computePath` result, falls back to Plex `/nearest`
+     *    neighbors + acoustic interpolation.
      */
     fun buildSonicAdventure(
         anchors: List<Track>,
         allTracks: List<Track>,
+        computedPathsByPairKey: Map<String, List<Track>> = emptyMap(),
         sonicNeighborsByAnchorKey: Map<String, List<Track>> = emptyMap(),
         similarArtistsByAnchorArtist: Map<String, List<String>> = emptyMap(),
         stepsPerBridge: Int = 4,
@@ -35,7 +41,7 @@ object SonicAdventureEngine {
     ): SmartPlaylistBundle {
         val cleanAnchors = anchors
             .distinctBy { it.ratingKey.ifBlank { it.id } }
-            .take(4)
+            .take(6)
 
         val currentHour = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY)
         val timeBucket = TimeOfDayBucket.fromHourOfDay(currentHour)
@@ -45,8 +51,8 @@ object SonicAdventureEngine {
                 id = "${SmartPlaylistKind.SONIC_ADVENTURE.idPrefix}-$nowMs",
                 kind = SmartPlaylistKind.SONIC_ADVENTURE,
                 title = "sonic adventure",
-                subtitle = "Pick 2–4 anchor tracks to begin",
-                reasonLine = "Select at least two tracks to weave an acoustic bridge.",
+                subtitle = "Pick 2–6 anchor tracks to begin",
+                reasonLine = "Select at least two tracks to build a Plex Sonic Adventure.",
                 sourceBadge = "SONIC ADVENTURE",
                 timeBucket = timeBucket,
                 generatedAtMs = nowMs,
@@ -68,6 +74,9 @@ object SonicAdventureEngine {
         val trackByKey = LinkedHashMap<String, Track>(allTracks.size + cleanAnchors.size)
         allTracks.forEach { t -> trackByKey.putIfAbsent(t.ratingKey.ifBlank { t.id }, t) }
         cleanAnchors.forEach { t -> trackByKey.putIfAbsent(t.ratingKey.ifBlank { t.id }, t) }
+        computedPathsByPairKey.values.flatten().forEach { t ->
+            trackByKey.putIfAbsent(t.ratingKey.ifBlank { t.id }, t)
+        }
         sonicNeighborsByAnchorKey.values.flatten().forEach { t ->
             trackByKey.putIfAbsent(t.ratingKey.ifBlank { t.id }, t)
         }
@@ -77,7 +86,8 @@ object SonicAdventureEngine {
         val journey = ArrayList<Track>()
         val anchorIndices = LinkedHashSet<Int>()
 
-        val hasPlexSonic = sonicNeighborsByAnchorKey.values.any { it.isNotEmpty() }
+        var usedComputePathLegs = 0
+        val hasPlexSonicNearest = sonicNeighborsByAnchorKey.values.any { it.isNotEmpty() }
         val hasListenBrainz = similarArtistsByAnchorArtist.values.any { it.isNotEmpty() }
 
         for (i in cleanAnchors.indices) {
@@ -90,7 +100,28 @@ object SonicAdventureEngine {
 
             val startKey = startAnchor.ratingKey.ifBlank { startAnchor.id }
             val endKey = endAnchor.ratingKey.ifBlank { endAnchor.id }
+            val pairKey = "$startKey->$endKey"
 
+            // 1. Official Plex / Plexamp Sonic Adventure path from /library/sections/{id}/computePath
+            val serverBridge = computedPathsByPairKey[pairKey]
+                .orEmpty()
+                .filter { candidate ->
+                    val key = candidate.ratingKey.ifBlank { candidate.id }
+                    key.isNotBlank() && !usedKeys.contains(key)
+                }
+
+            if (serverBridge.isNotEmpty()) {
+                usedComputePathLegs++
+                for (bridgeTrack in serverBridge) {
+                    val key = bridgeTrack.ratingKey.ifBlank { bridgeTrack.id }
+                    if (usedKeys.add(key)) {
+                        journey.add(bridgeTrack)
+                    }
+                }
+                continue
+            }
+
+            // 2. Fallback bridge when computePath returned empty for this leg
             val startSonicRanks = buildRankMap(sonicNeighborsByAnchorKey[startKey].orEmpty())
             val endSonicRanks = buildRankMap(sonicNeighborsByAnchorKey[endKey].orEmpty())
 
@@ -158,8 +189,9 @@ object SonicAdventureEngine {
             "sonic adventure"
         }
         val sourceBadge = when {
-            hasPlexSonic && hasListenBrainz -> "PLEX SONIC + LISTENBRAINZ"
-            hasPlexSonic -> "PLEX SONIC ADVENTURE"
+            usedComputePathLegs > 0 -> "PLEX SONIC ADVENTURE"
+            hasPlexSonicNearest && hasListenBrainz -> "PLEX SONIC + LISTENBRAINZ"
+            hasPlexSonicNearest -> "PLEX SONIC ADVENTURE"
             hasListenBrainz -> "LISTENBRAINZ BRIDGE"
             else -> "ACOUSTIC BRIDGE"
         }
@@ -170,10 +202,13 @@ object SonicAdventureEngine {
             title = title,
             subtitle = "${cleanAnchors.size} anchors bridged across ${journey.size} tracks",
             reasonLine = buildString {
-                append("Smoothly bridges ")
+                append("Bridges ")
                 append(cleanAnchors.joinToString(" → ") { it.title })
-                if (hasPlexSonic) append(" using Plex Sonic nearest-neighbor interpolation")
-                else append(" using acoustic era, genre, loudness & similar-artist interpolation")
+                when {
+                    usedComputePathLegs > 0 -> append(" via Plex Media Server Sonic Path")
+                    hasPlexSonicNearest -> append(" using Plex Sonic nearest-neighbor interpolation")
+                    else -> append(" using acoustic era, genre, loudness & similar-artist interpolation")
+                }
             },
             sourceBadge = sourceBadge,
             timeBucket = timeBucket,

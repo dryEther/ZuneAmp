@@ -144,6 +144,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(applicationContext)
+        com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(applicationContext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 splashScreen.setOnExitAnimationListener { splashView ->
@@ -218,6 +220,9 @@ fun ZuneApp(
     val recentlyPlayedTracks by viewModel.recentlyPlayedTracks.collectAsStateWithLifecycle()
     val quickMixes by viewModel.quickMixes.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val isSyncingPlaylists by viewModel.isSyncingPlaylists.collectAsStateWithLifecycle()
+    val pendingPlaylistSyncCount by viewModel.pendingPlaylistSyncCount.collectAsStateWithLifecycle()
+    val failedPlaylistSyncCount by viewModel.failedPlaylistSyncCount.collectAsStateWithLifecycle()
     val libraryDistributionDigest by viewModel.libraryDistributionDigest.collectAsStateWithLifecycle()
     val lastGeneratedAiPlaylist by viewModel.lastGeneratedAiPlaylist.collectAsStateWithLifecycle()
     val lastSonicSageBundle by viewModel.lastSonicSageBundle.collectAsStateWithLifecycle()
@@ -225,6 +230,10 @@ fun ZuneApp(
     val isRefreshingSmartPlaylists by viewModel.isRefreshingSmartPlaylists.collectAsStateWithLifecycle()
     val sonicAdventureResult by viewModel.sonicAdventureResult.collectAsStateWithLifecycle()
     val isBuildingSonicAdventure by viewModel.isBuildingSonicAdventure.collectAsStateWithLifecycle()
+    val sonicAdventurePickerState by viewModel.sonicAdventurePickerState.collectAsStateWithLifecycle()
+    val playlistEditorPickerState by viewModel.playlistEditorPickerState.collectAsStateWithLifecycle()
+    val plexDeviceName by viewModel.plexDeviceName.collectAsStateWithLifecycle()
+    val sonicCapabilityState by viewModel.sonicCapabilityState.collectAsStateWithLifecycle()
     val isGeneratingAiPlaylist by viewModel.isGeneratingAiPlaylist.collectAsStateWithLifecycle()
     val isTestingAiProvider by viewModel.isTestingAiProvider.collectAsStateWithLifecycle()
     val aiProviderTestStatus by viewModel.aiProviderTestStatus.collectAsStateWithLifecycle()
@@ -567,9 +576,10 @@ fun ZuneApp(
                                     viewModel.togglePin(it, "", "", "", "", 0L)
                                 },
                                 activeDjMode = playbackSettings.djMode,
+                                isGuestDjEnabled = sonicCapabilityState.isGuestDjEnabled,
                                 onSelectDjMode = { mode ->
                                     viewModel.setDjMode(mode)
-                                    if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
+                                    if (sonicCapabilityState.isGuestDjEnabled && viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
                                         viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
                                     }
                                 },
@@ -666,9 +676,11 @@ fun ZuneApp(
                                 onToggleFavorite = { viewModel.toggleFavorite(it) },
                                 onRateTrack = { trk, rating -> viewModel.rateTrack(trk, rating) },
                                 activeDjMode = playbackSettings.djMode,
+                                sonicCapabilityState = sonicCapabilityState,
+                                onRecheckSonicAnalysis = { viewModel.recheckServerSonicAnalysis() },
                                 onSelectDjMode = { mode ->
                                     viewModel.setDjMode(mode)
-                                    if (viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
+                                    if (sonicCapabilityState.isGuestDjEnabled && viewModel.playbackState.value.currentTrack == null && effectiveAllTracks.isNotEmpty() && mode != com.example.model.DjMode.OFF) {
                                         viewModel.playTrack(effectiveAllTracks.first(), effectiveAllTracks)
                                     }
                                 },
@@ -735,8 +747,32 @@ fun ZuneApp(
                                 isBuildingSonicAdventure = isBuildingSonicAdventure,
                                 onBuildSonicAdventure = { viewModel.buildSonicAdventure(it) },
                                 onClearSonicAdventureResult = { viewModel.clearSonicAdventureResult() },
+                                sonicAdventurePickerState = sonicAdventurePickerState,
+                                onOpenSonicAdventurePicker = { viewModel.openSonicAdventurePicker() },
+                                onSonicAdventureSearchQueryChange = { viewModel.onSonicAdventureSearchQueryChanged(it) },
+                                onLoadMoreSonicAdventureCandidates = { viewModel.loadMoreSonicAdventureCandidates() },
+                                playlistEditorPickerState = playlistEditorPickerState,
+                                onOpenPlaylistEditorPicker = { viewModel.openPlaylistEditorPicker() },
+                                onPlaylistEditorSearchQueryChange = { viewModel.onPlaylistEditorSearchQueryChanged(it) },
+                                onLoadMorePlaylistEditorCandidates = { viewModel.loadMorePlaylistEditorCandidates() },
+                                sonicCapabilityState = sonicCapabilityState,
+                                onRecheckSonicAnalysis = { viewModel.recheckServerSonicAnalysis() },
                                 lastSonicSageBundle = lastSonicSageBundle,
-                                currentTrack = rootPlayback.currentTrack
+                                currentTrack = rootPlayback.currentTrack,
+                                isSyncingPlaylists = isSyncingPlaylists,
+                                pendingPlaylistSyncCount = pendingPlaylistSyncCount,
+                                failedPlaylistSyncCount = failedPlaylistSyncCount,
+                                onSyncPlaylistsWithPlex = if (activeAccount != null) {
+                                    { viewModel.syncPlaylistsWithPlex(manualUserRequest = true) }
+                                } else {
+                                    null
+                                },
+                                onRetryPlaylistSync = { playlistId ->
+                                    viewModel.retryFailedPlaylistSync(playlistId)
+                                },
+                                onDiscardPlaylistSyncError = { playlistId ->
+                                    viewModel.discardFailedPlaylistChanges(playlistId)
+                                }
                             )
                         }
                         PivotSection.SETTINGS -> {
@@ -812,7 +848,10 @@ fun ZuneApp(
                                 onOpenAppUpdateChangelog = { viewModel.openAppUpdateChangelog() },
                                 savedDeviceAudioProfiles = savedDeviceAudioProfiles,
                                 onDeleteDeviceAudioProfile = { viewModel.deleteSavedDeviceAudioProfile(it) },
-                                onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() }
+                                onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() },
+                                plexDeviceName = plexDeviceName,
+                                onUpdatePlexDeviceName = { viewModel.updatePlexDeviceName(it) },
+                                onRegeneratePlexDeviceName = { viewModel.regeneratePlexDeviceName() }
                             )
                         }
                     }
@@ -1059,6 +1098,7 @@ private fun IsolatedNowPlayingDestination(
     val youtubeVideoState by viewModel.youtubeVideoState.collectAsStateWithLifecycle()
     val nowPlayingMode by viewModel.nowPlayingMode.collectAsStateWithLifecycle()
     val savedDeviceAudioProfiles by viewModel.savedDeviceAudioProfiles.collectAsStateWithLifecycle()
+    val sonicCapabilityState by viewModel.sonicCapabilityState.collectAsStateWithLifecycle()
     val effectivePlaybackState = if (livePlaybackState.currentTrack != null) {
         livePlaybackState
     } else {
@@ -1093,6 +1133,8 @@ private fun IsolatedNowPlayingDestination(
         onRefreshLyrics = { viewModel.refreshCurrentTrackLyrics() },
         onToggleSmartShuffle = { viewModel.toggleSmartShuffleEnabled() },
         onCycleDjMode = { viewModel.cycleDjMode() },
+        sonicCapabilityState = sonicCapabilityState,
+        onRecheckSonicAnalysis = { viewModel.recheckServerSonicAnalysis() },
         onRefreshMix = { viewModel.refreshActiveMix() },
         onNavigateToArtist = { viewModel.navigateToArtistForTrack(it) },
         onNavigateToAlbum = { viewModel.navigateToAlbumForTrack(it) },

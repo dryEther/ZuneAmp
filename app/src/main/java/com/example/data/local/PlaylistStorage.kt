@@ -111,7 +111,7 @@ class PlaylistStorage(context: Context) {
 
     @Synchronized
     fun clearAll() {
-        prefs.edit().clear().commit()
+        prefs.edit().clear().apply()
     }
 
     private fun persistState(playlists: List<Playlist>, deletedIds: Set<String>) {
@@ -123,7 +123,7 @@ class PlaylistStorage(context: Context) {
             prefs.edit()
                 .putString(KEY_SAVED_PLAYLISTS_JSON, array.toString())
                 .putStringSet(KEY_DELETED_PLAYLIST_IDS, deletedIds)
-                .commit()
+                .apply()
         } catch (e: Exception) {
             Log.e("PlaylistStorage", "Failed to persist playlists", e)
         }

@@ -133,3 +133,19 @@ data class SmartPlaylistBundle(
     val freshReleaseHighlights: List<String> = emptyList(),
     val anchorTrackIndices: Set<Int> = emptySet()
 )
+
+/**
+ * Paginated track picker & Plex server search state for the Sonic Adventure anchor builder.
+ */
+@Immutable
+data class SonicAdventurePickerState(
+    val query: String = "",
+    val tracks: List<Track> = emptyList(),
+    val totalCount: Int = 0,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false,
+    val isServerBacked: Boolean = false,
+    val statusNote: String? = null
+)
+

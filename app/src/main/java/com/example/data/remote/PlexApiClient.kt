@@ -7,12 +7,7 @@ import com.example.model.Album
 import com.example.model.Artist
 import com.example.model.Track
 import java.io.Reader
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -31,10 +26,16 @@ open class PlexApiClient {
     private val client: OkHttpClient = buildOkHttpClient(connectTimeoutSec = 15L, readTimeoutSec = 60L)
     private val probeClient: OkHttpClient = buildOkHttpClient(connectTimeoutSec = 4L, readTimeoutSec = 8L)
     private val sonicNearestCache = java.util.concurrent.ConcurrentHashMap<String, List<Track>>()
+    private val sonicPathCache = java.util.concurrent.ConcurrentHashMap<String, List<Track>>()
     private val sonicUnsupportedServers = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val sonicVerifiedServers = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val machineIdCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val clientIdentifier: String
         get() = com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier()
+
+    val deviceName: String
+        get() = com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName()
 
     companion object {
         fun normalizeServerUrl(rawUrl: String): String {
@@ -134,25 +135,20 @@ open class PlexApiClient {
             connectTimeoutSec: Long = 15L,
             readTimeoutSec: Long = 60L
         ): OkHttpClient {
-            val builder = OkHttpClient.Builder()
+            return ZuneHttpClientProvider.plexClientBuilder()
                 .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
                 .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
-            try {
-                val trustAllCerts = arrayOf<TrustManager>(
-                    object : X509TrustManager {
-                        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                .addInterceptor { chain ->
+                    val original = chain.request()
+                    val updated = original.newBuilder()
+                    for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders()) {
+                        if (original.header(headerName).isNullOrBlank() && headerValue.isNotBlank()) {
+                            updated.header(headerName, headerValue)
+                        }
                     }
-                )
-                val sslContext = SSLContext.getInstance("TLS")
-                sslContext.init(null, trustAllCerts, SecureRandom())
-                val trustManager = trustAllCerts[0] as X509TrustManager
-                builder.sslSocketFactory(sslContext.socketFactory, trustManager)
-                builder.hostnameVerifier { _, _ -> true }
-            } catch (_: Exception) {
-            }
-            return builder.build()
+                    chain.proceed(updated.build())
+                }
+                .build()
         }
     }
 
@@ -1192,6 +1188,345 @@ open class PlexApiClient {
         }
     }
 
+    /**
+     * Probes whether Plex Sonic Analysis is enabled and has analyzed data on the target Plex Media Server.
+     *
+     * Strategy:
+     * 1. Checks section preferences (`GET /library/sections/{sectionId}/prefs`) when available to detect
+     *    explicitly disabled `musicAnalysis = "0"`.
+     * 2. Probes `GET /library/metadata/{ratingKey}/nearest?limit=5&maxDistance=0.90` on up to 3 sample tracks
+     *    from the library (in case 1 newly added track has not yet been analyzed).
+     * 3. Returns [com.example.model.PlexSonicAnalysisStatus.ENABLED] ONLY when the server responds with
+     *    analyzed sonic neighbors; otherwise returns [com.example.model.PlexSonicAnalysisStatus.DISABLED]
+     *    with a clear human-readable reason.
+     */
+    open suspend fun probeSonicAnalysisEnabled(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        sampleRatingKeys: List<String>,
+        forceRefresh: Boolean = false
+    ): com.example.model.PlexSonicCapabilityState = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) {
+            return@withContext com.example.model.PlexSonicCapabilityState(
+                status = com.example.model.PlexSonicAnalysisStatus.DISABLED,
+                detailMessage = "Connect to a Plex server with Sonic Analysis enabled to use Guest DJ.",
+                checkedServerUrl = cleanUrl
+            )
+        }
+        if (forceRefresh) {
+            sonicUnsupportedServers.remove(cleanUrl)
+            sonicVerifiedServers.remove(cleanUrl)
+            sonicNearestCache.keys.removeIf { it.startsWith("$cleanUrl::") }
+            sonicPathCache.keys.removeIf { it.startsWith("$cleanUrl::") }
+        } else {
+            if (sonicVerifiedServers.contains(cleanUrl)) {
+                return@withContext com.example.model.PlexSonicCapabilityState(
+                    status = com.example.model.PlexSonicAnalysisStatus.ENABLED,
+                    detailMessage = "Plex Sonic Analysis active on server",
+                    checkedServerUrl = cleanUrl
+                )
+            }
+            if (sonicUnsupportedServers.contains(cleanUrl)) {
+                return@withContext com.example.model.PlexSonicCapabilityState(
+                    status = com.example.model.PlexSonicAnalysisStatus.DISABLED,
+                    detailMessage = "Sonic Analysis is not enabled on this Plex server.",
+                    checkedServerUrl = cleanUrl
+                )
+            }
+        }
+
+        // 1. Check section preference `musicAnalysis` if a sectionId is known (best-effort; non-admin tokens may get 401/403).
+        var prefExplicitlyDisabled = false
+        if (sectionId.isNotBlank()) {
+            try {
+                val prefReq = Request.Builder()
+                    .url("$cleanUrl/library/sections/${sectionId.trim()}/prefs")
+                    .header("X-Plex-Token", cleanToken)
+                    .header("Accept", "application/json")
+                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .build()
+                probeClient.newCall(prefReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (bodyStr.isNotBlank()) {
+                            val root = JSONObject(bodyStr).optJSONObject("MediaContainer")
+                            val settings = root?.optJSONArray("Setting")
+                            if (settings != null) {
+                                for (i in 0 until settings.length()) {
+                                    val s = settings.optJSONObject(i) ?: continue
+                                    val id = s.optString("id", "")
+                                    if (id.equals("musicAnalysis", ignoreCase = true) ||
+                                        id.equals("sonicAnalysis", ignoreCase = true)
+                                    ) {
+                                        val value = s.optString("value", s.optString("default", "")).trim()
+                                        if (value == "0" || value.equals("false", ignoreCase = true) || value.equals("never", ignoreCase = true)) {
+                                            prefExplicitlyDisabled = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Non-fatal: continue to live /nearest probe
+            }
+        }
+
+        // 2. Resolve up to 3 sample track ratingKeys (from caller or quick server fetch).
+        val probeKeys = sampleRatingKeys
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(3)
+            .ifEmpty {
+                if (sectionId.isNotBlank()) {
+                    fetchSortedTracks(cleanUrl, cleanToken, sectionId.trim(), "sort=viewCount:desc", limit = 3)
+                        .map { it.ratingKey.ifBlank { it.id } }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .take(3)
+                } else {
+                    emptyList()
+                }
+            }
+
+        if (probeKeys.isEmpty()) {
+            val msg = if (prefExplicitlyDisabled) {
+                "Sonic Analysis is turned off in your Plex music library settings."
+            } else {
+                "No music tracks available on this Plex server to verify Sonic Analysis."
+            }
+            return@withContext com.example.model.PlexSonicCapabilityState(
+                status = com.example.model.PlexSonicAnalysisStatus.DISABLED,
+                detailMessage = msg,
+                checkedServerUrl = cleanUrl
+            )
+        }
+
+        var sawUnsupportedHttpCode = false
+        var sawNetworkError = false
+        for (key in probeKeys) {
+            try {
+                val url = "$cleanUrl/library/metadata/$key/nearest?limit=5&maxDistance=0.90&excludeFields=summary,lyrics"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("X-Plex-Token", cleanToken)
+                    .header("Accept", "application/json")
+                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .build()
+
+                probeClient.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 400 || response.code == 404 || response.code == 501 -> {
+                            sawUnsupportedHttpCode = true
+                        }
+                        response.isSuccessful -> {
+                            val charStream = response.body?.charStream()
+                            if (charStream != null) {
+                                val tracks = parseTracksStreaming(charStream, cleanUrl, cleanToken, 0).items
+                                    .filter { it.ratingKey.ifBlank { it.id } != key }
+                                if (tracks.isNotEmpty()) {
+                                    sonicUnsupportedServers.remove(cleanUrl)
+                                    sonicVerifiedServers.add(cleanUrl)
+                                    sonicNearestCache["$cleanUrl::$key::5"] = tracks
+                                    return@withContext com.example.model.PlexSonicCapabilityState(
+                                        status = com.example.model.PlexSonicAnalysisStatus.ENABLED,
+                                        detailMessage = "Plex Sonic Analysis active on server",
+                                        checkedServerUrl = cleanUrl
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                sawNetworkError = true
+            }
+            if (sawUnsupportedHttpCode) break
+        }
+
+        sonicVerifiedServers.remove(cleanUrl)
+        if (sawUnsupportedHttpCode || prefExplicitlyDisabled) {
+            sonicUnsupportedServers.add(cleanUrl)
+        }
+        val reason = when {
+            prefExplicitlyDisabled ->
+                "Sonic Analysis is disabled in your Plex music library settings."
+            sawUnsupportedHttpCode ->
+                "Sonic Analysis is not enabled on this Plex server (requires Plex Pass & Sonic Analysis)."
+            sawNetworkError ->
+                "Could not reach Plex Sonic Analysis endpoint on this server."
+            else ->
+                "No Sonic Analysis fingerprints found on this Plex server yet. Enable and run Sonic Analysis on your music library."
+        }
+        com.example.model.PlexSonicCapabilityState(
+            status = com.example.model.PlexSonicAnalysisStatus.DISABLED,
+            detailMessage = reason,
+            checkedServerUrl = cleanUrl
+        )
+    }
+
+    /**
+     * Computes a Plex Sonic Adventure bridge path between [startRatingKey] and [endRatingKey]
+     * using Plex Media Server's `GET /library/sections/{sectionId}/computePath` endpoint
+     * (the exact server API behind Plexamp's DJ Stretch & Sonic Adventure).
+     */
+    open suspend fun fetchSonicPath(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        startRatingKey: String,
+        endRatingKey: String,
+        maxBridgeTracks: Int = 3
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val cleanStart = startRatingKey.trim()
+        val cleanEnd = endRatingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanSection.isBlank() ||
+            cleanStart.isBlank() || cleanEnd.isBlank() || cleanStart == cleanEnd
+        ) {
+            return@withContext emptyList()
+        }
+        if (sonicUnsupportedServers.contains(cleanUrl)) {
+            return@withContext emptyList()
+        }
+        val cacheKey = "$cleanUrl::$cleanSection::$cleanStart->$cleanEnd::$maxBridgeTracks"
+        sonicPathCache[cacheKey]?.let { return@withContext it }
+
+        try {
+            val encodedStartId = java.net.URLEncoder.encode(cleanStart, "UTF-8")
+            val encodedEndId = java.net.URLEncoder.encode(cleanEnd, "UTF-8")
+            val encodedStartMeta = java.net.URLEncoder.encode("/library/metadata/$cleanStart", "UTF-8")
+            val encodedEndMeta = java.net.URLEncoder.encode("/library/metadata/$cleanEnd", "UTF-8")
+
+            // Primary official Plex Media Server / Plexamp Sonic Adventure contract: startID & endID
+            // Fallback for older PMS builds that accept /library/metadata/{key} in start & end
+            val candidateUrls = listOf(
+                "$cleanUrl/library/sections/$cleanSection/computePath?startID=$encodedStartId&endID=$encodedEndId&excludeFields=summary,lyrics",
+                "$cleanUrl/library/sections/$cleanSection/computePath?start=$encodedStartMeta&end=$encodedEndMeta&excludeFields=summary,lyrics"
+            )
+
+            var bridge: List<Track> = emptyList()
+            for (url in candidateUrls) {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("X-Plex-Token", cleanToken)
+                    .header("Accept", "application/json")
+                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .build()
+
+                val parsed = probeClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use emptyList()
+                    val charStream = response.body?.charStream() ?: return@use emptyList()
+                    parseTracksStreaming(charStream, cleanUrl, cleanToken, 0).items
+                }
+                if (parsed.isNotEmpty()) {
+                    bridge = parsed
+                        .filter { trk ->
+                            val k = trk.ratingKey.ifBlank { trk.id }
+                            k != cleanStart && k != cleanEnd
+                        }
+                        .distinctBy { it.ratingKey.ifBlank { it.id } }
+                        .take(maxBridgeTracks.coerceIn(1, 24))
+                    break
+                }
+            }
+
+            if (sonicPathCache.size > 120) {
+                sonicPathCache.clear()
+            }
+            if (bridge.isNotEmpty()) {
+                sonicPathCache[cacheKey] = bridge
+            }
+            bridge
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Queries tracks by a specific artist directly from the Plex music library section.
+     * Used by Plexamp Guest DJ modes (DJ Twofer, DJ Groupie) when Sonic Analysis is active.
+     */
+    open suspend fun fetchArtistTracksFromServer(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        artistName: String,
+        limit: Int = 40
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val cleanArtist = artistName.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanSection.isBlank() || cleanArtist.isBlank()) {
+            return@withContext emptyList()
+        }
+        try {
+            val encodedArtist = java.net.URLEncoder.encode(cleanArtist, "UTF-8")
+            val clampedLimit = limit.coerceIn(5, 80)
+            val url = "$cleanUrl/library/sections/$cleanSection/all?type=10&artist.title=$encodedArtist&excludeFields=summary,lyrics&X-Plex-Container-Start=0&X-Plex-Container-Size=$clampedLimit"
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Plex-Token", cleanToken)
+                .header("Accept", "application/json")
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val charStream = response.body?.charStream() ?: return@use emptyList()
+                parseTracksStreaming(charStream, cleanUrl, cleanToken, 0).items
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Queries tracks released within [targetYear] ± [spanYears] directly from the Plex music library section.
+     * Used by Plexamp's DJ Contempo when Sonic Analysis is active.
+     */
+    open suspend fun fetchEraTracksFromServer(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        targetYear: Int,
+        spanYears: Int = 5,
+        limit: Int = 40
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanSection.isBlank() || targetYear !in 1900..2100) {
+            return@withContext emptyList()
+        }
+        try {
+            val minYear = (targetYear - spanYears).coerceAtLeast(1900)
+            val maxYear = (targetYear + spanYears).coerceAtMost(2100)
+            val clampedLimit = limit.coerceIn(5, 80)
+            val url = "$cleanUrl/library/sections/$cleanSection/all?type=10&album.year%3E%3D$minYear&album.year%3C%3D$maxYear&excludeFields=summary,lyrics&X-Plex-Container-Start=0&X-Plex-Container-Size=$clampedLimit"
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Plex-Token", cleanToken)
+                .header("Accept", "application/json")
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val charStream = response.body?.charStream() ?: return@use emptyList()
+                parseTracksStreaming(charStream, cleanUrl, cleanToken, 0).items
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun isSonicLikelySupported(serverUrl: String): Boolean {
         val cleanUrl = normalizeServerUrl(serverUrl)
         return cleanUrl.isNotBlank() && !sonicUnsupportedServers.contains(cleanUrl)
@@ -1199,7 +1534,284 @@ open class PlexApiClient {
 
     fun resetSonicCapabilityCache() {
         sonicUnsupportedServers.clear()
+        sonicVerifiedServers.clear()
         sonicNearestCache.clear()
+        sonicPathCache.clear()
+    }
+
+    data class PlexPagedTracksResult(
+        val items: List<Track>,
+        val totalSize: Int,
+        val hasMore: Boolean
+    )
+
+    /**
+     * Fetches a single paginated slice of tracks directly from Plex Media Server using
+     * `X-Plex-Container-Start` and `X-Plex-Container-Size`, matching Plexamp's library browser.
+     */
+    open suspend fun fetchTracksPage(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        start: Int = 0,
+        pageSize: Int = 100
+    ): PlexPagedTracksResult = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val safeStart = start.coerceAtLeast(0)
+        val safeSize = pageSize.coerceIn(10, 250)
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanSection.isBlank()) {
+            return@withContext PlexPagedTracksResult(emptyList(), 0, false)
+        }
+        try {
+            val url = "$cleanUrl/library/sections/$cleanSection/all?type=10&sort=titleSort:asc&excludeFields=summary,lyrics&X-Plex-Container-Start=$safeStart&X-Plex-Container-Size=$safeSize"
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Container-Start", safeStart.toString())
+                .header("X-Plex-Container-Size", safeSize.toString())
+                .header("Accept", "application/json")
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@use PlexPagedTracksResult(emptyList(), 0, false)
+                }
+                val charStream = response.body?.charStream()
+                    ?: return@use PlexPagedTracksResult(emptyList(), 0, false)
+                val parsed = parseTracksStreaming(charStream, cleanUrl, cleanToken, safeStart)
+                val total = if (parsed.totalSize >= 0) parsed.totalSize else (safeStart + parsed.items.size)
+                val hasMore = parsed.items.isNotEmpty() && (safeStart + parsed.items.size) < total
+                PlexPagedTracksResult(
+                    items = parsed.items,
+                    totalSize = total,
+                    hasMore = hasMore
+                )
+            }
+        } catch (_: Throwable) {
+            PlexPagedTracksResult(emptyList(), 0, false)
+        }
+    }
+
+    /**
+     * Searches tracks across the Plex Media Server using Plexamp's native endpoints:
+     * - Page 0 combines `/hubs/search` (cross-field relevance search across title, artist, album)
+     *   with paginated `/library/sections/{sectionId}/all?type=10` queries on title, artist, and album.
+     * - Subsequent pages (`start > 0`) stream additional pages via `X-Plex-Container-Start` / `Size`
+     *   so every matching song in the library is reachable while scrolling.
+     */
+    open suspend fun searchTracksOnServer(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        query: String,
+        start: Int = 0,
+        pageSize: Int = 100
+    ): PlexPagedTracksResult = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val cleanQuery = query.trim()
+        val safeStart = start.coerceAtLeast(0)
+        val safeSize = pageSize.coerceIn(10, 200)
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanQuery.isBlank()) {
+            return@withContext PlexPagedTracksResult(emptyList(), 0, false)
+        }
+        val encodedQuery = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+
+        try {
+            coroutineScope {
+                val hubJob: kotlinx.coroutines.Deferred<List<Track>>? = if (safeStart == 0) {
+                    async<List<Track>>(Dispatchers.IO) {
+                        val sectionSuffix = if (cleanSection.isNotBlank()) "&sectionId=$cleanSection" else ""
+                        val hubUrl = "$cleanUrl/hubs/search?query=$encodedQuery&limit=$safeSize$sectionSuffix&excludeFields=summary,lyrics"
+                        val request = Request.Builder()
+                            .url(hubUrl)
+                            .header("X-Plex-Token", cleanToken)
+                            .header("Accept", "application/json")
+                            .header("X-Plex-Client-Identifier", clientIdentifier)
+                            .build()
+                        try {
+                            probeClient.newCall(request).execute().use { response ->
+                                if (!response.isSuccessful) return@use emptyList<Track>()
+                                val charStream = response.body?.charStream() ?: return@use emptyList<Track>()
+                                parseHubSearchTracks(charStream, cleanUrl, cleanToken)
+                            }
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                } else null
+
+                val titleJob: kotlinx.coroutines.Deferred<PlexPagedTracksResult>? = if (cleanSection.isNotBlank()) {
+                    async(Dispatchers.IO) {
+                        fetchFilteredTracksPage(
+                            cleanUrl, cleanToken, cleanSection,
+                            filterParam = "title=$encodedQuery",
+                            start = safeStart,
+                            pageSize = safeSize
+                        )
+                    }
+                } else null
+
+                val artistJob: kotlinx.coroutines.Deferred<PlexPagedTracksResult>? = if (cleanSection.isNotBlank()) {
+                    async(Dispatchers.IO) {
+                        fetchFilteredTracksPage(
+                            cleanUrl, cleanToken, cleanSection,
+                            filterParam = "artist.title=$encodedQuery",
+                            start = safeStart,
+                            pageSize = safeSize
+                        )
+                    }
+                } else null
+
+                val albumJob: kotlinx.coroutines.Deferred<PlexPagedTracksResult>? = if (cleanSection.isNotBlank()) {
+                    async(Dispatchers.IO) {
+                        fetchFilteredTracksPage(
+                            cleanUrl, cleanToken, cleanSection,
+                            filterParam = "album.title=$encodedQuery",
+                            start = safeStart,
+                            pageSize = safeSize
+                        )
+                    }
+                } else null
+
+                val hubTracks = hubJob?.await().orEmpty()
+                val titlePage = titleJob?.await() ?: PlexPagedTracksResult(emptyList(), 0, false)
+                val artistPage = artistJob?.await() ?: PlexPagedTracksResult(emptyList(), 0, false)
+                val albumPage = albumJob?.await() ?: PlexPagedTracksResult(emptyList(), 0, false)
+
+                val merged = LinkedHashMap<String, Track>()
+                fun addAllUnique(list: List<Track>) {
+                    for (trk in list) {
+                        val key = trk.ratingKey.ifBlank { trk.id }
+                        if (key.isNotBlank()) {
+                            merged.putIfAbsent(key, trk)
+                        }
+                    }
+                }
+                // Preserve Plex /hubs/search top relevance first on page 0, then full section matches
+                addAllUnique(hubTracks)
+                addAllUnique(titlePage.items)
+                addAllUnique(artistPage.items)
+                addAllUnique(albumPage.items)
+
+                val items = merged.values.toList()
+                val hasMore = titlePage.hasMore || artistPage.hasMore || albumPage.hasMore
+                val estimatedTotal = maxOf(
+                    safeStart + items.size,
+                    titlePage.totalSize,
+                    artistPage.totalSize,
+                    albumPage.totalSize
+                )
+                PlexPagedTracksResult(
+                    items = items,
+                    totalSize = estimatedTotal,
+                    hasMore = hasMore
+                )
+            }
+        } catch (_: Throwable) {
+            PlexPagedTracksResult(emptyList(), 0, false)
+        }
+    }
+
+    private fun fetchFilteredTracksPage(
+        cleanUrl: String,
+        cleanToken: String,
+        cleanSection: String,
+        filterParam: String,
+        start: Int,
+        pageSize: Int
+    ): PlexPagedTracksResult {
+        val url = "$cleanUrl/library/sections/$cleanSection/all?type=10&$filterParam&sort=titleSort:asc&excludeFields=summary,lyrics&X-Plex-Container-Start=$start&X-Plex-Container-Size=$pageSize"
+        val request = Request.Builder()
+            .url(url)
+            .header("X-Plex-Token", cleanToken)
+            .header("X-Plex-Container-Start", start.toString())
+            .header("X-Plex-Container-Size", pageSize.toString())
+            .header("Accept", "application/json")
+            .header("X-Plex-Client-Identifier", clientIdentifier)
+            .build()
+        return try {
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use PlexPagedTracksResult(emptyList(), 0, false)
+                val charStream = response.body?.charStream()
+                    ?: return@use PlexPagedTracksResult(emptyList(), 0, false)
+                val parsed = parseTracksStreaming(charStream, cleanUrl, cleanToken, start)
+                val total = if (parsed.totalSize >= 0) parsed.totalSize else (start + parsed.items.size)
+                val hasMore = parsed.items.isNotEmpty() && (start + parsed.items.size) < total
+                PlexPagedTracksResult(parsed.items, total, hasMore)
+            }
+        } catch (_: Throwable) {
+            PlexPagedTracksResult(emptyList(), 0, false)
+        }
+    }
+
+    private fun parseHubSearchTracks(
+        charStream: Reader,
+        cleanUrl: String,
+        cleanToken: String
+    ): List<Track> {
+        val items = ArrayList<Track>()
+        var indexCounter = 0
+        JsonReader(charStream).use { reader ->
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) return items
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val rootName = reader.nextName()
+                if (rootName == "MediaContainer" && reader.peek() == JsonToken.BEGIN_OBJECT) {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "Hub" && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                    var hubType = ""
+                                    val hubTracks = ArrayList<Track>()
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        when (reader.nextName()) {
+                                            "type" -> hubType = nextStringSafe(reader)
+                                            "Metadata" -> {
+                                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                                    reader.beginArray()
+                                                    while (reader.hasNext()) {
+                                                        indexCounter++
+                                                        parseSingleTrack(reader, cleanUrl, cleanToken, indexCounter)?.let {
+                                                            hubTracks.add(it)
+                                                        }
+                                                    }
+                                                    reader.endArray()
+                                                } else {
+                                                    reader.skipValue()
+                                                }
+                                            }
+                                            else -> reader.skipValue()
+                                        }
+                                    }
+                                    reader.endObject()
+                                    if (hubType.equals("track", ignoreCase = true)) {
+                                        items.addAll(hubTracks)
+                                    }
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                } else {
+                    reader.skipValue()
+                }
+            }
+            reader.endObject()
+        }
+        return items
     }
 
     /**
@@ -1805,7 +2417,8 @@ open class PlexApiClient {
         reader: JsonReader,
         cleanUrl: String,
         cleanToken: String,
-        defaultIndex: Int
+        defaultIndex: Int,
+        onPlaylistItemId: ((String) -> Unit)? = null
     ): Track? {
         if (reader.peek() != JsonToken.BEGIN_OBJECT) {
             reader.skipValue()
@@ -1847,6 +2460,10 @@ open class PlexApiClient {
         while (reader.hasNext()) {
             when (reader.nextName()) {
                 "ratingKey" -> ratingKey = nextStringSafe(reader)
+                "playlistItemID" -> {
+                    val itemId = nextStringSafe(reader)
+                    if (itemId.isNotEmpty()) onPlaylistItemId?.invoke(itemId)
+                }
                 "parentRatingKey" -> parentRatingKey = nextStringSafe(reader)
                 "title" -> title = nextStringSafe(reader)
                 "grandparentTitle" -> grandparentTitle = nextStringSafe(reader)
@@ -2009,10 +2626,11 @@ open class PlexApiClient {
             clientIdentifier,
             com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID
         )
+        val encodedDeviceName = Uri.encode(deviceName)
         val persistentSessionId = "${safeClientId}_media_session"
         val encodedKey = Uri.encode(effectiveKey)
         val universalTranscodeUrl = if (cleanUrl.isNotEmpty()) {
-            "$cleanUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$encodedKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=1&maxAudioBitrate=320&audioCodec=mp3&session=$persistentSessionId&X-Plex-Session-Identifier=$persistentSessionId&X-Plex-Platform=Chrome&X-Plex-Product=Plex%20Web&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$cleanToken&X-Plex-Client-Identifier=$safeClientId"
+            "$cleanUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$encodedKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=1&maxAudioBitrate=320&audioCodec=mp3&session=$persistentSessionId&X-Plex-Session-Identifier=$persistentSessionId&X-Plex-Platform=Chrome&X-Plex-Product=Plex%20Web&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Device-Name=$encodedDeviceName&X-Plex-Token=$cleanToken&X-Plex-Client-Identifier=$safeClientId"
         } else {
             ""
         }
@@ -2174,7 +2792,10 @@ open class PlexApiClient {
             val request = Request.Builder()
                 .url("https://plex.tv/api/v2/pins?strong=false")
                 .header("X-Plex-Client-Identifier", clientIdentifier)
-                .header("X-Plex-Product", "Zune for Plexamp")
+                .header("X-Plex-Device-Name", deviceName)
+                .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
+                .header("X-Plex-Platform", "Android")
                 .header("X-Plex-Device", "Android")
                 .header("Accept", "application/json")
                 .post(requestBody)
@@ -2207,7 +2828,10 @@ open class PlexApiClient {
             val request = Request.Builder()
                 .url(url)
                 .header("X-Plex-Client-Identifier", clientIdentifier)
-                .header("X-Plex-Product", "Zune for Plexamp")
+                .header("X-Plex-Device-Name", deviceName)
+                .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
+                .header("X-Plex-Platform", "Android")
                 .header("X-Plex-Device", "Android")
                 .header("Accept", "application/json")
                 .build()
@@ -2241,7 +2865,10 @@ open class PlexApiClient {
                 .url("https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1")
                 .header("X-Plex-Token", authToken.trim())
                 .header("X-Plex-Client-Identifier", clientIdentifier)
-                .header("X-Plex-Product", "Zune for Plexamp")
+                .header("X-Plex-Device-Name", deviceName)
+                .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
+                .header("X-Plex-Platform", "Android")
                 .header("Accept", "application/json")
                 .build()
 
@@ -2544,5 +3171,500 @@ open class PlexApiClient {
             null
         }
     }
+
+    /**
+     * Resolves and caches the Plex Media Server `machineIdentifier` needed to build
+     * `server://{machineIdentifier}/com.plexapp.plugins.library/library/metadata/...` URIs
+     * when creating or appending tracks to playlists on Plex.
+     */
+    open suspend fun getServerMachineIdentifier(
+        serverUrl: String,
+        token: String
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) return@withContext null
+
+        machineIdCache[cleanUrl]?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+
+        val candidateEndpoints = listOf("$cleanUrl/identity", "$cleanUrl/")
+        for (url in candidateEndpoints) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("X-Plex-Token", cleanToken)
+                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .header("Accept", "application/json")
+                    .build()
+                probeClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val body = response.body?.string().orEmpty()
+                    if (body.isBlank()) return@use
+                    val id = try {
+                        JSONObject(body)
+                            .optJSONObject("MediaContainer")
+                            ?.optString("machineIdentifier", "")
+                            ?.trim()
+                            .orEmpty()
+                    } catch (_: Exception) {
+                        Regex("""machineIdentifier="([^"]+)"""").find(body)?.groupValues?.getOrNull(1).orEmpty()
+                    }
+                    if (id.isNotBlank()) {
+                        machineIdCache[cleanUrl] = id
+                        return@withContext id
+                    }
+                }
+            } catch (_: Exception) {
+                // Try next endpoint
+            }
+        }
+        null
+    }
+
+    /**
+     * Fetches all audio playlists from the Plex Media Server (`GET /playlists?playlistType=audio`).
+     * Returns `null` when the server is unreachable or returns an error so callers can
+     * distinguish an offline failure from an intentionally empty playlist list.
+     */
+    open suspend fun getAudioPlaylists(
+        serverUrl: String,
+        token: String
+    ): List<PlexRemotePlaylist>? = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) return@withContext null
+
+        try {
+            val request = Request.Builder()
+                .url("$cleanUrl/playlists?playlistType=audio")
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@withContext emptyList()
+                val mc = JSONObject(body).optJSONObject("MediaContainer") ?: return@withContext emptyList()
+                val arr = mc.optJSONArray("Metadata") ?: return@withContext emptyList()
+                val out = ArrayList<PlexRemotePlaylist>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val parsed = parseRemotePlaylistObject(obj, cleanUrl, cleanToken) ?: continue
+                    out.add(parsed)
+                }
+                out
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Fetches all ordered audio track items for a Plex playlist (`GET /playlists/{ratingKey}/items`),
+     * preserving both full [Track] metadata and the server-assigned `playlistItemID`.
+     * Returns `null` on network/HTTP failure.
+     */
+    open suspend fun getPlaylistItems(
+        serverUrl: String,
+        token: String,
+        playlistRatingKey: String
+    ): List<PlexRemotePlaylistItem>? = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = playlistRatingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) return@withContext null
+
+        try {
+            val allItems = ArrayList<PlexRemotePlaylistItem>()
+            var start = 0
+            val pageSize = 250
+            while (true) {
+                val request = Request.Builder()
+                    .url("$cleanUrl/playlists/${Uri.encode(cleanKey)}/items?X-Plex-Container-Start=$start&X-Plex-Container-Size=$pageSize")
+                    .header("X-Plex-Token", cleanToken)
+                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .header("Accept", "application/json")
+                    .build()
+
+                val page = client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext null
+                    val body = response.body ?: return@withContext null
+                    parsePlaylistItemsStreaming(body.charStream(), cleanUrl, cleanToken, start)
+                }
+                allItems.addAll(page.items)
+                if (page.items.size < pageSize || (page.totalSize >= 0 && allItems.size >= page.totalSize)) {
+                    break
+                }
+                start += page.items.size
+                if (start > 20_000) break
+            }
+            allItems
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Creates a new non-smart audio playlist on Plex Media Server (`POST /playlists`).
+     * Plex requires at least one valid library track ratingKey in the `uri` parameter.
+     */
+    @Volatile
+    protected var lastPlaylistHttpStatusCode: Int = 0
+
+    open fun consumeLastPlaylistHttpStatusCode(): Int {
+        val code = lastPlaylistHttpStatusCode
+        lastPlaylistHttpStatusCode = 0
+        return code
+    }
+
+    open suspend fun createAudioPlaylist(
+        serverUrl: String,
+        token: String,
+        machineIdentifier: String,
+        title: String,
+        trackRatingKeys: List<String>,
+        summary: String = ""
+    ): PlexRemotePlaylist? = withContext(Dispatchers.IO) {
+        lastPlaylistHttpStatusCode = 0
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanMachine = machineIdentifier.trim()
+        val cleanTitle = title.trim()
+        val validKeys = trackRatingKeys.map { it.trim() }.filter { it.isNotBlank() && it.all(Char::isDigit) }.distinct()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanMachine.isBlank() || cleanTitle.isBlank() || validKeys.isEmpty()) {
+            lastPlaylistHttpStatusCode = 400
+            return@withContext null
+        }
+
+        val initialBatch = validKeys.take(80)
+        val remainingKeys = validKeys.drop(80)
+        val uriParam = buildPlexLibraryItemsUri(cleanMachine, initialBatch)
+        val createUrl = "$cleanUrl/playlists?type=audio&title=${Uri.encode(cleanTitle)}&smart=0&uri=${Uri.encode(uriParam)}"
+
+        try {
+            val emptyBody = ByteArray(0).toRequestBody(null)
+            val request = Request.Builder()
+                .url(createUrl)
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .post(emptyBody)
+                .build()
+
+            val created = client.newCall(request).execute().use { response ->
+                lastPlaylistHttpStatusCode = response.code
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@withContext null
+                val mc = JSONObject(body).optJSONObject("MediaContainer") ?: return@withContext null
+                val arr = mc.optJSONArray("Metadata") ?: return@withContext null
+                if (arr.length() == 0) return@withContext null
+                parseRemotePlaylistObject(arr.getJSONObject(0), cleanUrl, cleanToken)
+            } ?: return@withContext null
+
+            if (summary.isNotBlank()) {
+                updatePlaylistMetadata(cleanUrl, cleanToken, created.ratingKey, cleanTitle, summary)
+            }
+            if (remainingKeys.isNotEmpty()) {
+                addTracksToPlaylist(cleanUrl, cleanToken, cleanMachine, created.ratingKey, remainingKeys)
+            }
+            created.copy(summary = summary.ifBlank { created.summary })
+        } catch (_: Exception) {
+            lastPlaylistHttpStatusCode = 0
+            null
+        }
+    }
+
+    /**
+     * Updates the title and/or summary of an existing Plex playlist (`PUT /playlists/{ratingKey}`).
+     */
+    open suspend fun updatePlaylistMetadata(
+        serverUrl: String,
+        token: String,
+        playlistRatingKey: String,
+        title: String,
+        summary: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        lastPlaylistHttpStatusCode = 0
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = playlistRatingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) {
+            lastPlaylistHttpStatusCode = 400
+            return@withContext false
+        }
+
+        val queryParts = buildList {
+            if (title.isNotBlank()) add("title=${Uri.encode(title.trim())}")
+            add("summary=${Uri.encode(summary.trim())}")
+        }
+        val url = "$cleanUrl/playlists/${Uri.encode(cleanKey)}?${queryParts.joinToString("&")}"
+        try {
+            val emptyBody = ByteArray(0).toRequestBody(null)
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .put(emptyBody)
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                lastPlaylistHttpStatusCode = response.code
+                response.isSuccessful
+            }
+        } catch (_: Exception) {
+            lastPlaylistHttpStatusCode = 0
+            false
+        }
+    }
+
+    /**
+     * Appends one or more tracks to a Plex playlist (`PUT /playlists/{ratingKey}/items?uri=...`).
+     */
+    open suspend fun addTracksToPlaylist(
+        serverUrl: String,
+        token: String,
+        machineIdentifier: String,
+        playlistRatingKey: String,
+        trackRatingKeys: List<String>
+    ): Boolean = withContext(Dispatchers.IO) {
+        lastPlaylistHttpStatusCode = 0
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanMachine = machineIdentifier.trim()
+        val cleanKey = playlistRatingKey.trim()
+        val validKeys = trackRatingKeys.map { it.trim() }.filter { it.isNotBlank() && it.all(Char::isDigit) }
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanMachine.isBlank() || cleanKey.isBlank()) {
+            lastPlaylistHttpStatusCode = 400
+            return@withContext false
+        }
+        if (validKeys.isEmpty()) return@withContext true
+
+        try {
+            val emptyBody = ByteArray(0).toRequestBody(null)
+            for (chunk in validKeys.chunked(80)) {
+                val uriParam = buildPlexLibraryItemsUri(cleanMachine, chunk)
+                val url = "$cleanUrl/playlists/${Uri.encode(cleanKey)}/items?uri=${Uri.encode(uriParam)}"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("X-Plex-Token", cleanToken)
+                    .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .header("Accept", "application/json")
+                    .put(emptyBody)
+                    .build()
+                val ok = client.newCall(request).execute().use { response ->
+                    lastPlaylistHttpStatusCode = response.code
+                    response.isSuccessful
+                }
+                if (!ok) return@withContext false
+            }
+            true
+        } catch (_: Exception) {
+            lastPlaylistHttpStatusCode = 0
+            false
+        }
+    }
+
+    /**
+     * Removes a single item from a Plex playlist (`DELETE /playlists/{ratingKey}/items/{playlistItemId}`).
+     */
+    open suspend fun removeItemFromPlaylist(
+        serverUrl: String,
+        token: String,
+        playlistRatingKey: String,
+        playlistItemId: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        lastPlaylistHttpStatusCode = 0
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = playlistRatingKey.trim()
+        val cleanItemId = playlistItemId.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank() || cleanItemId.isBlank()) {
+            lastPlaylistHttpStatusCode = 400
+            return@withContext false
+        }
+        try {
+            val request = Request.Builder()
+                .url("$cleanUrl/playlists/${Uri.encode(cleanKey)}/items/${Uri.encode(cleanItemId)}")
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .delete()
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                lastPlaylistHttpStatusCode = response.code
+                response.isSuccessful || response.code == 404
+            }
+        } catch (_: Exception) {
+            lastPlaylistHttpStatusCode = 0
+            false
+        }
+    }
+
+    /**
+     * Clears all items from a Plex playlist (`DELETE /playlists/{ratingKey}/items`), used before
+     * re-uploading a reordered or bulk-edited tracklist.
+     */
+    open suspend fun clearPlaylistItems(
+        serverUrl: String,
+        token: String,
+        playlistRatingKey: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        lastPlaylistHttpStatusCode = 0
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = playlistRatingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) {
+            lastPlaylistHttpStatusCode = 400
+            return@withContext false
+        }
+        try {
+            val request = Request.Builder()
+                .url("$cleanUrl/playlists/${Uri.encode(cleanKey)}/items")
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .delete()
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                lastPlaylistHttpStatusCode = response.code
+                response.isSuccessful
+            }
+        } catch (_: Exception) {
+            lastPlaylistHttpStatusCode = 0
+            false
+        }
+    }
+
+    /**
+     * Deletes a playlist on Plex Media Server (`DELETE /playlists/{ratingKey}`).
+     */
+    open suspend fun deletePlaylist(
+        serverUrl: String,
+        token: String,
+        playlistRatingKey: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        lastPlaylistHttpStatusCode = 0
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanKey = playlistRatingKey.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanKey.isBlank()) {
+            lastPlaylistHttpStatusCode = 400
+            return@withContext false
+        }
+        try {
+            val request = Request.Builder()
+                .url("$cleanUrl/playlists/${Uri.encode(cleanKey)}")
+                .header("X-Plex-Token", cleanToken)
+                .header("X-Plex-Client-Identifier", clientIdentifier)
+                .header("Accept", "application/json")
+                .delete()
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                lastPlaylistHttpStatusCode = response.code
+                response.isSuccessful || response.code == 404
+            }
+        } catch (_: Exception) {
+            lastPlaylistHttpStatusCode = 0
+            false
+        }
+    }
+
+    private fun buildPlexLibraryItemsUri(machineIdentifier: String, ratingKeys: List<String>): String {
+        val joinedKeys = ratingKeys.joinToString(",")
+        return "server://$machineIdentifier/com.plexapp.plugins.library/library/metadata/$joinedKeys"
+    }
+
+    private fun parseRemotePlaylistObject(
+        obj: JSONObject,
+        cleanUrl: String,
+        cleanToken: String
+    ): PlexRemotePlaylist? {
+        val ratingKey = obj.optString("ratingKey", "").trim()
+        val title = obj.optString("title", "").trim()
+        if (ratingKey.isBlank() || title.isBlank()) return null
+        val playlistType = obj.optString("playlistType", "audio").trim()
+        if (playlistType.isNotBlank() && !playlistType.equals("audio", ignoreCase = true)) return null
+
+        val rawThumb = obj.optString("composite", "").ifBlank { obj.optString("thumb", "") }.trim()
+        val thumbUrl = when {
+            rawThumb.isBlank() -> ""
+            rawThumb.startsWith("http://") || rawThumb.startsWith("https://") -> rawThumb
+            else -> "$cleanUrl$rawThumb?X-Plex-Token=$cleanToken"
+        }
+        val smartFlag = obj.optBoolean("smart", false) || obj.optInt("smart", 0) == 1
+        val updatedAtSec = obj.optLong("updatedAt", 0L)
+        return PlexRemotePlaylist(
+            ratingKey = ratingKey,
+            title = title,
+            summary = obj.optString("summary", "").trim(),
+            isSmart = smartFlag,
+            leafCount = obj.optInt("leafCount", 0),
+            durationMs = obj.optLong("duration", 0L),
+            thumbUrl = thumbUrl,
+            updatedAtMs = if (updatedAtSec > 0L) updatedAtSec * 1000L else System.currentTimeMillis()
+        )
+    }
+
+    private fun parsePlaylistItemsStreaming(
+        charStream: Reader,
+        cleanUrl: String,
+        cleanToken: String,
+        startOffset: Int
+    ): StreamingResult<PlexRemotePlaylistItem> {
+        val items = ArrayList<PlexRemotePlaylistItem>()
+        var totalSize = -1
+        var indexCounter = startOffset
+        JsonReader(charStream).use { reader ->
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) return StreamingResult(items, totalSize)
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val rootName = reader.nextName()
+                if (rootName == "MediaContainer" && reader.peek() == JsonToken.BEGIN_OBJECT) {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "totalSize" -> totalSize = nextIntSafe(reader, -1)
+                            "size" -> {
+                                val sz = nextIntSafe(reader, -1)
+                                if (totalSize < 0) totalSize = sz
+                            }
+                            "Metadata" -> {
+                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        indexCounter++
+                                        var itemId = ""
+                                        val track = parseSingleTrack(
+                                            reader = reader,
+                                            cleanUrl = cleanUrl,
+                                            cleanToken = cleanToken,
+                                            defaultIndex = indexCounter,
+                                            onPlaylistItemId = { captured -> itemId = captured }
+                                        )
+                                        if (track != null) {
+                                            items.add(PlexRemotePlaylistItem(playlistItemId = itemId, track = track))
+                                        }
+                                    }
+                                    reader.endArray()
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                } else {
+                    reader.skipValue()
+                }
+            }
+            reader.endObject()
+        }
+        return StreamingResult(items, totalSize)
+    }
 }
+
 

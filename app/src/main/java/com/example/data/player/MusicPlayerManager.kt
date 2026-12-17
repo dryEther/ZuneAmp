@@ -87,7 +87,15 @@ class MusicPlayerManager(private val context: Context) {
     private var lastRouteDiscoveryRequestMs: Long = 0L
     private var activeServerUrl: String = ""
     private var activeToken: String = ""
+    private var activeMusicSectionId: String = ""
     private var candidateUrls: List<String> = emptyList()
+    @Volatile
+    private var sonicCapabilityState: com.example.model.PlexSonicCapabilityState =
+        com.example.model.PlexSonicCapabilityState()
+    private var plexSonicDataSourceProvider: (() -> PlexSonicDataSource?)? = null
+    private var djFreezeOriginTrack: Track? = null
+    private val djSessionUsedKeys = LinkedHashSet<String>()
+    private val fallbackPlexApiClient by lazy { com.example.data.remote.PlexApiClient() }
 
     /**
      * Aggressive LoadControl mirroring Spotify and Plexamp low-latency streaming:
@@ -273,6 +281,52 @@ class MusicPlayerManager(private val context: Context) {
         PlaybackDiagnosticsLog.record(
             DiagnosticCategory.ROUTE,
             "Active server updated: ${PlaybackDiagnosticsLog.classifyServerRouteType(normalized)} (${PlaybackDiagnosticsLog.extractSafeHost(normalized)}), ${mergedCandidates.size} route(s)"
+        )
+    }
+
+    fun configureSonicGuestDj(
+        sectionId: String,
+        dataSourceProvider: (() -> PlexSonicDataSource?)? = null
+    ) {
+        if (sectionId.isNotBlank()) {
+            activeMusicSectionId = sectionId.trim()
+        }
+        if (dataSourceProvider != null) {
+            plexSonicDataSourceProvider = dataSourceProvider
+        }
+    }
+
+    fun updateSonicCapability(state: com.example.model.PlexSonicCapabilityState) {
+        sonicCapabilityState = state
+        val shouldForceDjOff = !state.isGuestDjEnabled && currentSettings.djMode != DjMode.OFF
+        if (shouldForceDjOff) {
+            djQueueJob?.cancel()
+            autoRefillJob?.cancel()
+            currentSettings = currentSettings.copy(djMode = DjMode.OFF)
+            djFreezeOriginTrack = null
+            djSessionUsedKeys.clear()
+        }
+        _playbackState.update { cur ->
+            cur.copy(
+                sonicAnalysisStatus = state.status,
+                sonicAnalysisMessage = state.detailMessage,
+                djMode = if (shouldForceDjOff) DjMode.OFF else cur.djMode,
+                smartShuffleSummary = if (shouldForceDjOff) "" else cur.smartShuffleSummary
+            )
+        }
+        if (shouldForceDjOff && (_playbackState.value.queue.isNotEmpty() || originalQueue.isNotEmpty())) {
+            reapplyActiveShuffleQueueAsync()
+        }
+    }
+
+    private fun resolveActiveSonicDataSource(): PlexSonicDataSource? {
+        plexSonicDataSourceProvider?.invoke()?.let { return it }
+        if (activeServerUrl.isBlank() || activeToken.isBlank()) return null
+        return PlexApiSonicDataSource(
+            plexApiClient = fallbackPlexApiClient,
+            serverUrl = activeServerUrl,
+            token = activeToken,
+            sectionId = activeMusicSectionId
         )
     }
 
@@ -505,17 +559,13 @@ class MusicPlayerManager(private val context: Context) {
             val existing = sharedHttpClientInstance
             if (existing != null) return existing
             return synchronized(this) {
-                sharedHttpClientInstance ?: OkHttpClient.Builder()
+                sharedHttpClientInstance ?: com.example.data.remote.ZuneHttpClientProvider.plexClientBuilder()
                     .dispatcher(okhttp3.Dispatcher().apply {
                         maxRequests = 64
                         maxRequestsPerHost = 32
                     })
                     .connectTimeout(4, TimeUnit.SECONDS)
                     .readTimeout(15, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .retryOnConnectionFailure(true)
-                    .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
                     .build()
                     .also { sharedHttpClientInstance = it }
             }
@@ -530,17 +580,7 @@ class MusicPlayerManager(private val context: Context) {
             val existing = loopbackHttpClientInstance
             if (existing != null) return existing
             return synchronized(this) {
-                loopbackHttpClientInstance ?: OkHttpClient.Builder()
-                    .dispatcher(okhttp3.Dispatcher().apply {
-                        maxRequests = 64
-                        maxRequestsPerHost = 64
-                    })
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(45, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .retryOnConnectionFailure(true)
-                    .connectionPool(okhttp3.ConnectionPool(16, 2, TimeUnit.MINUTES))
+                loopbackHttpClientInstance ?: com.example.data.remote.ZuneHttpClientProvider.loopbackClientBuilder()
                     .build()
                     .also { loopbackHttpClientInstance = it }
             }
@@ -1427,19 +1467,24 @@ class MusicPlayerManager(private val context: Context) {
         val prevAdaptive = currentSettings.adaptiveAudioStreamingEnabled
         val prevAlwaysMobileTranscode = currentSettings.alwaysTranscodeOnMobileData
         val prevMobileBitrate = currentSettings.mobileDataMaxBitrateKbps
-        currentSettings = settings
+        val effectiveSettings = if (settings.djMode != DjMode.OFF && !sonicCapabilityState.isGuestDjEnabled) {
+            settings.copy(djMode = DjMode.OFF)
+        } else {
+            settings
+        }
+        currentSettings = effectiveSettings
         val dacSnap = usbDacRouter.signalSnapshot.value
-        val bitPerfectActive = settings.isEffectiveBitPerfect(dacSnap.isUsbDacConnected)
+        val bitPerfectActive = effectiveSettings.isEffectiveBitPerfect(dacSnap.isUsbDacConnected)
         val activeTrack = _playbackState.value.currentTrack
         val rgEval = ReplayGainNormalizer.evaluate(
             track = activeTrack,
-            mode = settings.replayGainMode,
+            mode = effectiveSettings.replayGainMode,
             isBitPerfectActive = bitPerfectActive
         )
         parametricEqDspController.update(
-            config = settings.parametricEq,
+            config = effectiveSettings.parametricEq,
             bypassedByBitPerfect = bitPerfectActive,
-            zuneEffectLevel = settings.zuneEffectLevel,
+            zuneEffectLevel = effectiveSettings.zuneEffectLevel,
             outputProfile = dacSnap.activeOutputAcousticProfile,
             replayGainLinear = rgEval.gainLinear
         )
@@ -1447,11 +1492,11 @@ class MusicPlayerManager(private val context: Context) {
         val qualityLabel = resolveQualityLabelForTrack(activeTrack, recBitrate)
         _playbackState.update {
             it.copy(
-                shuffle = settings.shuffleEnabled,
-                repeatMode = settings.repeatMode,
-                transitionAtmosphere = settings.selectedAtmosphere,
-                smartShuffle = settings.smartShuffleEnabled,
-                djMode = settings.djMode,
+                shuffle = effectiveSettings.shuffleEnabled,
+                repeatMode = effectiveSettings.repeatMode,
+                transitionAtmosphere = effectiveSettings.selectedAtmosphere,
+                smartShuffle = effectiveSettings.smartShuffleEnabled,
+                djMode = effectiveSettings.djMode,
                 isBitPerfectActive = bitPerfectActive && recBitrate == 0,
                 adaptiveAudioQualityLabel = qualityLabel,
                 effectiveAudioBitrateKbps = recBitrate,
@@ -1459,9 +1504,9 @@ class MusicPlayerManager(private val context: Context) {
             )
         }
         val streamingPolicyChanged = prevBitPerfect != bitPerfectActive ||
-            prevAdaptive != settings.adaptiveAudioStreamingEnabled ||
-            prevAlwaysMobileTranscode != settings.alwaysTranscodeOnMobileData ||
-            prevMobileBitrate != settings.mobileDataMaxBitrateKbps
+            prevAdaptive != effectiveSettings.adaptiveAudioStreamingEnabled ||
+            prevAlwaysMobileTranscode != effectiveSettings.alwaysTranscodeOnMobileData ||
+            prevMobileBitrate != effectiveSettings.mobileDataMaxBitrateKbps
         if (streamingPolicyChanged &&
             activeTrack != null &&
             !isTrackAvailableOffline(activeTrack) &&
@@ -1482,16 +1527,16 @@ class MusicPlayerManager(private val context: Context) {
                 }
             }
         }
-        if ((prevShuffle != settings.shuffleEnabled ||
-                (prevSmartShuffle != settings.smartShuffleEnabled && settings.shuffleEnabled) ||
-                prevDjMode != settings.djMode) &&
+        if ((prevShuffle != effectiveSettings.shuffleEnabled ||
+                (prevSmartShuffle != effectiveSettings.smartShuffleEnabled && effectiveSettings.shuffleEnabled) ||
+                prevDjMode != effectiveSettings.djMode) &&
             (_playbackState.value.queue.isNotEmpty() || originalQueue.isNotEmpty() || _playbackState.value.currentTrack != null)
         ) {
             reapplyActiveShuffleQueueAsync()
         }
         atmosphereEngine.syncCrossfadeConfiguration(
-            enabled = settings.crossfadeEnabled,
-            durationSeconds = settings.crossfadeDurationSeconds
+            enabled = effectiveSettings.crossfadeEnabled,
+            durationSeconds = effectiveSettings.crossfadeDurationSeconds
         )
         if (bitPerfectActive) {
             atmosphereEngine.stop()
@@ -2787,9 +2832,12 @@ class MusicPlayerManager(private val context: Context) {
         val safeToken = if (token.isNotBlank()) Uri.encode(token) else ""
         val clientId = persistentClientIdentifier.trim()
             .ifBlank { com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID }
+        val encodedDeviceName = Uri.encode(
+            com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context)
+        )
         val sessionId = allocateScopedPlexSessionId(sessionScope)
         val offsetParam = if (offsetSeconds > 0L) "&offset=$offsetSeconds" else ""
-        return "$baseUrl/music/:/transcode/universal/start?path=%2Flibrary%2Fmetadata%2F$safeKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=1&directStream=1&maxAudioBitrate=99999&audioCodec=flac$offsetParam&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$safeToken&X-Plex-Client-Identifier=$clientId"
+        return "$baseUrl/music/:/transcode/universal/start?path=%2Flibrary%2Fmetadata%2F$safeKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=1&directStream=1&maxAudioBitrate=99999&audioCodec=flac$offsetParam&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Device-Name=$encodedDeviceName&X-Plex-Token=$safeToken&X-Plex-Client-Identifier=$clientId"
     }
 
     /**
@@ -2833,13 +2881,16 @@ class MusicPlayerManager(private val context: Context) {
         val safeCodec = if (audioCodec.equals("vorbis", ignoreCase = true)) "vorbis" else "opus"
         val clientId = persistentClientIdentifier.trim()
             .ifBlank { com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID }
+        val encodedDeviceName = Uri.encode(
+            com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context)
+        )
         val sessionId = allocateScopedPlexSessionId(sessionScope)
         val offsetParam = if (offsetSeconds > 0L) "&offset=$offsetSeconds" else ""
         val profileExtra = Uri.encode(
             "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=ogg&audioCodec=$safeCodec&replace=true)" +
                 "+add-limitation(scope=musicTranscodeTarget&scopeName=$safeCodec&type=upperBound&name=audio.bitrate&value=$safeBitrate&replace=true)"
         )
-        return "$baseUrl/music/:/transcode/universal/start.ogg?path=%2Flibrary%2Fmetadata%2F$safeKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=0&container=ogg&maxAudioBitrate=$safeBitrate&musicBitrate=$safeBitrate&audioCodec=$safeCodec$offsetParam&X-Plex-Client-Profile-Extra=$profileExtra&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$safeToken&X-Plex-Client-Identifier=$clientId"
+        return "$baseUrl/music/:/transcode/universal/start.ogg?path=%2Flibrary%2Fmetadata%2F$safeKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=0&container=ogg&maxAudioBitrate=$safeBitrate&musicBitrate=$safeBitrate&audioCodec=$safeCodec$offsetParam&X-Plex-Client-Profile-Extra=$profileExtra&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=Generic&X-Plex-Product=Plexamp&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Device-Name=$encodedDeviceName&X-Plex-Token=$safeToken&X-Plex-Client-Identifier=$clientId"
     }
 
     fun buildUniversalTranscodeUrl(
@@ -2876,6 +2927,9 @@ class MusicPlayerManager(private val context: Context) {
         val safeBitrate = maxBitrate.coerceIn(64, 320)
         val clientId = persistentClientIdentifier.trim()
             .ifBlank { com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_CLIENT_ID }
+        val encodedDeviceName = Uri.encode(
+            com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context)
+        )
         val sessionId = allocateScopedPlexSessionId(sessionScope)
         val offsetParam = if (offsetSeconds > 0L) "&offset=$offsetSeconds" else ""
         val product = if (platformProfile == "Android") "Plexamp" else "Plex%20Web"
@@ -2883,7 +2937,7 @@ class MusicPlayerManager(private val context: Context) {
             "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3&replace=true)" +
                 "+add-limitation(scope=musicTranscodeTarget&scopeName=mp3&type=upperBound&name=audio.bitrate&value=$safeBitrate&replace=true)"
         )
-        return "$baseUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$safeKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=$directStream&container=mp3&maxAudioBitrate=$safeBitrate&musicBitrate=$safeBitrate&audioCodec=mp3$offsetParam&X-Plex-Client-Profile-Extra=$profileExtra&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=$platformProfile&X-Plex-Product=$product&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Token=$safeToken&X-Plex-Client-Identifier=$clientId"
+        return "$baseUrl/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F$safeKey&mediaIndex=0&partIndex=0&protocol=http&fastSeek=1&directPlay=0&directStream=$directStream&container=mp3&maxAudioBitrate=$safeBitrate&musicBitrate=$safeBitrate&audioCodec=mp3$offsetParam&X-Plex-Client-Profile-Extra=$profileExtra&session=$sessionId&X-Plex-Session-Identifier=$sessionId&X-Plex-Platform=$platformProfile&X-Plex-Product=$product&X-Plex-Version=4.0&X-Plex-Device=Android&X-Plex-Device-Name=$encodedDeviceName&X-Plex-Token=$safeToken&X-Plex-Client-Identifier=$clientId"
     }
 
     /**
@@ -3078,6 +3132,12 @@ class MusicPlayerManager(private val context: Context) {
         } else {
             fixed = fixed.replace(Regex("X-Plex-Client-Identifier=[^&]+"), "X-Plex-Client-Identifier=$clientId")
         }
+        val encodedDeviceName = Uri.encode(
+            com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context)
+        )
+        if (!fixed.contains("X-Plex-Device-Name=")) {
+            fixed += "&X-Plex-Device-Name=$encodedDeviceName"
+        }
         return fixed
     }
 
@@ -3147,10 +3207,18 @@ class MusicPlayerManager(private val context: Context) {
         for (baseUrl in baseOrigins) {
             try {
                 val metaUrl = "$baseUrl/library/metadata/$encodedKey?X-Plex-Token=$encodedToken"
+                val safeDeviceName = safeHeaderValue(
+                    com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context),
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_DEVICE_NAME
+                )
                 val requestBuilder = Request.Builder()
                     .url(metaUrl)
                     .header("Accept", "application/json")
                     .header("X-Plex-Client-Identifier", safeClientId)
+                    .header("X-Plex-Device-Name", safeDeviceName)
+                    .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                    .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
+                    .header("X-Plex-Platform", "Android")
                     .header("X-Plex-Session-Identifier", safeSessionId)
                 if (safeTokenHeader.isNotEmpty()) {
                     requestBuilder.header("X-Plex-Token", safeTokenHeader)
@@ -3215,7 +3283,7 @@ class MusicPlayerManager(private val context: Context) {
             val base = "$scheme://$authority$encodedPath"
             if (!sanitizedQuery.isNullOrEmpty()) "$base?$sanitizedQuery" else base
         } catch (e: Exception) {
-            Log.w("MusicPlayerManager", "Failed to sanitize stream URL: $rawUrl", e)
+            Log.w("MusicPlayerManager", "Failed to sanitize stream URL: ${com.example.data.remote.LogUrlRedactor.redact(rawUrl)}", e)
             rawUrl.replace(" ", "%20")
         }
     }
@@ -3265,17 +3333,55 @@ class MusicPlayerManager(private val context: Context) {
     }
 
     /**
-     * Automatically refills the active Whole-Library Shuffle or Guest DJ queue with +30 tracks
-     * off the UI thread whenever playback enters the final 15 tracks of the queue.
+     * Automatically refills the active Whole-Library Shuffle or Plexamp Guest DJ queue
+     * off the UI thread whenever playback nears the end of the queue.
      */
     private fun maybeTriggerAutoRefill() {
         val state = _playbackState.value
-        val session = activeMixSession ?: return
         if (!state.mixAutoRefillActive) return
         val remainingAhead = (state.queue.size - 1 - state.queueIndex).coerceAtLeast(0)
         if (remainingAhead > MixSessionState.DEFAULT_REFILL_THRESHOLD_REMAINING) return
         if (autoRefillJob?.isActive == true) return
 
+        val activeDjMode = currentSettings.djMode
+        if (activeDjMode != DjMode.OFF && sonicCapabilityState.isGuestDjEnabled) {
+            val dataSource = resolveActiveSonicDataSource() ?: return
+            val tailTrack = state.queue.lastOrNull() ?: state.currentTrack ?: return
+            val freezeOrigin = djFreezeOriginTrack ?: state.currentTrack
+            val usedSnapshot = HashSet(djSessionUsedKeys).apply {
+                state.queue.forEach { add(LibraryCatalogIndex.trackKey(it)) }
+            }
+            autoRefillJob = playerScope.launch(Dispatchers.IO) {
+                val refill = PlexampGuestDjEngine.refillQueue(
+                    mode = activeDjMode,
+                    tailAnchorTrack = tailTrack,
+                    freezeOriginTrack = freezeOrigin,
+                    dataSource = dataSource,
+                    sonicAnalysisEnabled = sonicCapabilityState.isGuestDjEnabled,
+                    alreadyUsedKeys = usedSnapshot,
+                    batchSize = 18
+                ) ?: return@launch
+                if (refill.tracks.isEmpty() || !isActive) return@launch
+                val enrichedNewTracks = refill.tracks.map { enrichTrackFromLibraryIndex(it) }
+                withContext(Dispatchers.Main.immediate) {
+                    if (currentSettings.djMode != activeDjMode) return@withContext
+                    enrichedNewTracks.forEach { djSessionUsedKeys.add(LibraryCatalogIndex.trackKey(it)) }
+                    _playbackState.update { cur ->
+                        val existingKeys = cur.queue.mapTo(HashSet()) { LibraryCatalogIndex.trackKey(it) }
+                        val appended = enrichedNewTracks.filter { LibraryCatalogIndex.trackKey(it) !in existingKeys }
+                        if (appended.isEmpty()) cur else cur.copy(
+                            queue = cur.queue + appended,
+                            smartShuffleSummary = refill.summary,
+                            mixAutoRefillActive = refill.canAutoRefill
+                        )
+                    }
+                    syncSystemMediaSession()
+                }
+            }
+            return
+        }
+
+        val session = activeMixSession ?: return
         val expectedSeed = session.sessionSeed
         autoRefillJob = playerScope.launch(Dispatchers.Default) {
             val index = getOrBuildWholeLibraryIndex(state.queue)
@@ -3321,7 +3427,7 @@ class MusicPlayerManager(private val context: Context) {
 
         val isShuffle = _playbackState.value.shuffle
         val isSmart = currentSettings.smartShuffleEnabled
-        val activeDjMode = currentSettings.djMode
+        val activeDjMode = if (sonicCapabilityState.isGuestDjEnabled) currentSettings.djMode else DjMode.OFF
         val rawQueueSnapshot = if (newQueue.isEmpty()) listOf(enrichedTrack) else newQueue
         val needsBackgroundQueueBuild = rawQueueSnapshot.size > 80 || activeDjMode != DjMode.OFF
 
@@ -3375,9 +3481,8 @@ class MusicPlayerManager(private val context: Context) {
             return
         }
 
-        // Large library queue or Guest DJ session:
+        // Large library queue or Plexamp Guest DJ session:
         // 1. Immediately publish the selected track and begin streaming on Dispatchers.IO (< 1ms on Main Thread)
-        //    so tapping an unplayed song in a 10,000+ track library NEVER freezes the UI or triggers an ANR.
         activeMixSession = null
         _playbackState.update {
             it.copy(
@@ -3402,9 +3507,9 @@ class MusicPlayerManager(private val context: Context) {
         onTrackStarted?.invoke(enrichedTrack)
         loadAndStart(url = "")
 
-        // 2. Build the full enriched / shuffled / DJ queue off the main thread, then atomically attach it.
+        // 2. Build the full enriched / shuffled / Plexamp Guest DJ queue off the main thread, then atomically attach it.
         val habitsSnapshot = listeningHabitsMap
-        playTrackPrepareJob = playerScope.launch(Dispatchers.Default) {
+        playTrackPrepareJob = playerScope.launch(Dispatchers.IO) {
             val cleanBaseQueue = rawQueueSnapshot.map { enrichTrackFromLibraryIndex(it) }
             if (!isActive || playRequestSeq.get() != requestId) return@launch
 
@@ -3412,21 +3517,31 @@ class MusicPlayerManager(private val context: Context) {
             var sampledSize = 0
             var autoRefill = false
 
-            val (activeQueue, summaryText) = if (activeDjMode != DjMode.OFF) {
-                val index = getOrBuildWholeLibraryIndex(cleanBaseQueue)
-                val batchSize = if (index.size <= 80) index.size else MixSessionState.DEFAULT_INITIAL_BATCH_SIZE
-                val djBatch = SmartShuffleEngine.startDjSession(
-                    mode = activeDjMode,
-                    index = index,
-                    anchorTrack = enrichedTrack,
-                    habitsByRatingKey = habitsSnapshot,
-                    initialBatchSize = batchSize
-                )
-                if (djBatch != null) {
-                    newSession = djBatch.sessionState
-                    sampledSize = djBatch.sampledCatalogSize
-                    autoRefill = djBatch.sampledCatalogSize > djBatch.tracks.size
-                    djBatch.tracks.map { enrichTrackFromLibraryIndex(it) } to djBatch.summary
+            val (activeQueue, summaryText) = if (activeDjMode != DjMode.OFF && sonicCapabilityState.isGuestDjEnabled) {
+                val dataSource = resolveActiveSonicDataSource()
+                val anchorIdx = cleanBaseQueue.indexOfFirst { isSameTrack(it, enrichedTrack) }
+                val upcoming = if (anchorIdx >= 0 && anchorIdx + 1 < cleanBaseQueue.size) {
+                    cleanBaseQueue.subList(anchorIdx + 1, cleanBaseQueue.size)
+                } else {
+                    cleanBaseQueue.filterNot { isSameTrack(it, enrichedTrack) }
+                }
+                val djResult = if (dataSource != null) {
+                    PlexampGuestDjEngine.buildQueue(
+                        mode = activeDjMode,
+                        anchorTrack = enrichedTrack,
+                        upcomingTracks = upcoming,
+                        dataSource = dataSource,
+                        sonicAnalysisEnabled = sonicCapabilityState.isGuestDjEnabled
+                    )
+                } else null
+
+                if (djResult != null && djResult.tracks.isNotEmpty()) {
+                    djFreezeOriginTrack = enrichedTrack
+                    djSessionUsedKeys.clear()
+                    djResult.tracks.forEach { djSessionUsedKeys.add(LibraryCatalogIndex.trackKey(it)) }
+                    sampledSize = djResult.tracks.size
+                    autoRefill = djResult.canAutoRefill
+                    djResult.tracks.map { enrichTrackFromLibraryIndex(it) } to djResult.summary
                 } else {
                     cleanBaseQueue to ""
                 }
@@ -3480,6 +3595,9 @@ class MusicPlayerManager(private val context: Context) {
                         mixAutoRefillActive = autoRefill
                     )
                 }
+                if (activeDjMode != DjMode.OFF && activeQueue.isNotEmpty()) {
+                    onDjQueuePopulated?.invoke(activeDjMode, activeQueue, summaryText)
+                }
                 syncSystemMediaSession()
                 refreshQueueBufferStates()
             }
@@ -3507,7 +3625,7 @@ class MusicPlayerManager(private val context: Context) {
         val requestId = playRequestSeq.incrementAndGet()
 
         val enrichedAnchor = anchorTrack?.let { enrichTrackFromLibraryIndex(it) }
-        val activeDjMode = currentSettings.djMode
+        val activeDjMode = if (sonicCapabilityState.isGuestDjEnabled) currentSettings.djMode else DjMode.OFF
         val habitsSnapshot = listeningHabitsMap
         val shouldUseWholeLibrary = useWholeLibrary && libraryCatalog.size >= tracks.size
 
@@ -3541,23 +3659,13 @@ class MusicPlayerManager(private val context: Context) {
                 }
 
                 val batchSize = if (index.size <= 80) index.size else MixSessionState.DEFAULT_INITIAL_BATCH_SIZE
-                val batch = if (activeDjMode != DjMode.OFF) {
-                    SmartShuffleEngine.startDjSession(
-                        mode = activeDjMode,
-                        index = index,
-                        anchorTrack = enrichedAnchor,
-                        habitsByRatingKey = habitsSnapshot,
-                        initialBatchSize = batchSize
-                    )
-                } else {
-                    SmartShuffleEngine.startWholeLibraryShuffleSession(
-                        index = index,
-                        smartShuffle = true,
-                        anchorTrack = enrichedAnchor,
-                        habitsByRatingKey = habitsSnapshot,
-                        initialBatchSize = batchSize
-                    )
-                } ?: return@withContext null
+                val batch = SmartShuffleEngine.startWholeLibraryShuffleSession(
+                    index = index,
+                    smartShuffle = true,
+                    anchorTrack = enrichedAnchor,
+                    habitsByRatingKey = habitsSnapshot,
+                    initialBatchSize = batchSize
+                ) ?: return@withContext null
 
                 val ordered = batch.tracks.map { enrichTrackFromLibraryIndex(it) }
                 Triple(index.allTracks, batch, ordered)
@@ -3565,11 +3673,41 @@ class MusicPlayerManager(private val context: Context) {
 
             if (playRequestSeq.get() != requestId) return@launch
 
-            val (allTracks, batch, ordered) = prepared
-            val firstTrack = ordered.firstOrNull() ?: return@launch
+            val (allTracks, batch, baseOrdered) = prepared
+            val firstTrack = baseOrdered.firstOrNull() ?: return@launch
+            var finalOrdered = baseOrdered
+            var finalSummary = batch.summary
+            var finalAutoRefill = batch.sampledCatalogSize > baseOrdered.size
+            var finalSession: MixSessionState? = batch.sessionState
+
+            if (activeDjMode != DjMode.OFF && sonicCapabilityState.isGuestDjEnabled) {
+                val dataSource = resolveActiveSonicDataSource()
+                val djResult = if (dataSource != null) {
+                    withContext(Dispatchers.IO) {
+                        PlexampGuestDjEngine.buildQueue(
+                            mode = activeDjMode,
+                            anchorTrack = firstTrack,
+                            upcomingTracks = baseOrdered.drop(1),
+                            dataSource = dataSource,
+                            sonicAnalysisEnabled = sonicCapabilityState.isGuestDjEnabled
+                        )
+                    }
+                } else null
+                if (djResult != null && djResult.tracks.isNotEmpty()) {
+                    djFreezeOriginTrack = firstTrack
+                    djSessionUsedKeys.clear()
+                    djResult.tracks.forEach { djSessionUsedKeys.add(LibraryCatalogIndex.trackKey(it)) }
+                    finalOrdered = djResult.tracks.map { enrichTrackFromLibraryIndex(it) }
+                    finalSummary = djResult.summary
+                    finalAutoRefill = djResult.canAutoRefill
+                    finalSession = null
+                }
+            }
+
+            if (playRequestSeq.get() != requestId) return@launch
+
             originalQueue = allTracks
-            activeMixSession = batch.sessionState
-            val autoRefill = batch.sampledCatalogSize > ordered.size
+            activeMixSession = finalSession
 
             checkAndNotifySkipIfEarly(firstTrack.ratingKey.ifBlank { firstTrack.id })
             currentSettings = currentSettings.copy(shuffleEnabled = true, smartShuffleEnabled = true)
@@ -3579,11 +3717,11 @@ class MusicPlayerManager(private val context: Context) {
                     shuffle = true,
                     smartShuffle = true,
                     djMode = activeDjMode,
-                    smartShuffleSummary = batch.summary,
+                    smartShuffleSummary = finalSummary,
                     mixSampledCatalogSize = batch.sampledCatalogSize,
-                    mixAutoRefillActive = autoRefill,
+                    mixAutoRefillActive = finalAutoRefill,
                     currentTrack = firstTrack,
-                    queue = ordered,
+                    queue = finalOrdered,
                     queueIndex = 0,
                     positionMs = 0L,
                     durationMs = firstTrack.durationMs,
@@ -3595,8 +3733,8 @@ class MusicPlayerManager(private val context: Context) {
             }
 
             onPlaybackModesChanged?.invoke(true, _playbackState.value.repeatMode)
-            if (activeDjMode != DjMode.OFF && ordered.isNotEmpty()) {
-                onDjQueuePopulated?.invoke(activeDjMode, ordered, batch.summary)
+            if (activeDjMode != DjMode.OFF && finalOrdered.isNotEmpty()) {
+                onDjQueuePopulated?.invoke(activeDjMode, finalOrdered, finalSummary)
             }
             syncSystemMediaSession()
             onTrackStarted?.invoke(firstTrack)
@@ -3605,53 +3743,69 @@ class MusicPlayerManager(private val context: Context) {
     }
 
     /**
-     * Starts a fresh Whole-Library Guest DJ session from scratch (when the queue is currently empty)
-     * picking a uniform random anchor across the entire library instead of index 0.
+     * Starts a fresh Plexamp Guest DJ session from scratch (when the queue is currently empty),
+     * strictly requiring Plex Sonic Analysis to be enabled on the connected server.
      */
     fun startWholeLibraryDjSession(mode: DjMode) {
-        if (mode == DjMode.OFF || libraryCatalog.isEmpty()) return
+        if (mode == DjMode.OFF || !sonicCapabilityState.isGuestDjEnabled || libraryCatalog.isEmpty()) return
+        val dataSource = resolveActiveSonicDataSource() ?: return
+        val anchor = libraryCatalog.random().let { enrichTrackFromLibraryIndex(it) }
         currentSettings = currentSettings.copy(djMode = mode)
         autoRefillJob?.cancel()
         djQueueJob?.cancel()
-        djQueueJob = playerScope.launch(Dispatchers.Default) {
-            val index = getOrBuildWholeLibraryIndex()
-            if (index.size == 0) return@launch
-            val batchSize = if (index.size <= 80) index.size else MixSessionState.DEFAULT_INITIAL_BATCH_SIZE
-            val batch = SmartShuffleEngine.startDjSession(
+        activeMixSession = null
+
+        _playbackState.update {
+            it.copy(
+                djMode = mode,
+                smartShuffleSummary = "Loading ${mode.title} from Plex Sonic Analysis…",
+                mixSampledCatalogSize = libraryCatalog.size,
+                mixAutoRefillActive = false,
+                currentTrack = anchor,
+                queue = listOf(anchor),
+                queueIndex = 0,
+                positionMs = 0L,
+                durationMs = anchor.durationMs,
+                isBuffering = true,
+                isPlaying = true,
+                isLoadingLyrics = false,
+                lyricsSource = if (anchor.lyrics.isNotBlank()) "Local Cache" else ""
+            )
+        }
+        syncSystemMediaSession()
+        onTrackStarted?.invoke(anchor)
+        loadAndStart(getPlayableUrl(anchor))
+
+        djQueueJob = playerScope.launch(Dispatchers.IO) {
+            val djResult = PlexampGuestDjEngine.buildQueue(
                 mode = mode,
-                index = index,
-                anchorTrack = null,
-                habitsByRatingKey = listeningHabitsMap,
-                initialBatchSize = batchSize
+                anchorTrack = anchor,
+                upcomingTracks = emptyList(),
+                dataSource = dataSource,
+                sonicAnalysisEnabled = sonicCapabilityState.isGuestDjEnabled
             ) ?: return@launch
-            val ordered = batch.tracks.map { enrichTrackFromLibraryIndex(it) }
-            val firstTrack = ordered.firstOrNull() ?: return@launch
-            if (!isActive) return@launch
+            val ordered = djResult.tracks.map { enrichTrackFromLibraryIndex(it) }
+            if (!isActive || ordered.isEmpty()) return@launch
             withContext(Dispatchers.Main.immediate) {
-                originalQueue = index.allTracks
-                activeMixSession = batch.sessionState
-                val autoRefill = batch.sampledCatalogSize > ordered.size
-                _playbackState.update {
-                    it.copy(
+                if (currentSettings.djMode != mode) return@withContext
+                originalQueue = listOf(anchor)
+                djFreezeOriginTrack = anchor
+                djSessionUsedKeys.clear()
+                ordered.forEach { djSessionUsedKeys.add(LibraryCatalogIndex.trackKey(it)) }
+                val idx = ordered.indexOfFirst { isSameTrack(it, anchor) }.coerceAtLeast(0)
+                _playbackState.update { cur ->
+                    cur.copy(
                         djMode = mode,
-                        smartShuffleSummary = batch.summary,
-                        mixSampledCatalogSize = batch.sampledCatalogSize,
-                        mixAutoRefillActive = autoRefill,
-                        currentTrack = firstTrack,
+                        smartShuffleSummary = djResult.summary,
+                        mixSampledCatalogSize = ordered.size,
+                        mixAutoRefillActive = djResult.canAutoRefill,
                         queue = ordered,
-                        queueIndex = 0,
-                        positionMs = 0L,
-                        durationMs = firstTrack.durationMs,
-                        isBuffering = true,
-                        isPlaying = true,
-                        isLoadingLyrics = false,
-                        lyricsSource = if (firstTrack.lyrics.isNotBlank()) "Local Cache" else ""
+                        queueIndex = idx
                     )
                 }
-                onDjQueuePopulated?.invoke(mode, ordered, batch.summary)
+                onDjQueuePopulated?.invoke(mode, ordered, djResult.summary)
+                prefetchNextTrackInQueue()
                 syncSystemMediaSession()
-                onTrackStarted?.invoke(firstTrack)
-                loadAndStart(getPlayableUrl(firstTrack))
             }
         }
     }
@@ -4208,7 +4362,7 @@ class MusicPlayerManager(private val context: Context) {
                 syncSystemMediaSession()
                 refreshQueueBufferStates()
             } catch (e: Exception) {
-                Log.e("MusicPlayerManager", "Failed loadAndStart for url: $scopedEffectiveUrl", e)
+                Log.e("MusicPlayerManager", "Failed loadAndStart for url: ${com.example.data.remote.LogUrlRedactor.redact(scopedEffectiveUrl)}", e)
                 handleUnrecoverableTrackFailure()
             }
         }
@@ -4698,30 +4852,12 @@ class MusicPlayerManager(private val context: Context) {
         }
         autoRefillJob?.cancel()
 
-        val activeDjMode = currentSettings.djMode
+        val activeDjMode = if (sonicCapabilityState.isGuestDjEnabled) currentSettings.djMode else DjMode.OFF
         var newSession: MixSessionState? = null
         var sampledSize = 0
         var autoRefill = false
 
-        val (newQueue, summary) = if (activeDjMode != DjMode.OFF && (baseQueue.isNotEmpty() || libraryCatalog.isNotEmpty())) {
-            val index = getOrBuildWholeLibraryIndex(baseQueue)
-            val batchSize = if (index.size <= 80) index.size else MixSessionState.DEFAULT_INITIAL_BATCH_SIZE
-            val djBatch = SmartShuffleEngine.startDjSession(
-                mode = activeDjMode,
-                index = index,
-                anchorTrack = current,
-                habitsByRatingKey = listeningHabitsMap,
-                initialBatchSize = batchSize
-            )
-            if (djBatch != null) {
-                newSession = djBatch.sessionState
-                sampledSize = djBatch.sampledCatalogSize
-                autoRefill = djBatch.sampledCatalogSize > djBatch.tracks.size
-                djBatch.tracks.map { enrichTrackFromLibraryIndex(it) } to djBatch.summary
-            } else {
-                baseQueue to ""
-            }
-        } else if (baseQueue.isEmpty()) {
+        val (newQueue, summary) = if (baseQueue.isEmpty()) {
             emptyList<Track>() to ""
         } else if (newShuffle && (baseQueue.size > 80 || (baseQueue.size == 1 && libraryCatalog.size > 1))) {
             val index = if (baseQueue.size == 1 && libraryCatalog.size > 1) {
@@ -4807,31 +4943,6 @@ class MusicPlayerManager(private val context: Context) {
         }
         val isShuffle = state.shuffle
         val isSmart = currentSettings.smartShuffleEnabled
-
-        if (activeDjMode != DjMode.OFF) {
-            val index = getOrBuildWholeLibraryIndex(rawBaseQueue)
-            if (index.size == 0) return null
-            val batchSize = if (index.size <= 80) index.size else MixSessionState.DEFAULT_INITIAL_BATCH_SIZE
-            val djBatch = SmartShuffleEngine.startDjSession(
-                mode = activeDjMode,
-                index = index,
-                anchorTrack = current,
-                habitsByRatingKey = listeningHabitsMap,
-                initialBatchSize = batchSize
-            ) ?: return null
-            val enrichedQueue = djBatch.tracks.map { enrichTrackFromLibraryIndex(it) }
-            val resolvedIndex = current?.let { cur ->
-                enrichedQueue.indexOfFirst { isSameTrack(it, cur) }.coerceAtLeast(0)
-            } ?: 0
-            return ResequencedQueueSnapshot(
-                queue = enrichedQueue,
-                index = resolvedIndex,
-                summary = djBatch.summary,
-                session = djBatch.sessionState,
-                sampledCatalogSize = djBatch.sampledCatalogSize,
-                autoRefillActive = djBatch.sampledCatalogSize > enrichedQueue.size
-            )
-        }
 
         if (isShuffle && (rawBaseQueue.size > 80 || (rawBaseQueue.size <= 1 && libraryCatalog.size > 1))) {
             val index = if (rawBaseQueue.size <= 1 && libraryCatalog.size > 1) {
@@ -4930,19 +5041,23 @@ class MusicPlayerManager(private val context: Context) {
     }
 
     /**
-     * Runs Guest DJ & Smart Shuffle whole-library queue sequencing off the UI thread when the catalog
-     * is large so selecting a DJ mode responds in 0ms without frame drops, while executing synchronously
-     * for small queues/catalogs so deterministic unit tests observe immediate state.
+     * Re-applies active Shuffle or Plexamp Guest DJ mode off the main thread.
+     * When a Guest DJ is active (and Plex Sonic Analysis is enabled), queries Plex Media Server's
+     * Sonic Analysis endpoints via [PlexampGuestDjEngine] instead of local heuristics.
      */
     fun reapplyActiveShuffleQueueAsync() {
         djQueueJob?.cancel()
         autoRefillJob?.cancel()
+        val targetDjMode = if (sonicCapabilityState.isGuestDjEnabled) currentSettings.djMode else DjMode.OFF
+        if (targetDjMode != DjMode.OFF) {
+            applyPlexampGuestDjQueueAsync(targetDjMode)
+            return
+        }
         val totalPoolSize = originalQueue.size + libraryCatalog.size
         if (totalPoolSize <= 250) {
             reapplyActiveShuffleQueue()
             return
         }
-        val targetDjMode = currentSettings.djMode
         val isSmart = currentSettings.smartShuffleEnabled
         djQueueJob = playerScope.launch(Dispatchers.Default) {
             val snapshot = computeResequencedQueueSnapshot() ?: return@launch
@@ -4970,21 +5085,106 @@ class MusicPlayerManager(private val context: Context) {
                 }
                 prefetchedNextForCurrentTrack = true
                 prefetchNextTrackInQueue()
-                if (targetDjMode != DjMode.OFF && snapshot.queue.isNotEmpty()) {
-                    onDjQueuePopulated?.invoke(targetDjMode, snapshot.queue, snapshot.summary)
+                syncSystemMediaSession()
+            }
+        }
+    }
+
+    private fun applyPlexampGuestDjQueueAsync(targetDjMode: DjMode) {
+        if (targetDjMode == DjMode.OFF || !sonicCapabilityState.isGuestDjEnabled) return
+        val dataSource = resolveActiveSonicDataSource() ?: return
+        val state = _playbackState.value
+        val rawBaseQueue = originalQueue.ifEmpty { state.queue }.ifEmpty {
+            listOfNotNull(state.currentTrack)
+        }
+        val anchor = (state.currentTrack ?: rawBaseQueue.getOrNull(state.queueIndex) ?: rawBaseQueue.firstOrNull())
+            ?.let { enrichTrackFromLibraryIndex(it) }
+            ?: return
+        if (originalQueue.isEmpty() && rawBaseQueue.isNotEmpty()) {
+            originalQueue = rawBaseQueue
+        }
+        val anchorIdx = rawBaseQueue.indexOfFirst { isSameTrack(it, anchor) }
+        val upcoming = if (anchorIdx >= 0 && anchorIdx + 1 < rawBaseQueue.size) {
+            rawBaseQueue.subList(anchorIdx + 1, rawBaseQueue.size)
+        } else {
+            rawBaseQueue.filterNot { isSameTrack(it, anchor) }
+        }
+
+        _playbackState.update { cur ->
+            cur.copy(
+                djMode = targetDjMode,
+                smartShuffleSummary = "Curating ${targetDjMode.title} via Plex Sonic Analysis…"
+            )
+        }
+
+        djQueueJob = playerScope.launch(Dispatchers.IO) {
+            val djResult = PlexampGuestDjEngine.buildQueue(
+                mode = targetDjMode,
+                anchorTrack = anchor,
+                upcomingTracks = upcoming,
+                dataSource = dataSource,
+                sonicAnalysisEnabled = sonicCapabilityState.isGuestDjEnabled
+            ) ?: return@launch
+            if (!isActive || djResult.tracks.isEmpty()) return@launch
+            val enrichedQueue = djResult.tracks.map { enrichTrackFromLibraryIndex(it) }
+            withContext(Dispatchers.Main.immediate) {
+                if (currentSettings.djMode != targetDjMode || !sonicCapabilityState.isGuestDjEnabled) {
+                    return@withContext
                 }
+                activeMixSession = null
+                djFreezeOriginTrack = anchor
+                djSessionUsedKeys.clear()
+                enrichedQueue.forEach { djSessionUsedKeys.add(LibraryCatalogIndex.trackKey(it)) }
+                val current = _playbackState.value.currentTrack
+                val resolvedIndex = (current ?: anchor).let { cur ->
+                    enrichedQueue.indexOfFirst { isSameTrack(it, cur) }.coerceAtLeast(0)
+                }
+                val updatedCurrent = (enrichedQueue.getOrNull(resolvedIndex) ?: current)?.let { live ->
+                    if (current != null && isSameTrack(live, current)) {
+                        live.copy(isFavorite = current.isFavorite)
+                    } else live
+                }
+                _playbackState.update { cur ->
+                    cur.copy(
+                        djMode = targetDjMode,
+                        smartShuffleSummary = djResult.summary,
+                        mixSampledCatalogSize = enrichedQueue.size,
+                        mixAutoRefillActive = djResult.canAutoRefill,
+                        currentTrack = updatedCurrent,
+                        queue = enrichedQueue,
+                        queueIndex = resolvedIndex
+                    )
+                }
+                prefetchedNextForCurrentTrack = true
+                prefetchNextTrackInQueue()
+                onDjQueuePopulated?.invoke(targetDjMode, enrichedQueue, djResult.summary)
                 syncSystemMediaSession()
             }
         }
     }
 
     fun setDjMode(mode: DjMode) {
-        currentSettings = currentSettings.copy(djMode = mode)
-        _playbackState.update { it.copy(djMode = mode) }
+        val effectiveMode = if (mode != DjMode.OFF && !sonicCapabilityState.isGuestDjEnabled) {
+            DjMode.OFF
+        } else {
+            mode
+        }
+        currentSettings = currentSettings.copy(djMode = effectiveMode)
+        if (effectiveMode == DjMode.OFF) {
+            djFreezeOriginTrack = null
+            djSessionUsedKeys.clear()
+        }
+        _playbackState.update { it.copy(djMode = effectiveMode) }
         reapplyActiveShuffleQueueAsync()
     }
 
     fun cycleDjMode(): DjMode {
+        if (!sonicCapabilityState.isGuestDjEnabled) {
+            if (_playbackState.value.djMode != DjMode.OFF) {
+                setDjMode(DjMode.OFF)
+            }
+            return DjMode.OFF
+        }
         val modes = DjMode.entries
         val next = modes[(modes.indexOf(_playbackState.value.djMode) + 1) % modes.size]
         setDjMode(next)

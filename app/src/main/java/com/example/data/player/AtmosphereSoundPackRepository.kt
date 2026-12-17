@@ -2,10 +2,10 @@ package com.example.data.player
 
 import android.content.Context
 import android.util.Log
+import com.example.data.remote.ZuneHttpClientProvider
 import com.example.model.AtmosphereType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
 import java.io.File
@@ -108,7 +108,7 @@ class AtmosphereSoundPackRepository(
         }
     }
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = ZuneHttpClientProvider.publicHttpsClientBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)

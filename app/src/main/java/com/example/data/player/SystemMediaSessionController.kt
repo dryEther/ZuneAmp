@@ -515,9 +515,14 @@ class SystemMediaSessionController(
                 metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, artworkBitmap)
                 metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, artworkBitmap)
                 if (track.thumbUrl.isNotBlank()) {
-                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, track.thumbUrl)
-                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, track.thumbUrl)
-                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, track.thumbUrl)
+                    val safeArtUri = MediaArtworkProxyProvider
+                        .registerAndBuildProxyUri(context, track.thumbUrl)
+                        ?.toString()
+                    if (!safeArtUri.isNullOrBlank()) {
+                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, safeArtUri)
+                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, safeArtUri)
+                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, safeArtUri)
+                    }
                 }
             }
 
@@ -745,7 +750,7 @@ class SystemMediaSessionController(
         val merged = mergedAutoBrowseSnapshot()
         val nodes = AndroidAutoBrowseTree.buildChildren(parentId, merged)
         if (nodes.isNotEmpty()) {
-            return nodes.map { node -> ZuneMediaSessionService.buildAutoMediaItem(node) }
+            return nodes.map { node -> ZuneMediaSessionService.buildAutoMediaItem(node, context) }
         }
         val state = lastPlaybackState
         val tracksToExpose = when (parentId) {
@@ -762,7 +767,8 @@ class SystemMediaSessionController(
                 thumbUrl = trk.thumbUrl,
                 durationMs = trk.durationMs,
                 queueIndex = index,
-                isFavorite = trk.isFavorite
+                isFavorite = trk.isFavorite,
+                context = context
             )
         }
     }
@@ -1398,11 +1404,9 @@ class SystemMediaSessionController(
         fun getSharedArtworkHttpClient(): OkHttpClient {
             val existing = sharedArtworkHttpClient
             if (existing != null) return existing
-            return OkHttpClient.Builder()
+            return com.example.data.remote.ZuneHttpClientProvider.plexClientBuilder()
                 .connectTimeout(6, TimeUnit.SECONDS)
                 .readTimeout(8, TimeUnit.SECONDS)
-                .connectionPool(okhttp3.ConnectionPool(8, 10, TimeUnit.MINUTES))
-                .followRedirects(true)
                 .build()
                 .also { sharedArtworkHttpClient = it }
         }

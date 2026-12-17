@@ -65,7 +65,9 @@ class PlexAudioCacheManager(
     private val customHttpClient: OkHttpClient? = null,
     val storageManager: ZuneStorageManager = ZuneStorageManager(
         context,
-        customHttpClient ?: OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS).build()
+        customHttpClient ?: com.example.data.remote.ZuneHttpClientProvider.plexClientBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .build()
     )
 ) {
     companion object {
@@ -391,15 +393,13 @@ class PlexAudioCacheManager(
     private val prefetchSessionCounter = AtomicLong(0L)
     private val candidateSessionCounter = AtomicLong(0L)
 
-    private val httpClient: OkHttpClient = customHttpClient ?: OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = customHttpClient ?: com.example.data.remote.ZuneHttpClientProvider.plexClientBuilder()
         .dispatcher(okhttp3.Dispatcher().apply {
             maxRequests = 64
             maxRequestsPerHost = 32
         })
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .build()
 
     // Dedicated bounded client with its OWN Dispatcher for background queue prefetches so
@@ -705,10 +705,18 @@ class PlexAudioCacheManager(
                     sessionId,
                     com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_MEDIA_SESSION_ID
                 )
+                val deviceName = sanitizeHeaderValue(
+                    com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context),
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_DEVICE_NAME
+                )
                 val req = Request.Builder()
                     .url(stopUrl)
                     .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
                     .header("X-Plex-Client-Identifier", clientId)
+                    .header("X-Plex-Device-Name", deviceName)
+                    .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                    .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
+                    .header("X-Plex-Platform", "Android")
                     .header("X-Plex-Session-Identifier", safeSessionId)
                     .build()
                 sessionControlHttpClient.newCall(req).execute().use { /* best-effort release */ }
@@ -1310,15 +1318,21 @@ class PlexAudioCacheManager(
                     persistentSessionId
                 )
                 val safeDeviceModel = sanitizeHeaderValue(android.os.Build.MODEL, "Android")
+                val safeDeviceName = sanitizeHeaderValue(
+                    com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context),
+                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_DEVICE_NAME
+                )
 
                 val reqBuilder = Request.Builder()
                     .url(candidateUrl)
                     .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
                     .header("X-Plex-Client-Identifier", clientIdentifier)
+                    .header("X-Plex-Device-Name", safeDeviceName)
                     .header("X-Plex-Session-Identifier", sessionIdentifier)
                     .header("X-Plex-Playback-Session-Id", sessionIdentifier)
                     .header("X-Plex-Platform", "Android")
-                    .header("X-Plex-Product", "Zune Plexamp")
+                    .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                    .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
                     .header("X-Plex-Device", safeDeviceModel)
                     .header("Accept", "*/*")
                     .header("Accept-Encoding", "identity")
@@ -1403,7 +1417,7 @@ class PlexAudioCacheManager(
                     contentTypeHeader.contains("application/json") ||
                     contentTypeHeader.contains("mpegurl")
                 ) {
-                    Log.w(TAG, "Rejecting non-audio response ($contentTypeHeader) from candidate: $candidateUrl")
+                    Log.w(TAG, "Rejecting non-audio response ($contentTypeHeader) from candidate: ${com.example.data.remote.LogUrlRedactor.redact(candidateUrl)}")
                     resp.close()
                     stopPlexTranscodeSessionAsync(candidateUrl)
                     return false
@@ -1420,7 +1434,7 @@ class PlexAudioCacheManager(
                     val peekBuf = ByteArray(32)
                     val peekRead = bis.read(peekBuf)
                     if (!isValidAudioBytes(peekBuf, peekRead)) {
-                        Log.w(TAG, "Rejecting invalid/non-audio payload from candidate: $candidateUrl")
+                        Log.w(TAG, "Rejecting invalid/non-audio payload from candidate: ${com.example.data.remote.LogUrlRedactor.redact(candidateUrl)}")
                         resp.close()
                         stopPlexTranscodeSessionAsync(candidateUrl)
                         return false
@@ -1888,16 +1902,22 @@ class PlexAudioCacheManager(
                                     persistentSessionId
                                 )
                                 val safeDeviceModel = sanitizeHeaderValue(android.os.Build.MODEL, "Android")
+                                val safeDeviceName = sanitizeHeaderValue(
+                                    com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(context),
+                                    com.example.data.local.PlexServerStorage.DEFAULT_FALLBACK_DEVICE_NAME
+                                )
 
                                 val reqBuilder = Request.Builder()
                                     .url(url)
                                     .tag("prefetch_$ratingKey")
                                     .header("User-Agent", "Zune-Plexamp/1.0 (Android)")
                                     .header("X-Plex-Client-Identifier", clientIdentifier)
+                                    .header("X-Plex-Device-Name", safeDeviceName)
                                     .header("X-Plex-Session-Identifier", sessionIdentifier)
                                     .header("X-Plex-Playback-Session-Id", sessionIdentifier)
                                     .header("X-Plex-Platform", "Android")
-                                    .header("X-Plex-Product", "Zune Plexamp")
+                                    .header("X-Plex-Product", com.example.data.local.PlexServerStorage.PLEX_PRODUCT_NAME)
+                                    .header("X-Plex-Version", com.example.data.local.PlexServerStorage.PLEX_APP_VERSION)
                                     .header("X-Plex-Device", safeDeviceModel)
                                     .header("Accept", "*/*")
                                     .header("Accept-Encoding", "identity")

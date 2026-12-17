@@ -791,17 +791,21 @@ fun ZuneAlphabetJumpGridOverlay(
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(ZuneSurfaceHighlight)
-                            .testTag("close_jump_grid_button")
+                        modifier = Modifier.testTag("close_jump_grid_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close Jump Grid",
-                            tint = ZuneWhite
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(ZuneSurfaceHighlight),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Jump Grid",
+                                tint = ZuneWhite
+                            )
+                        }
                     }
                 }
 

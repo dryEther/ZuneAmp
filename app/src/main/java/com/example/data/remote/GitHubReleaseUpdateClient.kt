@@ -78,7 +78,7 @@ open class GitHubReleaseUpdateClient(
         const val FALLBACK_RELEASES_PAGE_URL =
             "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
-        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        private fun defaultHttpClient(): OkHttpClient = ZuneHttpClientProvider.publicHttpsClientBuilder()
             .connectTimeout(10L, TimeUnit.SECONDS)
             .readTimeout(15L, TimeUnit.SECONDS)
             .build()
