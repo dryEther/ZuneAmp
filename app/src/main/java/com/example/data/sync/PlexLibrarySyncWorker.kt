@@ -14,9 +14,12 @@ import com.example.data.remote.PlexApiClient
 import com.example.model.Album
 import com.example.model.Artist
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * WorkManager [CoroutineWorker] and shared delta/full sync engine that scans and indexes the
@@ -63,7 +66,8 @@ class PlexLibrarySyncWorker(
             if (effectiveServerId.isBlank() || effectiveServerUrl.isBlank() || effectiveToken.isBlank()) {
                 return@withContext Result.success(
                     workDataOf(
-                        KEY_STATUS_MESSAGE to "Sync skipped: no active Plex server account configured"
+                        KEY_STATUS_MESSAGE to "Sync skipped: no active Plex server account configured",
+                        KEY_COMPLETED_AT to System.currentTimeMillis()
                     )
                 )
             }
@@ -73,7 +77,8 @@ class PlexLibrarySyncWorker(
                 return@withContext Result.success(
                     workDataOf(
                         KEY_STATUS_MESSAGE to "Background sync deferred to night hours (12:00 AM – 6:00 AM)",
-                        KEY_SERVER_ID to effectiveServerId
+                        KEY_SERVER_ID to effectiveServerId,
+                        KEY_COMPLETED_AT to System.currentTimeMillis()
                     )
                 )
             }
@@ -104,6 +109,7 @@ class PlexLibrarySyncWorker(
                 sectionsInput = sectionsInput,
                 clearPreviousIndex = clearPreviousIndex,
                 deltaOnly = deltaOnly,
+                enrichArtworkInline = false,
                 onProgress = { progress ->
                     setProgress(
                         workDataOf(
@@ -122,7 +128,8 @@ class PlexLibrarySyncWorker(
             if (outcome.skipped) {
                 return@withContext Result.success(
                     workDataOf(
-                        KEY_STATUS_MESSAGE to outcome.statusMessage
+                        KEY_STATUS_MESSAGE to outcome.statusMessage,
+                        KEY_COMPLETED_AT to System.currentTimeMillis()
                     )
                 )
             }
@@ -142,6 +149,9 @@ class PlexLibrarySyncWorker(
             }
 
             runCatching {
+                withTimeoutOrNull(15_000L) {
+                    enrichMissingArtworkFromInternet(dao, maxArtists = 10, maxAlbums = 12, maxTracks = 12)
+                }
                 com.example.data.local.OfflineCacheBackupManager(applicationContext).saveSnapshot(dao)
                 LyricsPrefetchScheduler.enqueueFavoriteAlbumsLyricsPrefetch(applicationContext)
             }
@@ -292,9 +302,11 @@ class PlexLibrarySyncWorker(
             deltaOnly: Boolean = false,
             forceFullScan: Boolean = false,
             triggerServerRefresh: Boolean = false,
+            enrichArtworkInline: Boolean = false,
             onProgress: suspend (SyncProgress) -> Unit = {}
         ): SyncOutcome = syncMutex.withLock {
             withContext(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
                 val roomActive = dao.getActiveServer()
                 val storageActive = serverStorage.getActiveServer()
                 val fallbackServer = roomActive ?: storageActive ?: dao.getAllServers().firstOrNull()
@@ -305,6 +317,10 @@ class PlexLibrarySyncWorker(
                 }
 
                 val serverId = serverIdInput.trim().ifEmpty { fallbackServer?.id.orEmpty() }
+                val hadServerRecordAtStart = serverId.isNotBlank() && (
+                    dao.getServerById(serverId) != null ||
+                        serverStorage.getAllServers().any { it.id == serverId }
+                    )
                 val rawUrl = serverUrlInput.trim().ifEmpty { fallbackServer?.serverUrl.orEmpty() }
                 val rawToken = tokenInput.trim().ifEmpty { fallbackServer?.token.orEmpty() }
                 val (extractedUrl, extractedToken) = PlexApiClient.extractUrlAndToken(rawUrl, rawToken)
@@ -344,9 +360,18 @@ class PlexLibrarySyncWorker(
                 )
 
                 var connResult = plexClient.testConnection(serverUrl, token)
+                currentCoroutineContext().ensureActive()
+                if (hadServerRecordAtStart && dao.getServerById(serverId) == null) {
+                    return@withContext SyncOutcome(
+                        success = false,
+                        skipped = true,
+                        statusMessage = "Sync cancelled: server was disconnected",
+                        serverId = serverId
+                    )
+                }
                 if (connResult.success && connResult.resolvedUrl.isNotBlank() && connResult.resolvedUrl != serverUrl) {
                     serverUrl = connResult.resolvedUrl
-                    val existingEntity = dao.getServerById(serverId) ?: fallbackServer
+                    val existingEntity = dao.getServerById(serverId)
                     if (existingEntity != null) {
                         val healed = existingEntity.copy(
                             serverUrl = serverUrl,
@@ -361,18 +386,20 @@ class PlexLibrarySyncWorker(
                 // If direct connection failed, attempt to auto-discover updated LAN/remote server URI via plex.tv in parallel
                 if (!connResult.success && connResult.musicSections.isEmpty()) {
                     val discovered = plexClient.discoverPlexServers(token)
+                    currentCoroutineContext().ensureActive()
                     val orderedCandidates = discovered.sortedByDescending {
                         it.clientIdentifier == serverId ||
                             it.name.equals(fallbackServer?.name, ignoreCase = true)
                     }
                     for (resource in orderedCandidates) {
+                        currentCoroutineContext().ensureActive()
                         val candidateToken = resource.accessToken.ifBlank { token }
                         val probed = plexClient.probeCandidateUrls(resource.candidateUris, candidateToken)
                         if (probed != null && probed.second.success) {
                             serverUrl = probed.first
                             token = candidateToken
                             connResult = probed.second
-                            val existingEntity = dao.getServerById(serverId) ?: fallbackServer
+                            val existingEntity = dao.getServerById(serverId)
                             if (existingEntity != null) {
                                 val healed = existingEntity.copy(
                                     serverUrl = serverUrl,
@@ -385,6 +412,16 @@ class PlexLibrarySyncWorker(
                             break
                         }
                     }
+                }
+
+                currentCoroutineContext().ensureActive()
+                if (hadServerRecordAtStart && dao.getServerById(serverId) == null) {
+                    return@withContext SyncOutcome(
+                        success = false,
+                        skipped = true,
+                        statusMessage = "Sync cancelled: server was disconnected",
+                        serverId = serverId
+                    )
                 }
 
                 OnlineArtworkClient.updateActivePlexCredentials(serverUrl, token)
@@ -490,7 +527,12 @@ class PlexLibrarySyncWorker(
                         )
                     )
                     for (sec in sectionsToScan) {
-                        runCatching { plexClient.refreshLibrarySection(serverUrl, token, sec) }
+                        currentCoroutineContext().ensureActive()
+                        runCatching {
+                            withTimeoutOrNull(5_000L) {
+                                plexClient.refreshLibrarySection(serverUrl, token, sec)
+                            }
+                        }
                     }
                 }
 
@@ -680,25 +722,39 @@ class PlexLibrarySyncWorker(
                     val currentArtistsTotal = dao.getArtistsCountForServer(serverId)
 
                     if (!forceFullScan && allSectionsSatisfiedByDelta && currentAlbumsTotal > 0 && currentArtistsTotal > 0) {
-                        enrichMissingArtworkFromInternet(dao, maxArtists = 15, maxAlbums = 20, maxTracks = 20)
+                        currentCoroutineContext().ensureActive()
+                        if (enrichArtworkInline) {
+                            withTimeoutOrNull(15_000L) {
+                                enrichMissingArtworkFromInternet(dao, maxArtists = 15, maxAlbums = 20, maxTracks = 20)
+                            }
+                        }
 
                         val completedAt = System.currentTimeMillis()
                         dao.syncRecentlyPlayedMetadataCacheFromIndexedTracks(serverId, completedAt)
-                        dao.syncTopIndexedTracksIntoMetadataCache(serverId, completedAt)
                         dao.pruneUnplayedVisitedTracksFromMetadataCache()
                         dao.syncListeningHabitsFromRecentlyPlayedCache(completedAt)
 
                         runCatching {
-                            val playlistSyncRepo = com.example.data.repository.PlaylistSyncRepository(
-                                dao = dao,
-                                plexClient = plexClient,
-                                offlineMetadataRepository = com.example.data.repository.OfflineMetadataCacheRepository(
-                                    plexDao = dao
+                            withTimeoutOrNull(15_000L) {
+                                val playlistSyncRepo = com.example.data.repository.PlaylistSyncRepository(
+                                    dao = dao,
+                                    plexClient = plexClient,
+                                    offlineMetadataRepository = com.example.data.repository.OfflineMetadataCacheRepository(
+                                        plexDao = dao
+                                    )
                                 )
-                            )
-                            playlistSyncRepo.syncPlaylistsWithPlex(serverId, serverUrl, token)
+                                playlistSyncRepo.syncPlaylistsWithPlex(serverId, serverUrl, token)
+                            }
                         }
 
+                        if (hadServerRecordAtStart && dao.getServerById(serverId) == null) {
+                            return@withContext SyncOutcome(
+                                success = false,
+                                skipped = true,
+                                statusMessage = "Sync cancelled: server was disconnected",
+                                serverId = serverId
+                            )
+                        }
                         dao.updateServerLastSynced(serverId, completedAt)
                         serverStorage.updateLastSynced(serverId, completedAt)
 
@@ -999,28 +1055,42 @@ class PlexLibrarySyncWorker(
                 }
 
                 // Synthesize albums/artists once after track indexing, cross-fill artwork, and enrich missing covers via Internet
+                currentCoroutineContext().ensureActive()
                 dao.backfillAlbumsFromTracks(serverId)
                 dao.backfillArtistsFromTracks(serverId)
                 runCatching { dao.propagateArtistLanguagesForServer(serverId) }
-                enrichMissingArtworkFromInternet(dao, maxArtists = 25, maxAlbums = 30, maxTracks = 30)
+                if (enrichArtworkInline) {
+                    withTimeoutOrNull(15_000L) {
+                        enrichMissingArtworkFromInternet(dao, maxArtists = 25, maxAlbums = 30, maxTracks = 30)
+                    }
+                }
 
                 val completedAt = System.currentTimeMillis()
                 dao.syncRecentlyPlayedMetadataCacheFromIndexedTracks(serverId, completedAt)
-                dao.syncTopIndexedTracksIntoMetadataCache(serverId, completedAt)
                 dao.pruneUnplayedVisitedTracksFromMetadataCache()
                 dao.syncListeningHabitsFromRecentlyPlayedCache(completedAt)
 
                 runCatching {
-                    val playlistSyncRepo = com.example.data.repository.PlaylistSyncRepository(
-                        dao = dao,
-                        plexClient = plexClient,
-                        offlineMetadataRepository = com.example.data.repository.OfflineMetadataCacheRepository(
-                            plexDao = dao
+                    withTimeoutOrNull(15_000L) {
+                        val playlistSyncRepo = com.example.data.repository.PlaylistSyncRepository(
+                            dao = dao,
+                            plexClient = plexClient,
+                            offlineMetadataRepository = com.example.data.repository.OfflineMetadataCacheRepository(
+                                plexDao = dao
+                            )
                         )
-                    )
-                    playlistSyncRepo.syncPlaylistsWithPlex(serverId, serverUrl, token)
+                        playlistSyncRepo.syncPlaylistsWithPlex(serverId, serverUrl, token)
+                    }
                 }
 
+                if (hadServerRecordAtStart && dao.getServerById(serverId) == null) {
+                    return@withContext SyncOutcome(
+                        success = false,
+                        skipped = true,
+                        statusMessage = "Sync cancelled: server was disconnected",
+                        serverId = serverId
+                    )
+                }
                 dao.updateServerLastSynced(serverId, completedAt)
                 serverStorage.updateLastSynced(serverId, completedAt)
 

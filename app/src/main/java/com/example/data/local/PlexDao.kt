@@ -195,10 +195,10 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getAllRecentlyAddedTracks(limit: Int = 50): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND lastViewedAt > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND lastViewedAt > 0 AND viewCount > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
     suspend fun getRecentlyPlayedTracks(serverId: String, sectionIds: List<String>, limit: Int = 50): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks WHERE lastViewedAt > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM indexed_tracks WHERE lastViewedAt > 0 AND viewCount > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
     suspend fun getAllRecentlyPlayedIndexedTracks(limit: Int = 50): List<IndexedTrackEntity>
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND (parentRatingKey = :albumRatingKey OR album = :albumTitle) ORDER BY trackIndex ASC, title ASC")
@@ -267,7 +267,7 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getRecentlyAddedTracksForServer(serverId: String, limit: Int = 50): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND lastViewedAt > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND lastViewedAt > 0 AND viewCount > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
     suspend fun getRecentlyPlayedTracksForServer(serverId: String, limit: Int = 50): List<IndexedTrackEntity>
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
@@ -946,10 +946,10 @@ interface PlexDao {
     }
 
     // --- Room Offline Metadata Cache for Recently Played Music ---
-    @Query("SELECT * FROM cached_recently_played_metadata ORDER BY lastPlayedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM cached_recently_played_metadata WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT :limit")
     fun getCachedRecentlyPlayedMetadataFlow(limit: Int = 100): Flow<List<RecentlyPlayedMetadataCacheEntity>>
 
-    @Query("SELECT * FROM cached_recently_played_metadata WHERE serverId = :serverId OR serverId = 'local' ORDER BY lastPlayedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM cached_recently_played_metadata WHERE (serverId = :serverId OR serverId = 'local') AND lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT :limit")
     fun getCachedRecentlyPlayedMetadataForServerFlow(serverId: String, limit: Int = 100): Flow<List<RecentlyPlayedMetadataCacheEntity>>
 
     @Query(
@@ -971,8 +971,11 @@ interface PlexDao {
     @Query("SELECT COUNT(*) FROM cached_recently_played_metadata")
     suspend fun getCachedRecentlyPlayedCount(): Int
 
-    @Query("SELECT * FROM cached_recently_played_metadata ORDER BY lastPlayedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM cached_recently_played_metadata WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT :limit")
     suspend fun getCachedRecentlyPlayedMetadata(limit: Int = 100): List<RecentlyPlayedMetadataCacheEntity>
+
+    @Query("SELECT * FROM cached_recently_played_metadata ORDER BY lastPlayedAt DESC LIMIT :limit")
+    suspend fun getAllCachedRecentlyPlayedMetadataForBackup(limit: Int = 500): List<RecentlyPlayedMetadataCacheEntity>
 
     @Query("SELECT * FROM cached_recently_played_metadata WHERE ratingKey = :ratingKey LIMIT 1")
     suspend fun getCachedRecentlyPlayedByKey(ratingKey: String): RecentlyPlayedMetadataCacheEntity?
@@ -1303,11 +1306,11 @@ interface PlexDao {
             COALESCE(NULLIF(it.lyrics, ''), COALESCE((SELECT c.lyrics FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), '')),
             it.addedAt,
             MAX(
-                it.lastViewedAt,
+                CASE WHEN it.lastViewedAt >= 946684800 AND it.lastViewedAt < 100000000000 THEN it.lastViewedAt * 1000 ELSE it.lastViewedAt END,
                 COALESCE((SELECT c.lastPlayedAt FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), 0)
             ),
             MAX(
-                CASE WHEN it.viewCount > 0 THEN it.viewCount ELSE 1 END,
+                it.viewCount,
                 COALESCE((SELECT c.playCount FROM cached_recently_played_metadata c WHERE c.ratingKey = it.ratingKey), 1)
             ),
             MAX(
@@ -1331,6 +1334,7 @@ interface PlexDao {
         FROM indexed_tracks it
         WHERE it.serverId = :serverId
           AND it.lastViewedAt > 0
+          AND it.viewCount > 0
         ORDER BY it.lastViewedAt DESC
         LIMIT 150
         """
@@ -1341,9 +1345,9 @@ interface PlexDao {
     )
 
     /**
-     * Seeds `cached_recently_played_metadata` with up to 100 tracks from `indexed_tracks`
-     * (preferring tracks with higher viewCount or recently added) so that the Offline Cache
-     * is immediately populated after a library sync even if the server has no prior play timestamps.
+     * Legacy helper retained for offline backup preservation tests; preserves actual `lastViewedAt`
+     * timestamps (normalized from Unix seconds to milliseconds) instead of fabricating timestamps
+     * from `addedAt` or `nowMs`.
      */
     @Query(
         """
@@ -1397,7 +1401,7 @@ interface PlexDao {
             it.isFavorite,
             it.lyrics,
             it.addedAt,
-            CASE WHEN it.lastViewedAt > 0 THEN it.lastViewedAt ELSE CASE WHEN it.addedAt > 0 THEN it.addedAt ELSE :nowMs END END,
+            CASE WHEN it.lastViewedAt >= 946684800 AND it.lastViewedAt < 100000000000 THEN it.lastViewedAt * 1000 WHEN it.lastViewedAt > 0 THEN it.lastViewedAt ELSE 0 END,
             CASE WHEN it.viewCount > 0 THEN it.viewCount ELSE 1 END,
             it.skipCount,
             it.lastSkippedAt,
@@ -1420,17 +1424,20 @@ interface PlexDao {
 
     /**
      * Removes any entries in `cached_recently_played_metadata` that correspond to tracks which
-     * have never actually been played (zero Plex plays in `indexed_tracks` and absent from local
-     * `play_history`), cleaning up entries previously added by merely opening/visiting an album.
+     * have never actually been played (`lastPlayedAt <= 0`, or zero play count / zero play timestamp
+     * in `indexed_tracks` and absent from local `play_history`), cleaning up entries previously
+     * polluted by scans or merely opening/visiting an album.
      */
     @Query(
         """
         DELETE FROM cached_recently_played_metadata
-        WHERE EXISTS (
-            SELECT 1 FROM indexed_tracks it
-            WHERE it.ratingKey = cached_recently_played_metadata.ratingKey
-              AND it.lastViewedAt <= 0
-              AND it.viewCount <= 0
+        WHERE (
+            lastPlayedAt <= 0
+            OR EXISTS (
+                SELECT 1 FROM indexed_tracks it
+                WHERE it.ratingKey = cached_recently_played_metadata.ratingKey
+                  AND (it.lastViewedAt <= 0 OR it.viewCount <= 0)
+            )
         )
           AND NOT EXISTS (
               SELECT 1 FROM play_history ph

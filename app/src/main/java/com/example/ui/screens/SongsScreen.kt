@@ -136,7 +136,7 @@ private fun buildSongsCatalogSnapshot(
                 recentlyPlayedTracks
             } else {
                 tracks
-                    .filter { it.lastViewedAt > 0L || it.viewCount > 0 }
+                    .filter { it.lastViewedAt > 0L && it.viewCount > 0 }
                     .sortedByDescending { it.lastViewedAt }
             }
         }

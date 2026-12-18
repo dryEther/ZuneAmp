@@ -34,11 +34,11 @@ class OfflineCacheBackupManager(private val context: Context) {
     /**
      * Writes a streaming JSON backup of all offline cache and indexed library tables.
      */
-    suspend fun saveSnapshot(dao: PlexDao) = withContext(Dispatchers.IO) {
+    suspend fun saveSnapshot(dao: PlexDao, allowEmptyOverwrite: Boolean = false) = withContext(Dispatchers.IO) {
         fileMutex.withLock {
             runCatching {
                 val servers = dao.getAllServers()
-                val recentlyPlayed = dao.getCachedRecentlyPlayedMetadata(limit = 500)
+                val recentlyPlayed = dao.getAllCachedRecentlyPlayedMetadataForBackup(limit = 500)
                 val favorites = dao.getFavoriteTracks()
                 val habits = dao.getAllListeningHabits()
                 val pins = dao.getPinnedItems()
@@ -48,8 +48,8 @@ class OfflineCacheBackupManager(private val context: Context) {
                 val playlists = dao.getAllCachedPlaylists().filterNot { it.isDeletedLocally }
                 val playlistTracks = playlists.flatMap { pl -> dao.getPlaylistTracks(pl.id) }
 
-                // Don't overwrite a non-empty backup with a completely empty database
-                if (recentlyPlayed.isEmpty() && favorites.isEmpty() && tracks.isEmpty() && playlists.isEmpty() && backupFile.exists() && backupFile.length() > 256L) {
+                // Don't overwrite a non-empty backup with a completely empty database unless explicitly requested
+                if (!allowEmptyOverwrite && recentlyPlayed.isEmpty() && favorites.isEmpty() && tracks.isEmpty() && playlists.isEmpty() && backupFile.exists() && backupFile.length() > 256L) {
                     return@runCatching
                 }
 
@@ -78,6 +78,19 @@ class OfflineCacheBackupManager(private val context: Context) {
                         tempBackupFile.delete()
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Deletes the persisted offline backup snapshot (e.g. when the user explicitly disconnects
+     * their last Plex server so it is not resurrected on next app launch).
+     */
+    suspend fun clearSnapshot() = withContext(Dispatchers.IO) {
+        fileMutex.withLock {
+            runCatching {
+                backupFile.delete()
+                tempBackupFile.delete()
             }
         }
     }

@@ -8,11 +8,14 @@ import com.example.model.Artist
 import com.example.model.Track
 import java.io.Reader
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -1103,9 +1106,9 @@ open class PlexApiClient {
         serverUrl = serverUrl,
         token = token,
         sectionId = sectionId,
-        sortQuery = "sort=lastViewedAt:desc&lastViewedAt>>=0",
+        sortQuery = "sort=lastViewedAt:desc&viewCount>=1",
         limit = limit
-    )
+    ).filter { it.lastViewedAt > 0L && it.viewCount > 0 }
 
     private suspend fun fetchSortedTracks(
         serverUrl: String,
@@ -1860,6 +1863,7 @@ open class PlexApiClient {
             var useSortedQuery = true
 
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val sortParam = if (useSortedQuery) "&sort=addedAt:desc" else ""
                 val url = "$cleanUrl/library/sections/$sectionId/all?type=10$sortParam&excludeFields=summary,lyrics&X-Plex-Container-Start=$start&X-Plex-Container-Size=$pageSize"
                 val request = Request.Builder()
@@ -1876,6 +1880,7 @@ open class PlexApiClient {
                 var requestSucceeded = false
 
                 for (attempt in 1..3) {
+                    currentCoroutineContext().ensureActive()
                     try {
                         client.newCall(request).execute().use { response ->
                             if (response.isSuccessful) {
@@ -1889,6 +1894,8 @@ open class PlexApiClient {
                             }
                         }
                         if (requestSucceeded) break
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (_: Exception) {
                         if (attempt < 3) delay(400L * attempt)
                     }
@@ -1973,6 +1980,8 @@ open class PlexApiClient {
                     break
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
         }
 
@@ -2017,6 +2026,7 @@ open class PlexApiClient {
             var activePageSize = pageSize.coerceAtLeast(50)
 
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val url = when {
                     albumRatingKey != null -> {
                         "$cleanUrl/library/metadata/$albumRatingKey/children?excludeFields=summary,lyrics&X-Plex-Container-Start=$start&X-Plex-Container-Size=$activePageSize"
@@ -2047,6 +2057,7 @@ open class PlexApiClient {
 
                 // Retry up to 3 times on transient network timeouts during large library scans
                 for (attempt in 1..3) {
+                    currentCoroutineContext().ensureActive()
                     try {
                         client.newCall(request).execute().use { response ->
                             if (response.isSuccessful) {
@@ -2060,6 +2071,8 @@ open class PlexApiClient {
                             }
                         }
                         if (requestSucceeded) break
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         if (attempt < 3) {
                             delay(500L * attempt)
@@ -2122,6 +2135,8 @@ open class PlexApiClient {
             }
 
             allTracks.values.toList()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             allTracks.values.toList()
         }

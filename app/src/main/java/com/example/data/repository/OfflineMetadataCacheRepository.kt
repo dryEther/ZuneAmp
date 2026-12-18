@@ -132,7 +132,9 @@ class OfflineMetadataCacheRepository(
         if (roomTracks.isNotEmpty()) {
             return roomTracks
         }
-        return libraryCacheManager?.getMostRecentlyUsedTracks(limit) ?: emptyList()
+        return libraryCacheManager?.getMostRecentlyUsedTracks(limit)
+            ?.filter { it.lastViewedAt > 0L && it.viewCount > 0 }
+            ?: emptyList()
     }
 
     /**
@@ -505,6 +507,7 @@ class OfflineMetadataCacheRepository(
         if (!serverId.isNullOrBlank()) {
             plexDao.syncRecentlyPlayedMetadataCacheFromIndexedTracks(serverId)
         }
+        plexDao.pruneUnplayedVisitedTracksFromMetadataCache()
         plexDao.syncListeningHabitsFromRecentlyPlayedCache()
     }
 

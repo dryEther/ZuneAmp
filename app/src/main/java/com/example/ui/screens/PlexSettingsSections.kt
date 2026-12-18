@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -164,6 +165,7 @@ internal fun SettingsMusicLibrarySection(
 ) {
     var showRenameDeviceDialog by remember { mutableStateOf(false) }
     var deviceNameDraft by remember(plexDeviceName) { mutableStateOf(plexDeviceName) }
+    var showDisconnectConfirmDialog by remember(activeAccount?.id) { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -235,7 +237,7 @@ internal fun SettingsMusicLibrarySection(
                         if (onDeltaSyncLibrary != null) {
                             Button(
                                 onClick = onDeltaSyncLibrary,
-                                enabled = !isConnecting,
+                                enabled = !isConnecting && !isIndexing,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ZuneSurfaceHighlight,
                                     contentColor = ZuneWhite
@@ -408,7 +410,7 @@ internal fun SettingsMusicLibrarySection(
                         if (onRescanLibrary != null) {
                             TextButton(
                                 onClick = onRescanLibrary,
-                                enabled = !isConnecting,
+                                enabled = !isConnecting && !isIndexing,
                                 modifier = Modifier.testTag("rescan_library_button")
                             ) {
                                 Text(
@@ -418,6 +420,80 @@ internal fun SettingsMusicLibrarySection(
                                 )
                             }
                         }
+                    }
+
+                    AppleDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { showDisconnectConfirmDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("disconnect_active_server_button"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Disconnect Server",
+                            tint = ZunePink,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Disconnect Server",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ZunePink,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (showDisconnectConfirmDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showDisconnectConfirmDialog = false },
+                            containerColor = ZuneSurface,
+                            modifier = Modifier.testTag("disconnect_server_confirm_dialog"),
+                            title = {
+                                Text(
+                                    text = "Disconnect Plex Server?",
+                                    color = ZuneWhite,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = "Disconnect from ${activeAccount.name}? Cached offline metadata and downloads are only removed if you clear app data, while this server's connection and token will be removed.",
+                                    color = ZuneTextSecondary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        val idToRemove = activeAccount.id
+                                        showDisconnectConfirmDialog = false
+                                        onRemoveAccount(idToRemove)
+                                    },
+                                    modifier = Modifier.testTag("confirm_disconnect_server_button")
+                                ) {
+                                    Text(
+                                        text = "Disconnect",
+                                        color = ZunePink,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { showDisconnectConfirmDialog = false },
+                                    modifier = Modifier.testTag("cancel_disconnect_server_button")
+                                ) {
+                                    Text(
+                                        text = "Cancel",
+                                        color = ZuneTextSecondary
+                                    )
+                                }
+                            }
+                        )
                     }
                 } else {
                     Column(
