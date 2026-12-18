@@ -379,7 +379,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     2. Authentic 1:1 Interactive NowPlayingScreen Controller (v82.0)
+     2. Authentic 1:1 Interactive NowPlayingScreen Controller (v83.0)
      ------------------------------------------------------------------------ */
   const TRACKS = [
     {
@@ -1888,7 +1888,7 @@
     htmlEl.classList.add('is-android');
     const heroApkLabel = document.getElementById('hero-apk-label');
     if (heroApkLabel) {
-      heroApkLabel.textContent = 'download ZuneAmp-v82.0.apk for this device';
+      heroApkLabel.textContent = 'download ZuneAmp-v83.0.apk for this device';
     }
     const androidPill = document.getElementById('android-detected-pill');
     if (androidPill) {

@@ -25,6 +25,7 @@ open class PlexApiClient {
 
     private val client: OkHttpClient = buildOkHttpClient(connectTimeoutSec = 15L, readTimeoutSec = 60L)
     private val probeClient: OkHttpClient = buildOkHttpClient(connectTimeoutSec = 4L, readTimeoutSec = 8L)
+    private val plexTvClient: OkHttpClient = buildPlexTvOkHttpClient(connectTimeoutSec = 10L, readTimeoutSec = 20L)
     private val sonicNearestCache = java.util.concurrent.ConcurrentHashMap<String, List<Track>>()
     private val sonicPathCache = java.util.concurrent.ConcurrentHashMap<String, List<Track>>()
     private val sonicUnsupportedServers = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -131,6 +132,19 @@ open class PlexApiClient {
             return candidates.toList()
         }
 
+        private fun OkHttpClient.Builder.withStandardPlexHeaders(): OkHttpClient.Builder {
+            return addInterceptor { chain ->
+                val original = chain.request()
+                val updated = original.newBuilder()
+                for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders()) {
+                    if (original.header(headerName).isNullOrBlank() && headerValue.isNotBlank()) {
+                        updated.header(headerName, headerValue)
+                    }
+                }
+                chain.proceed(updated.build())
+            }
+        }
+
         private fun buildOkHttpClient(
             connectTimeoutSec: Long = 15L,
             readTimeoutSec: Long = 60L
@@ -138,16 +152,18 @@ open class PlexApiClient {
             return ZuneHttpClientProvider.plexClientBuilder()
                 .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
                 .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
-                .addInterceptor { chain ->
-                    val original = chain.request()
-                    val updated = original.newBuilder()
-                    for ((headerName, headerValue) in com.example.data.local.PlexServerStorage.buildStandardPlexHeaders()) {
-                        if (original.header(headerName).isNullOrBlank() && headerValue.isNotBlank()) {
-                            updated.header(headerName, headerValue)
-                        }
-                    }
-                    chain.proceed(updated.build())
-                }
+                .withStandardPlexHeaders()
+                .build()
+        }
+
+        private fun buildPlexTvOkHttpClient(
+            connectTimeoutSec: Long = 10L,
+            readTimeoutSec: Long = 20L
+        ): OkHttpClient {
+            return ZuneHttpClientProvider.publicHttpsClientBuilder()
+                .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
+                .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+                .withStandardPlexHeaders()
                 .build()
         }
     }
@@ -2801,8 +2817,11 @@ open class PlexApiClient {
                 .post(requestBody)
                 .build()
 
-            probeClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
+            plexTvClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    android.util.Log.w("PlexApiClient", "createPlexPin failed: HTTP ${response.code}")
+                    return@withContext null
+                }
 
                 val json = JSONObject(response.body?.string().orEmpty())
                 val token = if (json.isNull("authToken")) "" else json.optString("authToken", "")
@@ -2814,6 +2833,7 @@ open class PlexApiClient {
                 )
             }
         } catch (e: Exception) {
+            android.util.Log.w("PlexApiClient", "createPlexPin failed: ${e::class.java.simpleName}: ${e.message}")
             null
         }
     }
@@ -2836,8 +2856,11 @@ open class PlexApiClient {
                 .header("Accept", "application/json")
                 .build()
 
-            probeClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
+            plexTvClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    android.util.Log.w("PlexApiClient", "checkPlexPin failed: HTTP ${response.code}")
+                    return@withContext null
+                }
 
                 val json = JSONObject(response.body?.string().orEmpty())
                 val token = if (json.isNull("authToken")) "" else json.optString("authToken", "")
@@ -2849,6 +2872,7 @@ open class PlexApiClient {
                 )
             }
         } catch (e: Exception) {
+            android.util.Log.w("PlexApiClient", "checkPlexPin failed: ${e::class.java.simpleName}: ${e.message}")
             null
         }
     }
@@ -2872,8 +2896,11 @@ open class PlexApiClient {
                 .header("Accept", "application/json")
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
+            plexTvClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    android.util.Log.w("PlexApiClient", "discoverPlexServers failed: HTTP ${response.code}")
+                    return@withContext emptyList()
+                }
 
                 val body = response.body?.string().orEmpty()
                 val array = JSONArray(body)
@@ -2939,6 +2966,7 @@ open class PlexApiClient {
                 servers
             }
         } catch (e: Exception) {
+            android.util.Log.w("PlexApiClient", "discoverPlexServers failed: ${e::class.java.simpleName}: ${e.message}")
             emptyList()
         }
     }

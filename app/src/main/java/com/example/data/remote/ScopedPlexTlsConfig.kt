@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import android.net.http.X509TrustManagerExtensions
 import okhttp3.OkHttpClient
 import okhttp3.internal.tls.OkHostnameVerifier
 import java.net.Socket
@@ -148,9 +149,12 @@ object ScopedPlexTlsConfig {
         return false
     }
 
-    private class ScopedPlexTrustManager(
+    internal class ScopedPlexTrustManager(
         private val delegate: X509TrustManager
     ) : X509ExtendedTrustManager() {
+
+        private val delegateExtensions: X509TrustManagerExtensions? =
+            runCatching { X509TrustManagerExtensions(delegate) }.getOrNull()
 
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
             delegate.checkClientTrusted(chain, authType)
@@ -161,7 +165,11 @@ object ScopedPlexTlsConfig {
             authType: String?,
             socket: Socket?
         ) {
-            delegate.checkClientTrusted(chain, authType)
+            if (delegate is X509ExtendedTrustManager) {
+                delegate.checkClientTrusted(chain, authType, socket)
+            } else {
+                delegate.checkClientTrusted(chain, authType)
+            }
         }
 
         override fun checkClientTrusted(
@@ -169,7 +177,11 @@ object ScopedPlexTlsConfig {
             authType: String?,
             engine: SSLEngine?
         ) {
-            delegate.checkClientTrusted(chain, authType)
+            if (delegate is X509ExtendedTrustManager) {
+                delegate.checkClientTrusted(chain, authType, engine)
+            } else {
+                delegate.checkClientTrusted(chain, authType)
+            }
         }
 
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -185,7 +197,18 @@ object ScopedPlexTlsConfig {
             val host = (socket as? SSLSocket)?.handshakeSession?.peerHost
                 ?: socket?.inetAddress?.hostName
                 ?: socket?.inetAddress?.hostAddress
-            verifyServerForHost(chain, authType, host)
+            runWithPrivateHostFallback(chain, host) {
+                when {
+                    delegate is X509ExtendedTrustManager && socket is SSLSocket ->
+                        delegate.checkServerTrusted(chain, authType, socket)
+                    delegateExtensions != null && !host.isNullOrBlank() ->
+                        verifyWithHostExtensionsOrFallback(chain, authType, host)
+                    delegate is X509ExtendedTrustManager && socket != null ->
+                        delegate.checkServerTrusted(chain, authType, socket)
+                    else ->
+                        verifyWithHostExtensionsOrFallback(chain, authType, host)
+                }
+            }
         }
 
         override fun checkServerTrusted(
@@ -194,22 +217,69 @@ object ScopedPlexTlsConfig {
             engine: SSLEngine?
         ) {
             val host = engine?.handshakeSession?.peerHost ?: engine?.peerHost
-            verifyServerForHost(chain, authType, host)
+            runWithPrivateHostFallback(chain, host) {
+                if (delegate is X509ExtendedTrustManager && engine != null) {
+                    delegate.checkServerTrusted(chain, authType, engine)
+                } else {
+                    verifyWithHostExtensionsOrFallback(chain, authType, host)
+                }
+            }
         }
 
-        private fun verifyServerForHost(
-            chain: Array<out X509Certificate>?,
+        /**
+         * Required by Android's `X509TrustManagerExtensions` / OkHttp `AndroidCertificateChainCleaner`
+         * so hostname-aware verification works across `RootTrustManager` domain configs.
+         */
+        @Suppress("unused")
+        @Throws(CertificateException::class)
+        fun checkServerTrusted(
+            chain: Array<X509Certificate>?,
             authType: String?,
             host: String?
+        ): List<X509Certificate> {
+            return try {
+                verifyWithHostExtensionsOrFallback(chain, authType, host)
+            } catch (ex: CertificateException) {
+                if (isPrivateOrLocalPlexHost(host) && !chain.isNullOrEmpty()) {
+                    chain.toList()
+                } else {
+                    throw ex
+                }
+            }
+        }
+
+        private inline fun runWithPrivateHostFallback(
+            chain: Array<out X509Certificate>?,
+            host: String?,
+            block: () -> Unit
         ) {
             try {
-                delegate.checkServerTrusted(chain, authType)
+                block()
             } catch (ex: CertificateException) {
                 if (isPrivateOrLocalPlexHost(host) && !chain.isNullOrEmpty()) {
                     return
                 }
                 throw ex
             }
+        }
+
+        private fun verifyWithHostExtensionsOrFallback(
+            chain: Array<out X509Certificate>?,
+            authType: String?,
+            host: String?
+        ): List<X509Certificate> {
+            val certArray = chain?.let { arr ->
+                Array(arr.size) { index -> arr[index] }
+            }
+            if (delegateExtensions != null &&
+                certArray != null &&
+                !authType.isNullOrBlank() &&
+                !host.isNullOrBlank()
+            ) {
+                return delegateExtensions.checkServerTrusted(certArray, authType, host)
+            }
+            delegate.checkServerTrusted(chain, authType)
+            return certArray?.toList().orEmpty()
         }
 
         override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers

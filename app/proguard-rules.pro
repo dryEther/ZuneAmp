@@ -29,3 +29,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Preserve Android X509TrustManagerExtensions reflective 3-arg checkServerTrusted(chain, authType, host)
+-keep class com.example.data.remote.ScopedPlexTlsConfig$ScopedPlexTrustManager {
+    public java.util.List checkServerTrusted(java.security.cert.X509Certificate[], java.lang.String, java.lang.String);
+}

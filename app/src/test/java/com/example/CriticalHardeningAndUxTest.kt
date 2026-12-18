@@ -30,6 +30,19 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.lang.reflect.Proxy
+import java.math.BigInteger
+import java.net.Socket
+import java.security.Principal
+import java.security.PublicKey
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.Date
+import javax.net.ssl.HandshakeCompletedListener
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedTrustManager
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -242,5 +255,170 @@ class CriticalHardeningAndUxTest {
         composeTestRule.onNodeWithTag("editor_add_track_candidates_list")
             .performScrollToNode(hasTestTag("editor_add_track_trk_40"))
         composeTestRule.onNodeWithText("Catalog Song 40").assertIsDisplayed()
+    }
+
+    @Test
+    fun scopedTls_delegatesHostnameAwareChecksForAndroidDomainConfigRootTrustManager() {
+        var trustPublicDomain = true
+        var socketChecks = 0
+        var engineChecks = 0
+        var unsafeTwoArgChecks = 0
+
+        // Mimics Android API 24+ RootTrustManager when network_security_config.xml defines <domain-config>:
+        // the 2-arg checkServerTrusted(chain, authType) throws unconditionally and only hostname-aware
+        // X509ExtendedTrustManager overloads validate public hosts like plex.tv.
+        val fakeRootTrustManager = object : X509ExtendedTrustManager() {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {}
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: javax.net.ssl.SSLEngine?) {}
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                unsafeTwoArgChecks++
+                throw CertificateException(
+                    "Domain specific configurations require that hostname aware checkServerTrusted(X509Certificate[], String, String) is used"
+                )
+            }
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {
+                socketChecks++
+                val host = (socket as? SSLSocket)?.handshakeSession?.peerHost
+                if (!trustPublicDomain || host != "plex.tv") {
+                    throw CertificateException("Untrusted certificate for host=$host")
+                }
+            }
+
+            override fun checkServerTrusted(
+                chain: Array<out X509Certificate>?,
+                authType: String?,
+                engine: javax.net.ssl.SSLEngine?
+            ) {
+                engineChecks++
+                val host = engine?.handshakeSession?.peerHost ?: engine?.peerHost
+                if (!trustPublicDomain || host != "plex.tv") {
+                    throw CertificateException("Untrusted certificate for host=$host")
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+
+        val scopedTrustManager = ScopedPlexTlsConfig.ScopedPlexTrustManager(fakeRootTrustManager)
+        val certChain = arrayOf<X509Certificate>(FakeX509Certificate())
+
+        // 1. Trusted public host ("plex.tv") succeeds via both SSLSocket and SSLEngine without hitting 2-arg method
+        scopedTrustManager.checkServerTrusted(certChain, "RSA", StubSSLSocket("plex.tv"))
+        scopedTrustManager.checkServerTrusted(
+            certChain,
+            "RSA",
+            SSLContext.getDefault().createSSLEngine("plex.tv", 443)
+        )
+        assertEquals(1, socketChecks)
+        assertEquals(1, engineChecks)
+        assertEquals(0, unsafeTwoArgChecks)
+
+        // 2. Untrusted/mitm cert on public host ("plex.tv") is STILL rejected
+        trustPublicDomain = false
+        var rejectedSocket = false
+        try {
+            scopedTrustManager.checkServerTrusted(certChain, "RSA", StubSSLSocket("plex.tv"))
+        } catch (_: CertificateException) {
+            rejectedSocket = true
+        }
+        assertTrue("Untrusted cert for plex.tv via SSLSocket must throw", rejectedSocket)
+
+        var rejectedEngine = false
+        try {
+            scopedTrustManager.checkServerTrusted(
+                certChain,
+                "RSA",
+                SSLContext.getDefault().createSSLEngine("plex.tv", 443)
+            )
+        } catch (_: CertificateException) {
+            rejectedEngine = true
+        }
+        assertTrue("Untrusted cert for plex.tv via SSLEngine must throw", rejectedEngine)
+
+        // 3. Self-signed cert on private LAN / private .plex.direct host is still permitted when chain is non-empty
+        scopedTrustManager.checkServerTrusted(certChain, "RSA", StubSSLSocket("192.168.1.50"))
+        scopedTrustManager.checkServerTrusted(
+            certChain,
+            "RSA",
+            SSLContext.getDefault().createSSLEngine("192-168-1-50.deadbeef.plex.direct", 32400)
+        )
+
+        // 4. Reflective X509TrustManagerExtensions method must be kept for R8 release builds
+        val proguardRules = File("proguard-rules.pro").readText()
+        assertTrue(
+            "R8 keep rules must preserve ScopedPlexTrustManager reflective 3-arg checkServerTrusted",
+            proguardRules.contains("ScopedPlexTlsConfig\$ScopedPlexTrustManager") &&
+                proguardRules.contains("checkServerTrusted(java.security.cert.X509Certificate[], java.lang.String, java.lang.String)")
+        )
+    }
+
+    private class StubSSLSocket(private val peerHostValue: String) : SSLSocket() {
+        private val sessionProxy = Proxy.newProxyInstance(
+            SSLSession::class.java.classLoader,
+            arrayOf(SSLSession::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getPeerHost" -> peerHostValue
+                "getPeerPort" -> 443
+                "isValid" -> true
+                "getValueNames" -> emptyArray<String>()
+                else -> null
+            }
+        } as SSLSession
+
+        override fun getHandshakeSession(): SSLSession = sessionProxy
+        override fun getSession(): SSLSession = sessionProxy
+        override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+        override fun getEnabledCipherSuites(): Array<String> = emptyArray()
+        override fun setEnabledCipherSuites(suites: Array<out String>?) {}
+        override fun getSupportedProtocols(): Array<String> = emptyArray()
+        override fun getEnabledProtocols(): Array<String> = emptyArray()
+        override fun setEnabledProtocols(protocols: Array<out String>?) {}
+        override fun addHandshakeCompletedListener(listener: HandshakeCompletedListener?) {}
+        override fun removeHandshakeCompletedListener(listener: HandshakeCompletedListener?) {}
+        override fun startHandshake() {}
+        override fun setUseClientMode(mode: Boolean) {}
+        override fun getUseClientMode(): Boolean = true
+        override fun setNeedClientAuth(need: Boolean) {}
+        override fun getNeedClientAuth(): Boolean = false
+        override fun setWantClientAuth(want: Boolean) {}
+        override fun getWantClientAuth(): Boolean = false
+        override fun setEnableSessionCreation(flag: Boolean) {}
+        override fun getEnableSessionCreation(): Boolean = true
+    }
+
+    private class FakeX509Certificate : X509Certificate() {
+        override fun getEncoded(): ByteArray = byteArrayOf(1)
+        override fun verify(key: PublicKey?) {}
+        override fun verify(key: PublicKey?, sigProvider: String?) {}
+        override fun toString(): String = "FakeX509Certificate"
+        override fun getPublicKey(): PublicKey = Proxy.newProxyInstance(
+            PublicKey::class.java.classLoader,
+            arrayOf(PublicKey::class.java)
+        ) { _, _, _ -> null } as PublicKey
+        override fun hasUnsupportedCriticalExtension(): Boolean = false
+        override fun getCriticalExtensionOIDs(): MutableSet<String> = mutableSetOf()
+        override fun getNonCriticalExtensionOIDs(): MutableSet<String> = mutableSetOf()
+        override fun getExtensionValue(oid: String?): ByteArray? = null
+        override fun checkValidity() {}
+        override fun checkValidity(date: Date?) {}
+        override fun getVersion(): Int = 3
+        override fun getSerialNumber(): BigInteger = BigInteger.ONE
+        override fun getIssuerDN(): Principal = Principal { "CN=Fake" }
+        override fun getSubjectDN(): Principal = Principal { "CN=Fake" }
+        override fun getNotBefore(): Date = Date(0L)
+        override fun getNotAfter(): Date = Date(Long.MAX_VALUE)
+        override fun getTBSCertificate(): ByteArray = byteArrayOf(1)
+        override fun getSignature(): ByteArray = byteArrayOf(1)
+        override fun getSigAlgName(): String = "SHA256withRSA"
+        override fun getSigAlgOID(): String = "1.2.840.113549.1.1.11"
+        override fun getSigAlgParams(): ByteArray? = null
+        override fun getIssuerUniqueID(): BooleanArray? = null
+        override fun getSubjectUniqueID(): BooleanArray? = null
+        override fun getKeyUsage(): BooleanArray? = null
+        override fun getBasicConstraints(): Int = -1
     }
 }
