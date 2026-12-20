@@ -6,6 +6,7 @@ import com.example.data.local.IndexedTrackEntity
 import com.example.data.local.PlexDao
 import com.example.data.local.PlexServerEntity
 import com.example.data.local.toIndexedEntity
+import com.example.data.player.PlexAudioCacheManager
 import com.example.model.Album
 import com.example.model.Artist
 import com.example.model.PlexAccount
@@ -16,6 +17,21 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+
+/**
+ * Summary of exclusive keys and server origins purged when a Plex server is disconnected,
+ * so callers can delete matching audio, download, artwork, and UI caches without disturbing
+ * any other connected servers.
+ */
+data class ServerCachePurgeResult(
+    val removedServerId: String,
+    val exclusiveRemovedTrackKeys: Set<String>,
+    val exclusiveRemovedAlbumKeys: Set<String>,
+    val exclusiveRemovedArtistKeys: Set<String>,
+    val exclusiveRemovedOrigins: Set<String>,
+    val remainingOrigins: Set<String>,
+    val noServersRemaining: Boolean
+)
 
 /**
  * Clean Architecture Repository providing isolated Room Database persistence
@@ -358,13 +374,240 @@ class MusicLibraryRepository(
     }
 
     /**
-     * Completely removes a server and its cached music library from Room SQLite.
-     * This is only executed when the user explicitly chooses to remove or delete the server account.
+     * Completely removes a server and its cached music library from Room SQLite and the disk LRU
+     * metadata cache. When other servers remain connected, only data exclusive to [serverId] is
+     * deleted so remaining servers and their caches continue working normally.
      */
-    suspend fun deleteServer(serverId: String) = withContext(Dispatchers.IO) {
-        if (serverId.isBlank()) return@withContext
+    suspend fun deleteServer(serverId: String) {
+        deleteServerAndPurgeCache(serverId)
+    }
+
+    /**
+     * Removes [serverId] and surgically purges all Room tables and disk LRU metadata entries
+     * belonging to it, returning a [ServerCachePurgeResult] describing exclusive keys/origins
+     * so audio/download/artwork/UI layers can complete cleanup without affecting remaining servers.
+     */
+    suspend fun deleteServerAndPurgeCache(
+        serverId: String,
+        removedServerUrls: List<String> = emptyList(),
+        remainingServerUrls: List<String> = emptyList()
+    ): ServerCachePurgeResult = withContext(Dispatchers.IO) {
+        if (serverId.isBlank()) {
+            return@withContext ServerCachePurgeResult(
+                removedServerId = serverId,
+                exclusiveRemovedTrackKeys = emptySet(),
+                exclusiveRemovedAlbumKeys = emptySet(),
+                exclusiveRemovedArtistKeys = emptySet(),
+                exclusiveRemovedOrigins = emptySet(),
+                remainingOrigins = emptySet(),
+                noServersRemaining = false
+            )
+        }
+
+        val serverEntity = plexDao.getServerById(serverId)
+        val otherServers = plexDao.getAllServers().filter { it.id != serverId }
+
+        fun normalizeOrigin(rawUrl: String): String =
+            PlexAudioCacheManager.extractServerOrigin(rawUrl).trim().trimEnd('/').lowercase()
+
+        val removedOrigins = (listOfNotNull(serverEntity?.serverUrl) + removedServerUrls)
+            .map(::normalizeOrigin)
+            .filter { it.isNotBlank() }
+            .toSet()
+        val remainingOrigins = (otherServers.map { it.serverUrl } + remainingServerUrls)
+            .map(::normalizeOrigin)
+            .filter { it.isNotBlank() }
+            .toSet()
+        val exclusiveRemovedOrigins = removedOrigins - remainingOrigins
+
+        // Snapshot keys BEFORE deleting server-scoped tables
+        val removedTrackKeys = (
+            plexDao.getTrackRatingKeysForServer(serverId) +
+                plexDao.getCachedRecentlyPlayedRatingKeysForServer(serverId) +
+                plexDao.getCachedPlaylistTrackRatingKeysForServer(serverId)
+            ).filter { it.isNotBlank() }.toSet()
+        val removedAlbumKeys = plexDao.getAlbumRatingKeysForServer(serverId)
+            .filter { it.isNotBlank() }
+            .toSet()
+        val removedArtistKeys = plexDao.getArtistRatingKeysForServer(serverId)
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val remainingTrackKeys = (
+            plexDao.getTrackRatingKeysExcludingServer(serverId) +
+                plexDao.getCachedRecentlyPlayedRatingKeysExcludingServer(serverId) +
+                plexDao.getCachedPlaylistTrackRatingKeysExcludingServer(serverId)
+            ).filter { it.isNotBlank() }.toSet()
+        val remainingAlbumKeys = plexDao.getAlbumRatingKeysExcludingServer(serverId)
+            .filter { it.isNotBlank() }
+            .toSet()
+        val remainingArtistKeys = plexDao.getArtistRatingKeysExcludingServer(serverId)
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val noServersRemaining = otherServers.isEmpty() &&
+            remainingTrackKeys.isEmpty() &&
+            remainingAlbumKeys.isEmpty() &&
+            remainingArtistKeys.isEmpty()
+
+        val exclusiveRemovedTrackKeys = if (noServersRemaining) {
+            removedTrackKeys
+        } else {
+            removedTrackKeys - remainingTrackKeys
+        }
+        val exclusiveRemovedAlbumKeys = if (noServersRemaining) {
+            removedAlbumKeys
+        } else {
+            removedAlbumKeys - remainingAlbumKeys
+        }
+        val exclusiveRemovedArtistKeys = if (noServersRemaining) {
+            removedArtistKeys
+        } else {
+            removedArtistKeys - remainingArtistKeys
+        }
+
+        // Always delete server-scoped tables
         clearCacheForServer(serverId)
         plexDao.clearPlaylistsForServer(serverId)
+        plexDao.clearCachedRecentlyPlayedForServer(serverId)
+
+        if (noServersRemaining) {
+            plexDao.clearCachedRecentlyPlayed()
+            plexDao.clearHistory()
+            plexDao.clearAllFavorites()
+            plexDao.clearAllPinnedItems()
+            plexDao.clearListeningHabits()
+            plexDao.clearSystemAndSessionPlaylistTracks()
+            plexDao.clearSystemAndSessionPlaylists()
+            plexDao.clearAllPendingPlaylistMutations()
+            libraryCacheManager?.clearAll()
+        } else {
+            fun matchesRemainingOrigin(vararg urls: String): Boolean {
+                if (remainingOrigins.isEmpty()) return false
+                return urls.any { raw ->
+                    val lower = raw.lowercase()
+                    lower.isNotBlank() && remainingOrigins.any { origin -> lower.contains(origin) }
+                }
+            }
+
+            fun matchesRemovedOrigin(vararg urls: String): Boolean {
+                if (exclusiveRemovedOrigins.isEmpty()) return false
+                val hasRemoved = urls.any { raw ->
+                    val lower = raw.lowercase()
+                    lower.isNotBlank() && exclusiveRemovedOrigins.any { origin -> lower.contains(origin) }
+                }
+                return hasRemoved && !matchesRemainingOrigin(*urls)
+            }
+
+            // 1. cached_recently_played_metadata rows with serverId = 'local'
+            val localRecentKeysToDelete = plexDao.getLocalCachedRecentlyPlayedMetadata()
+                .filter { entry ->
+                    (entry.ratingKey in exclusiveRemovedTrackKeys && !matchesRemainingOrigin(entry.streamUrl, entry.thumbUrl)) ||
+                        matchesRemovedOrigin(entry.streamUrl, entry.thumbUrl)
+                }
+                .map { it.ratingKey }
+            localRecentKeysToDelete.chunked(500).forEach { chunk ->
+                plexDao.deleteCachedRecentlyPlayedByKeys(chunk)
+            }
+
+            // 2. play_history rows belonging exclusively to removed server
+            val historyIdsToDelete = plexDao.getAllPlayHistory()
+                .filter { entry ->
+                    (entry.ratingKey in exclusiveRemovedTrackKeys && !matchesRemainingOrigin(entry.streamUrl, entry.thumbUrl)) ||
+                        matchesRemovedOrigin(entry.streamUrl, entry.thumbUrl)
+                }
+                .map { it.id }
+            historyIdsToDelete.chunked(500).forEach { chunk ->
+                plexDao.deletePlayHistoryByIds(chunk)
+            }
+
+            // 3. favorite_tracks belonging exclusively to removed server
+            val favoriteKeysToDelete = plexDao.getFavoriteTracks()
+                .filter { entry ->
+                    (entry.ratingKey in exclusiveRemovedTrackKeys && !matchesRemainingOrigin(entry.streamUrl, entry.thumbUrl)) ||
+                        matchesRemovedOrigin(entry.streamUrl, entry.thumbUrl)
+                }
+                .map { it.ratingKey }
+            favoriteKeysToDelete.chunked(500).forEach { chunk ->
+                plexDao.deleteFavoritesByRatingKeys(chunk)
+            }
+
+            // 4. pinned_items belonging exclusively to removed server
+            val pinIdsToDelete = plexDao.getPinnedItems()
+                .filter { pin ->
+                    val bareId = pin.itemId
+                        .removePrefix("album:")
+                        .removePrefix("fav_album:")
+                        .removePrefix("artist:")
+                        .removePrefix("song:")
+                        .trim()
+                    val keyMatched = bareId.isNotEmpty() && (
+                        bareId in exclusiveRemovedTrackKeys ||
+                            bareId in exclusiveRemovedAlbumKeys ||
+                            bareId in exclusiveRemovedArtistKeys
+                        )
+                    (keyMatched && !matchesRemainingOrigin(pin.thumbUrl)) ||
+                        matchesRemovedOrigin(pin.thumbUrl)
+                }
+                .map { it.itemId }
+            pinIdsToDelete.chunked(500).forEach { chunk ->
+                plexDao.deletePinnedItemsByIds(chunk)
+            }
+
+            // 5. track_listening_habits exclusive to removed server
+            exclusiveRemovedTrackKeys.toList().chunked(500).forEach { chunk ->
+                plexDao.deleteListeningHabitsByKeys(chunk)
+            }
+
+            // 6. Unscoped system/session playlist tracks (serverId == '')
+            val unscopedTracksByPlaylist = plexDao.getUnscopedPlaylistTracks().groupBy { it.playlistId }
+            for ((playlistId, entries) in unscopedTracksByPlaylist) {
+                val positionsToRemove = entries
+                    .filter { entry ->
+                        (entry.trackRatingKey in exclusiveRemovedTrackKeys && !matchesRemainingOrigin(entry.streamUrl, entry.thumbUrl)) ||
+                            matchesRemovedOrigin(entry.streamUrl, entry.thumbUrl)
+                    }
+                    .map { it.position }
+                if (positionsToRemove.isNotEmpty()) {
+                    positionsToRemove.chunked(500).forEach { chunk ->
+                        plexDao.deletePlaylistTracksAtPositions(playlistId, chunk)
+                    }
+                    val remainingEntries = plexDao.getPlaylistTracks(playlistId)
+                    if (remainingEntries.isEmpty() && playlistId == "pl_guest_dj_session") {
+                        plexDao.deletePlaylistAndTracks(playlistId)
+                    } else if (playlistId == "pl-favorites") {
+                        val existingFavPl = plexDao.getCachedPlaylistById(playlistId)
+                        if (existingFavPl != null) {
+                            plexDao.upsertCachedPlaylist(
+                                existingFavPl.copy(
+                                    trackCount = remainingEntries.size,
+                                    durationTotalMs = remainingEntries.sumOf { it.durationMs },
+                                    description = "${remainingEntries.size} loved songs from your Plex library",
+                                    thumbUrl = remainingEntries.firstOrNull()?.thumbUrl.orEmpty()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 7. Disk & hot-memory LRU metadata entries exclusive to removed server
+            libraryCacheManager?.removeTrackMetadataBatch(
+                ratingKeys = exclusiveRemovedTrackKeys,
+                urlOriginsToPurge = exclusiveRemovedOrigins
+            )
+        }
+
         plexDao.deleteServer(serverId)
+
+        ServerCachePurgeResult(
+            removedServerId = serverId,
+            exclusiveRemovedTrackKeys = exclusiveRemovedTrackKeys,
+            exclusiveRemovedAlbumKeys = exclusiveRemovedAlbumKeys,
+            exclusiveRemovedArtistKeys = exclusiveRemovedArtistKeys,
+            exclusiveRemovedOrigins = exclusiveRemovedOrigins,
+            remainingOrigins = remainingOrigins,
+            noServersRemaining = noServersRemaining
+        )
     }
 }

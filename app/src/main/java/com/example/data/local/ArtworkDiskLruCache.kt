@@ -270,6 +270,35 @@ class ArtworkDiskLruCache(
     }
 
     /**
+     * Removes all cached image entries whose logical key matches [predicate] and compacts
+     * the journal once if any entries were deleted.
+     */
+    fun removeEntriesMatching(predicate: (logicalKey: String) -> Boolean): Int {
+        synchronized(lock) {
+            var removedCount = 0
+            val iterator = lruEntries.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+                if (predicate(entry.logicalKey)) {
+                    iterator.remove()
+                    entryLookupMap.remove(entry.entryId)
+                    fastFileIndex.remove(entry.entryId)
+                    currentBytes = (currentBytes - entry.sizeBytes).coerceAtLeast(0L)
+                    try {
+                        File(cacheDir, entry.fileName).delete()
+                    } catch (_: Exception) {
+                    }
+                    removedCount++
+                }
+            }
+            if (removedCount > 0) {
+                saveJournalToDiskLocked()
+            }
+            return removedCount
+        }
+    }
+
+    /**
      * Clears all cached image files and resets the persistent journal.
      */
     fun clear() {

@@ -48,6 +48,16 @@ class PlexLibraryTrackPickerController(
     private var localHasMore: Boolean = false
     private var serverHasMore: Boolean = false
 
+    fun reset() {
+        pickerJob?.cancel()
+        pickerJob = null
+        localOffset = 0
+        serverOffset = 0
+        localHasMore = false
+        serverHasMore = false
+        _state.value = SonicAdventurePickerState()
+    }
+
     fun open() {
         pickerJob?.cancel()
         localOffset = 0

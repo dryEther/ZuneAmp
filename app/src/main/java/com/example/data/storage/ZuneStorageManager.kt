@@ -419,12 +419,24 @@ class ZuneStorageManager(
 
     fun clearSmartCache() {
         scope.launch {
-            try {
-                getSmartCacheDir().listFiles()?.forEach { if (it.isFile) it.delete() }
-                recomputeStorageSizes()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error clearing smart cache", e)
+            clearSmartCacheNow()
+        }
+    }
+
+    /**
+     * Synchronously deletes all smart cache files (including legacy `cacheDir/plex_audio_cache`)
+     * on the caller's IO thread and updates storage metrics.
+     */
+    fun clearSmartCacheNow() {
+        try {
+            getSmartCacheDir().listFiles()?.forEach { if (it.isFile) it.delete() }
+            val legacyDir = File(context.cacheDir, "plex_audio_cache")
+            if (legacyDir.exists()) {
+                legacyDir.listFiles()?.forEach { if (it.isFile) it.delete() }
             }
+            recomputeStorageSizes()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error clearing smart cache", e)
         }
     }
 
@@ -630,15 +642,79 @@ class ZuneStorageManager(
      */
     fun clearAllDownloads() {
         scope.launch {
-            try {
-                getDownloadsDir().listFiles()?.forEach { if (it.isFile) it.delete() }
-                _downloadedTracks.value = emptyMap()
-                saveDownloadedRegistry()
-                recomputeStorageSizes()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error clearing all downloads", e)
+            clearAllDownloadsNow()
+        }
+    }
+
+    /**
+     * Synchronously deletes all offline download files and resets the download registry
+     * on the caller's IO thread.
+     */
+    fun clearAllDownloadsNow() {
+        try {
+            getDownloadsDir().listFiles()?.forEach { if (it.isFile) it.delete() }
+            _downloadedTracks.value = emptyMap()
+            saveDownloadedRegistry()
+            recomputeStorageSizes()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error clearing all downloads", e)
+        }
+    }
+
+    /**
+     * Deletes offline downloads whose `ratingKey` is in [ratingKeys] OR whose thumbnail URL
+     * matches [urlOriginsToPurge] (and does not match [keepOrigins]).
+     */
+    fun removeDownloadsBatch(
+        ratingKeys: Collection<String>,
+        urlOriginsToPurge: Set<String> = emptySet(),
+        keepOrigins: Set<String> = emptySet()
+    ): Int {
+        val cleanKeys = ratingKeys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val purgedOrigins = urlOriginsToPurge.map { it.trim().trimEnd('/').lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val safeKeepOrigins = keepOrigins.map { it.trim().trimEnd('/').lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (cleanKeys.isEmpty() && purgedOrigins.isEmpty()) return 0
+
+        val current = _downloadedTracks.value
+        val toRemoveKeys = LinkedHashSet<String>()
+        for (key in cleanKeys) {
+            if (current.containsKey(key) || getOfflineDownloadFile(key).exists()) {
+                toRemoveKeys.add(key)
             }
         }
+        if (purgedOrigins.isNotEmpty()) {
+            for ((key, info) in current) {
+                val thumbLower = info.thumbUrl.lowercase()
+                val matchesPurged = thumbLower.isNotBlank() && purgedOrigins.any { thumbLower.contains(it) }
+                val matchesKeep = thumbLower.isNotBlank() && safeKeepOrigins.any { thumbLower.contains(it) }
+                if (matchesPurged && !matchesKeep) {
+                    toRemoveKeys.add(key)
+                }
+            }
+        }
+        if (toRemoveKeys.isEmpty()) return 0
+
+        var removedCount = 0
+        for (key in toRemoveKeys) {
+            try {
+                val file = current[key]?.filePath?.takeIf { it.isNotBlank() }?.let { File(it) }
+                    ?: getOfflineDownloadFile(key)
+                if (file.exists()) {
+                    file.delete()
+                }
+                val defaultFile = getOfflineDownloadFile(key)
+                if (defaultFile.exists()) {
+                    defaultFile.delete()
+                }
+                removedCount++
+            } catch (e: Exception) {
+                Log.w(TAG, "Error deleting downloaded track file for $key", e)
+            }
+        }
+        _downloadedTracks.update { map -> map - toRemoveKeys }
+        saveDownloadedRegistry()
+        recomputeStorageSizes()
+        return removedCount
     }
 
     // =========================================================================

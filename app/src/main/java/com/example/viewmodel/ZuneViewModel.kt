@@ -60,6 +60,7 @@ import com.example.model.PlexServerConfig
 import com.example.model.QuickMix
 import com.example.model.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -71,7 +72,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -79,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
@@ -191,34 +195,68 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private val _lyricsPrefetchStatusMessage = MutableStateFlow<String?>(null)
     val lyricsPrefetchStatusMessage: StateFlow<String?> = _lyricsPrefetchStatusMessage.asStateFlow()
 
-    // Reactive Room-backed Offline Metadata Cache Streams
+    // Multi-Server Accounts State
+    private val _accounts = MutableStateFlow<List<PlexAccount>>(emptyList())
+    val accounts: StateFlow<List<PlexAccount>> = _accounts.asStateFlow()
+
+    private val _activeAccount = MutableStateFlow<PlexAccount?>(null)
+    val activeAccount: StateFlow<PlexAccount?> = _activeAccount.asStateFlow()
+
+    private val _serverConfig = MutableStateFlow(PlexServerConfig())
+    val serverConfig: StateFlow<PlexServerConfig> = _serverConfig.asStateFlow()
+
+    // Reactive Room-backed Offline Metadata Cache Streams (scoped to active server when connected)
     val cachedRecentlyPlayedTracks: StateFlow<List<Track>> =
-        offlineMetadataRepository.cachedRecentlyPlayedTracksFlow.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        _activeAccount
+            .map { it?.id }
+            .distinctUntilChanged()
+            .flatMapLatest { serverId ->
+                if (!serverId.isNullOrBlank()) {
+                    offlineMetadataRepository.observeCachedRecentlyPlayedTracksForServer(serverId)
+                } else {
+                    offlineMetadataRepository.cachedRecentlyPlayedTracksFlow
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
     val cachedRecentlyPlayedAlbums: StateFlow<List<Album>> =
-        offlineMetadataRepository.cachedRecentlyPlayedAlbumsFlow.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        cachedRecentlyPlayedTracks
+            .map { OfflineMetadataCacheRepository.deriveAlbumsFromCachedTracks(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
     val cachedRecentlyPlayedArtists: StateFlow<List<Artist>> =
-        offlineMetadataRepository.cachedRecentlyPlayedArtistsFlow.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        cachedRecentlyPlayedTracks
+            .map { OfflineMetadataCacheRepository.deriveArtistsFromCachedTracks(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
     val cachedMetadataCount: StateFlow<Int> =
-        offlineMetadataRepository.cachedTrackCountFlow.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0
-        )
+        _activeAccount
+            .map { it?.id }
+            .distinctUntilChanged()
+            .flatMapLatest { serverId ->
+                if (!serverId.isNullOrBlank()) {
+                    offlineMetadataRepository.observeCachedRecentlyPlayedCountForServer(serverId)
+                } else {
+                    offlineMetadataRepository.cachedTrackCountFlow
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = 0
+            )
 
     val listeningHabits: StateFlow<List<TrackListeningHabitEntity>> =
         offlineMetadataRepository.listeningHabitsFlow.stateIn(
@@ -244,16 +282,6 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentSection = MutableStateFlow(PivotSection.MUSIC)
     val currentSection: StateFlow<PivotSection> = _currentSection.asStateFlow()
-
-    // Multi-Server Accounts State
-    private val _accounts = MutableStateFlow<List<PlexAccount>>(emptyList())
-    val accounts: StateFlow<List<PlexAccount>> = _accounts.asStateFlow()
-
-    private val _activeAccount = MutableStateFlow<PlexAccount?>(null)
-    val activeAccount: StateFlow<PlexAccount?> = _activeAccount.asStateFlow()
-
-    private val _serverConfig = MutableStateFlow(PlexServerConfig())
-    val serverConfig: StateFlow<PlexServerConfig> = _serverConfig.asStateFlow()
 
     // Delta In-Memory Catalog State & Dedicated Whole-Library Index Snapshot
     private val _tracks = MutableStateFlow<List<Track>>(emptyList())
@@ -460,6 +488,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private var hasTriggeredInitialDeltaSync: Boolean = false
     private val autoSyncedServerIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val removedServerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val removingServerIds = MutableStateFlow<Set<String>>(emptySet())
     private var hasTriggeredArtworkEnrich: Boolean = false
     private var lyricsResolveJob: Job? = null
     private var lyricsPrefetchJob: Job? = null
@@ -766,16 +795,27 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         // Observe connected audio output device changes for automatic per-device EQ/DSP restore
         deviceAudioProfileController.startObservingOutputDevices()
 
-        // Automatically refresh living Smart Playlists whenever the library loads or syncs new tracks
+        // Automatically refresh living Smart Playlists whenever the active server or library changes
         viewModelScope.launch {
-            combine(_wholeLibraryIndex, _tracks) { whole, page ->
-                if (whole.isNotEmpty()) whole.size else page.size
+            var lastSmartServerId: String? = null
+            combine(
+                _activeAccount.map { it?.id }.distinctUntilChanged(),
+                _wholeLibraryIndex,
+                _tracks
+            ) { serverId, whole, page ->
+                serverId to (if (whole.isNotEmpty()) whole.size else page.size)
             }
-                .distinctUntilChangedBy { it }
-                .collect { count ->
-                    if (count > 0) {
-                        refreshSmartPlaylists(forceRefresh = false)
+                .distinctUntilChanged()
+                .collect { (serverId, count) ->
+                    if (count == 0) {
+                        _smartPlaylists.value = emptyList()
+                        lastSmartPlaylistLibraryCount = 0
+                        smartPlaylistRefreshJob?.cancel()
+                    } else {
+                        val serverChanged = serverId != lastSmartServerId
+                        refreshSmartPlaylists(forceRefresh = serverChanged)
                     }
+                    lastSmartServerId = serverId
                 }
         }
 
@@ -815,14 +855,15 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
                 var directTrackCount = dao.getTrackCountForServer(primaryServer.id)
                 val totalIndexedCount = dao.getTotalIndexedTracksCount()
-                if (directTrackCount == 0 && totalIndexedCount > 0) {
+                val totalServerCount = dao.getAllServers().size
+                if (directTrackCount == 0 && totalIndexedCount > 0 && totalServerCount <= 1) {
                     dao.adoptAllIndexedLibraryToServer(primaryServer.id)
                     directTrackCount = dao.getTrackCountForServer(primaryServer.id)
                 }
 
                 val refreshed = dao.getServerById(primaryServer.id) ?: primaryServer
                 OnlineArtworkClient.updateActivePlexCredentials(refreshed.serverUrl, refreshed.token)
-                val effectiveCount = if (directTrackCount > 0) directTrackCount else totalIndexedCount
+                val effectiveCount = if (directTrackCount > 0 || totalServerCount > 1) directTrackCount else totalIndexedCount
                 val acc = refreshed.toAccount(effectiveCount)
                 val refreshedConfig = refreshed.toConfig()
                 _activeAccount.value = acc
@@ -1225,40 +1266,56 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeOfflineMetadataCacheFlow() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { offlineMetadataRepository.pruneUnplayedVisitedTracks() }
-            offlineMetadataRepository.cachedRecentlyPlayedTracksFlow.collectLatest { cachedTracks ->
-                val localHistoryTracks = playHistoryFlow.value.take(40).map { it.toModel() }
-                val cleanRecent = buildCleanRecentlyPlayedList(
-                    cachedRecent = cachedTracks,
-                    serverRecentPlayed = emptyList(),
-                    historyTracks = localHistoryTracks
-                )
-                _recentlyPlayedTracks.value = cleanRecent
-                if (cachedTracks.isNotEmpty()) {
-                    // Only fallback to offline catalog if manual offline browse is explicitly toggled,
-                    // or if the user has no configured servers and Room has 0 indexed tracks.
-                    if (_manualOfflineBrowse.value || (_activeAccount.value == null && serverStorage.getActiveServer() == null && dao.getTotalIndexedTracksCount() == 0)) {
-                        applyOfflineCachedCatalog(cachedTracks)
+            _activeAccount
+                .map { it?.id }
+                .distinctUntilChanged()
+                .flatMapLatest { serverId ->
+                    if (!serverId.isNullOrBlank()) {
+                        offlineMetadataRepository.observeCachedRecentlyPlayedTracksForServer(serverId)
+                    } else {
+                        offlineMetadataRepository.cachedRecentlyPlayedTracksFlow
                     }
                 }
-            }
+                .collectLatest { cachedTracks ->
+                    val localHistoryTracks = playHistoryFlow.value.take(40).map { it.toModel() }
+                    val cleanRecent = buildCleanRecentlyPlayedList(
+                        cachedRecent = cachedTracks,
+                        serverRecentPlayed = emptyList(),
+                        historyTracks = localHistoryTracks
+                    )
+                    _recentlyPlayedTracks.value = cleanRecent
+                    if (cachedTracks.isNotEmpty()) {
+                        // Only fallback to offline catalog if manual offline browse is explicitly toggled,
+                        // or if the user has no configured servers and Room has 0 indexed tracks.
+                        if (_manualOfflineBrowse.value || (_activeAccount.value == null && serverStorage.getActiveServer() == null && dao.getTotalIndexedTracksCount() == 0)) {
+                            applyOfflineCachedCatalog(cachedTracks)
+                        }
+                    }
+                }
         }
 
-        // Reactively observe the latest albums cached in the Room database (`indexed_albums` + `cached_recently_played_metadata`)
+        // Reactively observe the latest albums cached in the Room database scoped to the active server
         viewModelScope.launch(Dispatchers.IO) {
-            offlineMetadataRepository.cachedRecentlyAddedAlbumsFlow.collectLatest { roomRecentAlbums ->
-                if (roomRecentAlbums.isNotEmpty()) {
-                    _recentlyAddedAlbums.update { current ->
-                        (roomRecentAlbums + current)
-                            .distinctBy { it.ratingKey.ifBlank { it.id } }
-                            .sortedWith(
-                                compareByDescending<Album> { it.addedAt }
-                                    .thenByDescending { it.year }
-                                    .thenByDescending { it.lastViewedAt }
-                            )
-                            .take(60)
+            _activeAccount
+                .map { it?.id }
+                .distinctUntilChanged()
+                .flatMapLatest { serverId ->
+                    if (!serverId.isNullOrBlank()) {
+                        offlineMetadataRepository.observeCachedRecentlyAddedAlbumsForServer(serverId, limit = 60)
+                    } else {
+                        offlineMetadataRepository.cachedRecentlyAddedAlbumsFlow
                     }
                 }
-            }
+                .collectLatest { roomRecentAlbums ->
+                    _recentlyAddedAlbums.value = roomRecentAlbums
+                        .distinctBy { it.ratingKey.ifBlank { it.id } }
+                        .sortedWith(
+                            compareByDescending<Album> { it.addedAt }
+                                .thenByDescending { it.year }
+                                .thenByDescending { it.lastViewedAt }
+                        )
+                        .take(60)
+                }
         }
 
         // Reactively observe learned listening habits (`playCount`, `skipCount`, `lastPlayedAt`, `lastSkippedAt`) from Room
@@ -1293,31 +1350,72 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Reactively guarantee _quickMixes and playerManager's whole-library index are always populated
+        // Reactively guarantee _quickMixes and playerManager's whole-library index stay synchronized with the active server
         viewModelScope.launch(Dispatchers.Default) {
+            var lastServerId: String? = null
             var lastCatalogCount = -1
             var lastFavoriteCount = -1
-            combine(
+            val catalogFlow = combine(
                 _wholeLibraryIndex,
                 _tracks,
                 _recentlyAddedTracks,
                 _recentlyPlayedTracks,
-                favoriteTracksFlow
+                dao.getFavoriteTracksFlow()
             ) { wholeIndex, allTrks, recentAdded, recentPlayed, favEntities ->
-                val historyEntities = playHistoryFlow.value
-                val baseFullTracks = if (wholeIndex.size >= allTrks.size) wholeIndex else (wholeIndex + allTrks).distinctBy { it.ratingKey.ifBlank { it.id } }
-                val currentCatalogCount = baseFullTracks.size + recentAdded.size + recentPlayed.size
-                val currentFavCount = favEntities.size
-                val needsCatalogUpdate = currentCatalogCount != lastCatalogCount ||
+                val histTrks = playHistoryFlow.value.take(40).map { it.toModel() }
+                Tuple5(wholeIndex, allTrks, recentAdded, (recentPlayed + histTrks).distinctBy { it.ratingKey.ifBlank { it.id } }, favEntities)
+            }
+            combine(
+                _activeAccount.map { it?.id }.distinctUntilChanged(),
+                removingServerIds,
+                catalogFlow
+            ) { serverId, removingIds, (wholeIndex, allTrks, recentAdded, mergedRecentPlayed, favEntities) ->
+                if (removingIds.isNotEmpty()) {
+                    return@combine emptyList<QuickMix>() to false
+                }
+                val baseFullTracks = if (wholeIndex.size >= allTrks.size) {
+                    wholeIndex
+                } else {
+                    (wholeIndex + allTrks).distinctBy { it.ratingKey.ifBlank { it.id } }
+                }
+                val validServerKeys = (baseFullTracks + recentAdded + mergedRecentPlayed)
+                    .mapTo(HashSet()) { it.ratingKey.ifBlank { it.id } }
+                val scopedFavEntities = if (serverId != null && validServerKeys.isNotEmpty()) {
+                    favEntities.filter { it.ratingKey in validServerKeys }
+                } else if (serverId != null) {
+                    emptyList()
+                } else {
+                    favEntities
+                }
+                val scopedRecentPlayed = if (serverId != null && validServerKeys.isNotEmpty()) {
+                    mergedRecentPlayed.filter { it.ratingKey.ifBlank { it.id } in validServerKeys }
+                } else {
+                    mergedRecentPlayed
+                }
+
+                val serverChanged = serverId != lastServerId
+                val currentCatalogCount = baseFullTracks.size + recentAdded.size + scopedRecentPlayed.size
+                val currentFavCount = scopedFavEntities.size
+
+                if (currentCatalogCount == 0 && currentFavCount == 0 && _recentlyAddedAlbums.value.isEmpty() && _albums.value.isEmpty()) {
+                    lastServerId = serverId
+                    lastCatalogCount = 0
+                    lastFavoriteCount = 0
+                    return@combine emptyList<QuickMix>() to true
+                }
+
+                val needsCatalogUpdate = serverChanged ||
+                    currentCatalogCount != lastCatalogCount ||
                     currentFavCount != lastFavoriteCount ||
                     _quickMixes.value.isEmpty()
                 if (!needsCatalogUpdate) {
-                    return@combine emptyList<QuickMix>()
+                    return@combine emptyList<QuickMix>() to false
                 }
+                lastServerId = serverId
                 lastCatalogCount = currentCatalogCount
                 lastFavoriteCount = currentFavCount
 
-                val favTrks = favEntities.map {
+                val favTrks = scopedFavEntities.map {
                     Track(
                         id = it.ratingKey,
                         ratingKey = it.ratingKey,
@@ -1331,13 +1429,11 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                         isFavorite = true
                     )
                 }
-                val histTrks = historyEntities.take(40).map { it.toModel() }
-                val mergedRecentPlayed = (recentPlayed + histTrks).distinctBy { it.ratingKey.ifBlank { it.id } }
-                val catalogPool = (baseFullTracks + recentAdded + mergedRecentPlayed + favTrks)
+                val catalogPool = (baseFullTracks + recentAdded + scopedRecentPlayed + favTrks)
                     .distinctBy { it.ratingKey.ifBlank { it.id } }
-                if (catalogPool.isNotEmpty()) {
-                    updateBoundedWholeLibraryIndex(catalogPool, onlyIfLarger = true)
-                    playerManager.updateLibraryCatalog(_wholeLibraryIndex.value)
+                if (serverId != null && serverId !in removedServerIds && catalogPool.isNotEmpty()) {
+                    updateBoundedWholeLibraryIndex(catalogPool, onlyIfLarger = !serverChanged)
+                    playerManager.updateLibraryCatalog(_wholeLibraryIndex.value, forceReplace = serverChanged)
                     if (LibraryDistributionPromptEngine.shouldEvolveDigest(
                             previous = _libraryDistributionDigest.value,
                             tracks = catalogPool,
@@ -1354,15 +1450,13 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 buildSonicMixes(
                     allTracks = baseFullTracks,
                     recentAdded = recentAdded,
-                    recentPlayed = mergedRecentPlayed,
+                    recentPlayed = scopedRecentPlayed,
                     favoriteTracks = favTrks,
                     habitsMap = listeningHabits.value.associateBy { it.ratingKey },
                     fallbackAlbums = _recentlyAddedAlbums.value.ifEmpty { _albums.value }
-                )
-            }.collectLatest { synthesizedMixes ->
-                if (synthesizedMixes.isNotEmpty() &&
-                    (_quickMixes.value.isEmpty() || synthesizedMixes.size > _quickMixes.value.size)
-                ) {
+                ) to true
+            }.collectLatest { (synthesizedMixes, shouldApply) ->
+                if (shouldApply) {
                     _quickMixes.value = synthesizedMixes
                 }
             }
@@ -1392,26 +1486,106 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class Tuple5<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
+    )
+
+    private fun clearActiveLibraryUiState(clearPlaybackSession: Boolean = false) {
+        smartPlaylistRefreshJob?.cancel()
+        smartPlaylistRefreshJob = null
+        lastSmartPlaylistLibraryCount = 0
+        backdropResolveJob?.cancel()
+        backdropResolveJob = null
+        artistBioResolveJob?.cancel()
+        artistBioResolveJob = null
+        artistBioCache.clear()
+        _currentArtistBackdropUrl.value = null
+        _currentArtistBio.value = com.example.model.ArtistBioState()
+        _tracks.value = emptyList()
+        _wholeLibraryIndex.value = emptyList()
+        _albums.value = emptyList()
+        _artists.value = emptyList()
+        _recentlyAddedAlbums.value = emptyList()
+        _recentlyAddedTracks.value = emptyList()
+        _recentlyPlayedTracks.value = emptyList()
+        _quickMixes.value = emptyList()
+        _smartPlaylists.value = emptyList()
+        _lastGeneratedAiPlaylist.value = null
+        _lastSonicSageBundle.value = null
+        _sonicAdventureResult.value = null
+        _libraryDistributionDigest.value = null
+        _selectedAlbum.value = null
+        _selectedArtist.value = null
+        _indexedCount.value = 0
+        _estimatedTotalTracks.value = 0
+        _hasMoreTracks.value = false
+        _isLoadingDelta.value = false
+        _searchQuery.value = ""
+        sonicAdventurePickerController.reset()
+        playlistEditorPickerController.reset()
+        playerManager.updateLibraryCatalog(emptyList(), forceReplace = true)
+        playerManager.updateAutoBrowseCatalog(AutoBrowseSnapshot())
+        if (clearPlaybackSession) {
+            playerManager.clearSessionAndQueue()
+            _isNowPlayingExpanded.value = false
+        }
+    }
+
     private fun applyOfflineCachedCatalog(cachedTracksOverride: List<Track>? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val presyncedIndexedTracks = dao.getAllIndexedTracksDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0).map { it.toModel() }
-            val totalIndexedCount = dao.getTotalIndexedTracksCount()
-            val presyncedIndexedAlbums = dao.getAllIndexedAlbumsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0).map { it.toModel() }
-            val presyncedIndexedArtists = dao.getAllIndexedArtistsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0).map { it.toModel() }
+            val activeServerId = _activeAccount.value?.id?.takeIf { it.isNotBlank() }
+            val hasMultipleServers = dao.getAllServers().size > 1
+            val presyncedIndexedTracks = when {
+                activeServerId != null -> dao.getTracksDeltaForServer(activeServerId, limit = CATALOG_ENTITY_LIMIT, offset = 0)
+                hasMultipleServers -> emptyList()
+                else -> dao.getAllIndexedTracksDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0)
+            }.map { it.toModel() }
+            val totalIndexedCount = if (activeServerId != null) {
+                dao.getTrackCountForServer(activeServerId)
+            } else if (hasMultipleServers) {
+                0
+            } else {
+                dao.getTotalIndexedTracksCount()
+            }
+            val presyncedIndexedAlbums = when {
+                activeServerId != null -> dao.getAlbumsDeltaForServer(activeServerId, limit = CATALOG_ENTITY_LIMIT, offset = 0)
+                hasMultipleServers -> emptyList()
+                else -> dao.getAllIndexedAlbumsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0)
+            }.map { it.toModel() }
+            val presyncedIndexedArtists = when {
+                activeServerId != null -> dao.getArtistsDeltaForServer(activeServerId, limit = CATALOG_ENTITY_LIMIT, offset = 0)
+                hasMultipleServers -> emptyList()
+                else -> dao.getAllIndexedArtistsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0)
+            }.map { it.toModel() }
 
-            val cachedTracks = cachedTracksOverride ?: offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
-            val cachedRecentAddedAlbums = offlineMetadataRepository.getCachedRecentlyAddedAlbums(limit = 60)
+            val cachedTracks = cachedTracksOverride ?: if (activeServerId != null) {
+                offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(activeServerId, 150)
+            } else {
+                offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+            }
+            val cachedRecentAddedAlbums = if (activeServerId != null) {
+                offlineMetadataRepository.getCachedRecentlyAddedAlbums(serverId = activeServerId, limit = 60)
+            } else {
+                offlineMetadataRepository.getCachedRecentlyAddedAlbums(limit = 60)
+            }
 
             val combinedTracks = (presyncedIndexedTracks + cachedTracks)
                 .distinctBy { it.ratingKey.ifBlank { it.id } }
 
             if (combinedTracks.isEmpty() && cachedRecentAddedAlbums.isEmpty() && presyncedIndexedAlbums.isEmpty()) {
+                if (_activeAccount.value == null) {
+                    clearActiveLibraryUiState(clearPlaybackSession = false)
+                }
                 return@launch
             }
 
             if (combinedTracks.isNotEmpty()) {
                 updateBoundedWholeLibraryIndex(combinedTracks)
-                playerManager.updateLibraryCatalog(_wholeLibraryIndex.value)
+                playerManager.updateLibraryCatalog(_wholeLibraryIndex.value, forceReplace = true)
             }
 
             val derivedAlbums = OfflineMetadataCacheRepository.deriveAlbumsFromCachedTracks(combinedTracks)
@@ -1431,7 +1605,11 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 _albums.value = combinedAlbums
                 _artists.value = combinedArtists
                 _recentlyAddedAlbums.value = cachedRecentAddedAlbums.ifEmpty { combinedAlbums.take(30) }
-                _recentlyAddedTracks.value = dao.getAllRecentlyAddedTracks(50).map { it.toModel() }
+                _recentlyAddedTracks.value = (if (activeServerId != null) {
+                    dao.getRecentlyAddedTracksForServer(activeServerId, 50)
+                } else {
+                    dao.getAllRecentlyAddedTracks(50)
+                }).map { it.toModel() }
                     .ifEmpty { combinedTracks.take(30) }
                 _quickMixes.value = buildPlexampZuneMixes(
                     allTracks = combinedTracks,
@@ -1498,19 +1676,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                         if (cachedCount > 0) {
                             applyOfflineCachedCatalog()
                         } else {
-                            _tracks.value = emptyList()
-                            _albums.value = emptyList()
-                            _artists.value = emptyList()
-                            _recentlyAddedAlbums.value = emptyList()
-                            _recentlyAddedTracks.value = emptyList()
-                            _recentlyPlayedTracks.value = emptyList()
-                            _quickMixes.value = emptyList()
-                            playlistSyncController.refreshFromRoom(
-                                serverId = "",
-                                systemPlaylists = emptyList()
-                            )
-                            _indexedCount.value = 0
-                            _estimatedTotalTracks.value = 0
+                            clearActiveLibraryUiState(clearPlaybackSession = true)
+                            playlistSyncController.clearInMemoryPlaylists()
                             _connectionStatusMessage.value = "Connect a Plex Media Server to access your music library"
                         }
                     }
@@ -1542,11 +1709,11 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
                     var directSrvCount = dao.getTrackCountForServer(mergedEntity.id)
                     val totalIndexed = dao.getTotalIndexedTracksCount()
-                    if (directSrvCount == 0 && totalIndexed > 0) {
+                    if (directSrvCount == 0 && totalIndexed > 0 && liveServerEntities.size <= 1) {
                         dao.adoptAllIndexedLibraryToServer(mergedEntity.id)
                         directSrvCount = dao.getTrackCountForServer(mergedEntity.id)
                     }
-                    val serverTrackCount = if (directSrvCount > 0) directSrvCount else totalIndexed
+                    val serverTrackCount = if (directSrvCount > 0 || liveServerEntities.size > 1) directSrvCount else totalIndexed
                     val activeAcc = mergedEntity.toAccount(serverTrackCount)
                     OnlineArtworkClient.updateActivePlexCredentials(mergedEntity.serverUrl, mergedEntity.token)
                     _activeAccount.value = activeAcc
@@ -1591,7 +1758,9 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         }
         deltaLoadJob?.cancel()
         deltaLoadJob = viewModelScope.launch(Dispatchers.IO) {
-            if (!isFromLiveSyncProgress && serverId.isNotBlank()) {
+            if (serverId in removedServerIds) return@launch
+            val hasMultipleServers = dao.getAllServers().size > 1
+            if (!isFromLiveSyncProgress && serverId.isNotBlank() && !hasMultipleServers) {
                 val directCount = dao.getTrackCountForServer(serverId)
                 if (directCount == 0 && dao.getTotalIndexedTracksCount() > 0) {
                     dao.adoptAllIndexedLibraryToServer(serverId)
@@ -1627,7 +1796,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 dao.getTrackCountForSections(serverId, sectionsList)
             }
             val serverTracksCount = dao.getTrackCountForServer(serverId)
-            val allIndexedTracksCount = dao.getTotalIndexedTracksCount()
+            val allIndexedTracksCount = if (hasMultipleServers) serverTracksCount else dao.getTotalIndexedTracksCount()
 
             val totalTracks = when {
                 sectionTracksCount > 0 -> sectionTracksCount
@@ -1660,15 +1829,19 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             if (!isFromLiveSyncProgress && _searchQuery.value.isBlank() && _tracks.value.isEmpty() && totalTracks > 1000) {
                 val fastInitialBatch = dao.getTracksDelta(serverId, sectionsList, limit = 500, offset = 0)
                     .ifEmpty { dao.getTracksDeltaForServer(serverId, limit = 500, offset = 0) }
-                    .ifEmpty { dao.getAllIndexedTracksDelta(limit = 500, offset = 0) }
+                    .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedTracksDelta(limit = 500, offset = 0) }
                     .map { entity ->
                         val model = entity.toModel()
                         val enriched = SmartShuffleEngine.enrichTrackWithHabit(model, habitsMap[model.ratingKey.ifBlank { model.id }])
                         if (favoriteKeys.contains(enriched.ratingKey)) enriched.copy(isFavorite = true) else enriched
                     }
-                val hotLruTracks = libraryCacheManager.getMostRecentlyUsedTracks(limit = 150)
+                val hotLruTracks = if (hasMultipleServers) {
+                    emptyList()
+                } else {
+                    libraryCacheManager.getMostRecentlyUsedTracks(limit = 150)
+                }
                 val fastWindow = (fastInitialBatch + hotLruTracks).distinctBy { it.ratingKey.ifBlank { it.id } }
-                if (fastWindow.isNotEmpty()) {
+                if (fastWindow.isNotEmpty() && serverId !in removedServerIds && _activeAccount.value?.id == serverId) {
                     _tracks.value = fastWindow
                     _indexedCount.value = totalTracks
                     _estimatedTotalTracks.value = maxOf(_estimatedTotalTracks.value, totalTracks)
@@ -1679,42 +1852,45 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 val q = _searchQuery.value.trim()
                 dao.searchTracksDelta(serverId, sectionsList, q, CATALOG_ENTITY_LIMIT)
                     .ifEmpty { dao.searchTracksDeltaForServer(serverId, q, CATALOG_ENTITY_LIMIT) }
-                    .ifEmpty { dao.searchAllIndexedTracksDelta(q, CATALOG_ENTITY_LIMIT) }
+                    .ifEmpty { if (hasMultipleServers) emptyList() else dao.searchAllIndexedTracksDelta(q, CATALOG_ENTITY_LIMIT) }
             } else if (isFromLiveSyncProgress) {
                 dao.getTracksDelta(serverId, sectionsList, limit = 500, offset = 0)
                     .ifEmpty { dao.getTracksDeltaForServer(serverId, limit = 500, offset = 0) }
-                    .ifEmpty { dao.getAllIndexedTracksDelta(limit = 500, offset = 0) }
+                    .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedTracksDelta(limit = 500, offset = 0) }
             } else {
                 loadAllCatalogTrackEntities(
                     serverId = serverId,
                     sectionsList = sectionsList,
                     sectionTracksCount = sectionTracksCount,
-                    serverTracksCount = serverTracksCount
+                    serverTracksCount = serverTracksCount,
+                    allowCrossServerFallback = !hasMultipleServers
                 )
             }
 
-            val cachedRecent = offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+            val cachedRecent = offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(serverId, 150)
             val savedPlaylistTracks = playlists.value
+                .filter { it.serverId == serverId || it.serverId.isBlank() }
                 .flatMap { it.tracks }
                 .distinctBy { it.ratingKey.ifBlank { it.id } }
             val rawInitialTracks = when {
                 initialTracksEntities.isNotEmpty() -> initialTracksEntities.map { it.toModel() }
                 serverTracksCount > 0 -> dao.getTracksDeltaForServer(serverId, limit = CATALOG_ENTITY_LIMIT, offset = 0).map { it.toModel() }
-                dao.getTotalIndexedTracksCount() > 0 -> dao.getAllIndexedTracksDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0).map { it.toModel() }
+                !hasMultipleServers && dao.getTotalIndexedTracksCount() > 0 -> dao.getAllIndexedTracksDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0).map { it.toModel() }
                 cachedRecent.isNotEmpty() -> cachedRecent
-                favTracks.isNotEmpty() -> favTracks
+                favTracks.isNotEmpty() && !hasMultipleServers -> favTracks
                 savedPlaylistTracks.isNotEmpty() -> savedPlaylistTracks
-                else -> playHistoryFlow.value.map { it.toModel() }
+                !hasMultipleServers -> playHistoryFlow.value.map { it.toModel() }
+                else -> emptyList()
             }
             val initialTracks = rawInitialTracks.map { trk ->
                 val enriched = SmartShuffleEngine.enrichTrackWithHabit(trk, habitsMap[trk.ratingKey.ifBlank { trk.id }])
                 if (favoriteKeys.contains(enriched.ratingKey)) enriched.copy(isFavorite = true) else enriched
             }
 
-            // Recently added / recently played (merged with Room offline metadata cache)
+            // Recently added / recently played (scoped to active server)
             val recentAdded = dao.getRecentlyAddedTracks(serverId, sectionsList, 50)
                 .ifEmpty { dao.getRecentlyAddedTracksForServer(serverId, 50) }
-                .ifEmpty { dao.getAllRecentlyAddedTracks(50) }
+                .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllRecentlyAddedTracks(50) }
                 .map { it.toModel() }
                 .ifEmpty { initialTracks.take(30) }
 
@@ -1722,12 +1898,25 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 .ifEmpty { dao.getRecentlyPlayedTracksForServer(serverId, 50) }
                 .map { it.toModel() }
 
-            val historyTracks = playHistoryFlow.value.take(40).map { it.toModel() }
+            val historyTracks = if (hasMultipleServers) {
+                val validServerKeys = initialTracks.mapTo(HashSet()) { it.ratingKey.ifBlank { it.id } }
+                playHistoryFlow.value.take(40).map { it.toModel() }.filter {
+                    val k = it.ratingKey.ifBlank { it.id }
+                    k in validServerKeys
+                }
+            } else {
+                playHistoryFlow.value.take(40).map { it.toModel() }
+            }
             val recentPlayed = buildCleanRecentlyPlayedList(
                 cachedRecent = cachedRecent,
                 serverRecentPlayed = serverRecentPlayed,
                 historyTracks = historyTracks
             )
+
+            // Guard against stale reload overwriting state after disconnect or server switch
+            if (serverId in removedServerIds || (_activeAccount.value != null && _activeAccount.value?.id != serverId)) {
+                return@launch
+            }
 
             val effectiveTotalCount = if (_searchQuery.value.isBlank() && initialTracks.isNotEmpty()) {
                 initialTracks.size
@@ -1742,9 +1931,14 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _tracks.value = initialTracks
-            if (_searchQuery.value.isBlank() && initialTracks.isNotEmpty()) {
-                updateBoundedWholeLibraryIndex(initialTracks)
-                playerManager.updateLibraryCatalog(_wholeLibraryIndex.value)
+            if (_searchQuery.value.isBlank()) {
+                if (initialTracks.isNotEmpty()) {
+                    updateBoundedWholeLibraryIndex(initialTracks)
+                    playerManager.updateLibraryCatalog(_wholeLibraryIndex.value, forceReplace = true)
+                } else {
+                    _wholeLibraryIndex.value = emptyList()
+                    playerManager.updateLibraryCatalog(emptyList(), forceReplace = true)
+                }
             }
             _hasMoreTracks.value = false
             _recentlyAddedTracks.value = recentAdded
@@ -1756,16 +1950,14 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 recentAdded = recentAdded,
                 recentPlayed = recentPlayed,
                 habitsMap = habitsMap,
-                favoriteTracks = favTracks
+                favoriteTracks = if (hasMultipleServers) initialTracks.filter { it.isFavorite } else favTracks
             )
-            if (immediateMixes.isNotEmpty()) {
-                _quickMixes.value = immediateMixes
-            }
+            _quickMixes.value = immediateMixes
 
-            // Load albums & artists with full fallback to all indexed albums/artists and in-memory track derivation guarantee
+            // Load albums & artists strictly scoped when multiple servers exist
             val albumsEntities = dao.getAlbumsDelta(serverId, sectionsList, limit = CATALOG_ENTITY_LIMIT, offset = 0)
                 .ifEmpty { dao.getAlbumsDeltaForServer(serverId, limit = CATALOG_ENTITY_LIMIT, offset = 0) }
-                .ifEmpty { dao.getAllIndexedAlbumsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0) }
+                .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedAlbumsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0) }
             val albumsList = albumsEntities.map { it.toModel() }.ifEmpty {
                 deriveAlbumsFromTracks(initialTracks)
             }
@@ -1773,7 +1965,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
 
             val artistsEntities = dao.getArtistsDelta(serverId, sectionsList, limit = CATALOG_ENTITY_LIMIT, offset = 0)
                 .ifEmpty { dao.getArtistsDeltaForServer(serverId, limit = CATALOG_ENTITY_LIMIT, offset = 0) }
-                .ifEmpty { dao.getAllIndexedArtistsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0) }
+                .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedArtistsDelta(limit = CATALOG_ENTITY_LIMIT, offset = 0) }
             val artistsList = artistsEntities.map { it.toModel() }.ifEmpty {
                 deriveArtistsFromTracksAndAlbums(initialTracks, albumsList)
             }
@@ -1798,23 +1990,29 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     recentAdded = recentAdded,
                     recentPlayed = recentPlayed,
                     habitsMap = habitsMap,
-                    favoriteTracks = favTracks,
+                    favoriteTracks = if (hasMultipleServers) initialTracks.filter { it.isFavorite } else favTracks,
                     fallbackAlbums = recentAlbums.ifEmpty { albumsList }
                 )
             }
 
             // Dynamic playlists (Favorites + Recent Crates + Offline Recently Played)
+            val scopedFavTracks = if (hasMultipleServers) {
+                val validServerKeys = initialTracks.mapTo(HashSet()) { it.ratingKey.ifBlank { it.id } }
+                favTracks.filter { it.ratingKey.ifBlank { it.id } in validServerKeys }
+            } else {
+                favTracks
+            }
             val plList = mutableListOf<Playlist>()
-            if (favTracks.isNotEmpty()) {
+            if (scopedFavTracks.isNotEmpty()) {
                 plList.add(
                     Playlist(
                         id = "pl-favorites",
                         title = "Favorite Tracks",
-                        description = "${favTracks.size} loved songs from your Plex library",
-                        trackCount = favTracks.size,
-                        durationTotalMs = favTracks.sumOf { it.durationMs },
-                        thumbUrl = favTracks.firstOrNull()?.thumbUrl.orEmpty(),
-                        tracks = favTracks,
+                        description = "${scopedFavTracks.size} loved songs from your Plex library",
+                        trackCount = scopedFavTracks.size,
+                        durationTotalMs = scopedFavTracks.sumOf { it.durationMs },
+                        thumbUrl = scopedFavTracks.firstOrNull()?.thumbUrl.orEmpty(),
+                        tracks = scopedFavTracks,
                         isSystemPlaylist = true
                     )
                 )
@@ -1935,13 +2133,16 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         _isLoadingDelta.value = true
         viewModelScope.launch(Dispatchers.IO) {
             val currentOffset = _tracks.value.size
+            val hasMultipleServers = dao.getAllServers().size > 1
             val nextBatchEntities = if (active != null) {
                 val sectionsList = active.selectedSectionIds.toList().ifEmpty {
                     active.availableSections.map { it.first }.ifEmpty { listOf("1") }
                 }
                 dao.getTracksDelta(active.id, sectionsList, limit = DELTA_PAGE_SIZE, offset = currentOffset)
                     .ifEmpty { dao.getTracksDeltaForServer(active.id, limit = DELTA_PAGE_SIZE, offset = currentOffset) }
-                    .ifEmpty { dao.getAllIndexedTracksDelta(limit = DELTA_PAGE_SIZE, offset = currentOffset) }
+                    .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedTracksDelta(limit = DELTA_PAGE_SIZE, offset = currentOffset) }
+            } else if (hasMultipleServers) {
+                emptyList()
             } else {
                 dao.getAllIndexedTracksDelta(limit = DELTA_PAGE_SIZE, offset = currentOffset)
             }
@@ -1956,7 +2157,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     dao.getTrackCountForSections(active.id, sectionsList)
                         .coerceAtLeast(dao.getTrackCountForServer(active.id))
-                        .coerceAtLeast(dao.getTotalIndexedTracksCount())
+                        .let { scoped -> if (hasMultipleServers) scoped else scoped.coerceAtLeast(dao.getTotalIndexedTracksCount()) }
                 } else {
                     dao.getTotalIndexedTracksCount()
                 }
@@ -1972,7 +2173,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         serverId: String,
         sectionsList: List<String>,
         sectionTracksCount: Int,
-        serverTracksCount: Int
+        serverTracksCount: Int,
+        allowCrossServerFallback: Boolean = true
     ): List<com.example.data.local.IndexedTrackEntity> {
         val pageSize = 2500
         val accumulated = ArrayList<com.example.data.local.IndexedTrackEntity>(
@@ -1980,7 +2182,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         )
         val seenKeys = HashSet<String>()
         val useSectionScope = sectionsList.isNotEmpty() && sectionTracksCount > 0 && sectionTracksCount >= serverTracksCount
-        val useServerScope = serverTracksCount > 0
+        val useServerScope = serverTracksCount > 0 || !allowCrossServerFallback
 
         var offset = 0
         while (offset < CATALOG_ENTITY_LIMIT) {
@@ -2015,8 +2217,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // If still empty while indexed_tracks has rows under another serverId, fall back to all indexed tracks
-        if (accumulated.isEmpty()) {
+        // Only fall back to all indexed tracks when allowed (single-server/offline mode)
+        if (accumulated.isEmpty() && allowCrossServerFallback) {
             var allOffset = 0
             while (allOffset < CATALOG_ENTITY_LIMIT) {
                 val batch = dao.getAllIndexedTracksDelta(limit = pageSize, offset = allOffset)
@@ -2058,19 +2260,43 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             val favoriteKeys = dao.getFavoriteRatingKeys().toHashSet()
             val habitsMap = offlineMetadataRepository.getListeningHabitsMap()
 
+            val hasMultipleServers = dao.getAllServers().size > 1
             if (active == null || isOfflineBrowseMode.value) {
-                val cached = offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                val cached = if (active != null) {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(active.id, 150)
+                } else {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                }
                 val rawMatches = if (query.isBlank()) {
-                    val presynced = loadAllCatalogTrackEntities(
-                        serverId = "",
-                        sectionsList = emptyList(),
-                        sectionTracksCount = 0,
-                        serverTracksCount = 0
-                    ).map { it.toModel() }
+                    val presynced = if (active != null) {
+                        loadAllCatalogTrackEntities(
+                            serverId = active.id,
+                            sectionsList = active.selectedSectionIds.toList(),
+                            sectionTracksCount = 0,
+                            serverTracksCount = dao.getTrackCountForServer(active.id),
+                            allowCrossServerFallback = !hasMultipleServers
+                        ).map { it.toModel() }
+                    } else if (hasMultipleServers) {
+                        emptyList()
+                    } else {
+                        loadAllCatalogTrackEntities(
+                            serverId = "",
+                            sectionsList = emptyList(),
+                            sectionTracksCount = 0,
+                            serverTracksCount = 0,
+                            allowCrossServerFallback = true
+                        ).map { it.toModel() }
+                    }
                     (presynced + cached).distinctBy { it.ratingKey.ifBlank { it.id } }
                 } else {
                     val q = query.trim()
-                    val indexedMatches = dao.searchAllIndexedTracksDelta(q, limit = CATALOG_ENTITY_LIMIT).map { it.toModel() }
+                    val indexedMatches = (if (active != null) {
+                        dao.searchTracksDeltaForServer(active.id, q, limit = CATALOG_ENTITY_LIMIT)
+                    } else if (hasMultipleServers) {
+                        emptyList()
+                    } else {
+                        dao.searchAllIndexedTracksDelta(q, limit = CATALOG_ENTITY_LIMIT)
+                    }).map { it.toModel() }
                     val cachedMatches = cached.filter {
                         it.title.contains(q, ignoreCase = true) ||
                             it.artist.contains(q, ignoreCase = true) ||
@@ -2101,10 +2327,11 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                     serverId = active.id,
                     sectionsList = sectionsList,
                     sectionTracksCount = sectionTracksCount,
-                    serverTracksCount = serverTracksCount
+                    serverTracksCount = serverTracksCount,
+                    allowCrossServerFallback = !hasMultipleServers
                 )
                 val models = resetBatch.map { it.toModel() }.ifEmpty {
-                    offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(active.id, 150)
                 }
                 val enrichedModels = models.map { trk ->
                     val enriched = SmartShuffleEngine.enrichTrackWithHabit(trk, habitsMap[trk.ratingKey.ifBlank { trk.id }])
@@ -2120,7 +2347,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 val q = query.trim()
                 val results = dao.searchTracksDelta(active.id, sectionsList, q, limit = CATALOG_ENTITY_LIMIT)
                     .ifEmpty { dao.searchTracksDeltaForServer(active.id, q, limit = CATALOG_ENTITY_LIMIT) }
-                    .ifEmpty { dao.searchAllIndexedTracksDelta(q, limit = CATALOG_ENTITY_LIMIT) }
+                    .ifEmpty { if (hasMultipleServers) emptyList() else dao.searchAllIndexedTracksDelta(q, limit = CATALOG_ENTITY_LIMIT) }
                 _tracks.value = results.map { it.toModel() }.map { trk ->
                     val enriched = SmartShuffleEngine.enrichTrackWithHabit(trk, habitsMap[trk.ratingKey.ifBlank { trk.id }])
                     if (favoriteKeys.contains(enriched.ratingKey)) enriched.copy(isFavorite = true) else enriched
@@ -2141,6 +2368,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             _isConnecting.value = false
             _isIndexing.value = false
             activeSyncJob?.cancel()
+            deltaLoadJob?.cancel()
+            clearActiveLibraryUiState(clearPlaybackSession = false)
 
             serverStorage.setActiveServerId(serverId)
             dao.setActiveServer(serverId)
@@ -2155,6 +2384,8 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 _activeAccount.value = acc
                 _serverConfig.value = srvConfig
                 _availableMusicSections.value = acc.availableSections
+                lastObservedActiveServerId = srv.id
+                lastObservedSections = acc.selectedSectionIds
                 _connectionStatusMessage.value = if (!srvConfig.hasMusicLibraries) {
                     buildNoMusicLibraryMessage(srv.name)
                 } else {
@@ -2215,67 +2446,152 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Removes/disconnects a Plex server account permanently from App Data and Room SQLite.
+     * Removes/disconnects a Plex server account permanently from App Data, Room SQLite, disk LRU
+     * caches, audio smart cache, offline downloads, artwork cache, rating queue, and backup snapshot.
      * Purges only the records associated with this specific serverId, leaving all other
-     * servers' cached libraries intact.
+     * connected servers' cached libraries and playback intact.
      */
     fun removeAccount(serverId: String) {
         removedServerIds.add(serverId)
+        snapshotSaveJob?.cancel()
+        snapshotSaveJob = null
+
         val wasActive = _activeAccount.value?.id == serverId || _serverConfig.value.serverId == serverId
+        val allStoredServers = serverStorage.getAllServers()
+        val removedServerUrls = buildList {
+            if (_activeAccount.value?.id == serverId) {
+                _activeAccount.value?.serverUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            if (_serverConfig.value.serverId == serverId) {
+                _serverConfig.value.serverUrl.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            allStoredServers.firstOrNull { it.id == serverId }?.serverUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            addAll(serverStorage.getCandidateUrls(serverId))
+        }.distinct()
+        val remainingServerUrls = buildList {
+            allStoredServers.filter { it.id != serverId }.forEach { srv ->
+                if (srv.serverUrl.isNotBlank()) add(srv.serverUrl)
+                addAll(serverStorage.getCandidateUrls(srv.id))
+            }
+            _accounts.value.filter { it.id != serverId }.forEach { acc ->
+                if (acc.serverUrl.isNotBlank()) add(acc.serverUrl)
+            }
+        }.distinct()
+
+        removingServerIds.update { it + serverId }
         _accounts.update { it.filterNot { acc -> acc.id == serverId } }
         if (wasActive) {
             syncRunCounter.incrementAndGet()
             activeSyncJob?.cancel()
             deltaLoadJob?.cancel()
+            artworkEnrichJob?.cancel()
+            lyricsPrefetchJob?.cancel()
+            routeHealJob?.cancel()
+            sonicProbeJob?.cancel()
             _isIndexing.value = false
             _isConnecting.value = false
-            _indexedCount.value = 0
-            _estimatedTotalTracks.value = 0
             _activeAccount.value = null
             _serverConfig.value = PlexServerConfig()
             _availableMusicSections.value = emptyList()
             lastObservedActiveServerId = null
             lastObservedSections = emptySet()
+            clearActiveLibraryUiState(clearPlaybackSession = true)
+            playlistSyncController.clearInMemoryPlaylists()
             PlexSyncScheduler.cancelAllSyncWork(getApplication())
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            autoSyncedServerIds.remove(serverId)
-            serverStorage.removeServer(serverId)
-            musicLibraryRepository.deleteServer(serverId)
+            try {
+                autoSyncedServerIds.remove(serverId)
+                serverStorage.removeServer(serverId)
+                playerManager.cancelPendingCatalogCacheWrites()
 
-            val remainingEntities = dao.getAllServers().filterNot { it.id in removedServerIds }
-            if (remainingEntities.isEmpty()) {
-                offlineCacheBackupManager.clearSnapshot()
-            } else {
-                offlineCacheBackupManager.saveSnapshot(dao, allowEmptyOverwrite = true)
-            }
-            _accounts.value = remainingEntities.map { srv ->
-                srv.toAccount(dao.getTrackCountForServer(srv.id))
-            }
+                val allRemovedUrls = (removedServerUrls + listOfNotNull(dao.getServerById(serverId)?.serverUrl)).distinct()
+                val allRemainingUrls = (remainingServerUrls + dao.getAllServers().filter { it.id != serverId }.map { it.serverUrl }).distinct()
+                val purgeResult = musicLibraryRepository.deleteServerAndPurgeCache(
+                    serverId = serverId,
+                    removedServerUrls = allRemovedUrls,
+                    remainingServerUrls = allRemainingUrls
+                )
+                plexRatingController.clearPendingRatingsForServer(serverId)
 
-            if (wasActive) {
-                val nextServer = dao.getActiveServer()?.takeUnless { it.id in removedServerIds }
-                    ?: remainingEntities.firstOrNull()
-                    ?: serverStorage.getActiveServer()?.takeUnless { it.id in removedServerIds }
-                playlistSyncController.onServerRemoved(serverId, nextServer?.id.orEmpty())
-                if (nextServer != null) {
-                    switchActiveAccount(nextServer.id)
+                if (purgeResult.noServersRemaining) {
+                    playerManager.audioCacheManager.cancelAllPrefetchesExcept("")
+                    playerManager.audioCacheManager.cancelLiveStreamsForOtherTracks("")
+                    playerManager.storageManager.clearSmartCacheNow()
+                    playerManager.storageManager.clearAllDownloadsNow()
+                    OnlineArtworkClient.clearAllServerCaches()
+                    playlistStorage.clearAll()
+                    offlineCacheBackupManager.clearSnapshot()
+                    libraryCacheManager.clearAll()
                 } else {
-                    _activeAccount.value = null
-                    _serverConfig.value = PlexServerConfig()
-                    _availableMusicSections.value = emptyList()
-                    _accounts.value = emptyList()
-                    lastObservedActiveServerId = null
-                    lastObservedSections = emptySet()
-                    OnlineArtworkClient.updateActivePlexCredentials("", "")
-                    playerManager.updateActiveServer("", "", emptyList())
-                    _connectionStatusMessage.value = "Disconnected from Plex server"
-                    applyOfflineCachedCatalog()
+                    for (key in purgeResult.exclusiveRemovedTrackKeys) {
+                        playerManager.audioCacheManager.cancelPrefetch(key)
+                        playerManager.audioCacheManager.cancelLiveStreamsForTrack(key)
+                        playerManager.audioCacheManager.evictSmartCacheFile(key, evictSurvivalToo = true)
+                    }
+                    playerManager.storageManager.removeDownloadsBatch(
+                        ratingKeys = purgeResult.exclusiveRemovedTrackKeys,
+                        urlOriginsToPurge = purgeResult.exclusiveRemovedOrigins,
+                        keepOrigins = purgeResult.remainingOrigins
+                    )
+                    OnlineArtworkClient.evictCachedEntriesForServerOrigins(purgeResult.exclusiveRemovedOrigins)
+                    playlistStorage.removePlaylistsForServer(
+                        serverId = serverId,
+                        exclusiveRemovedTrackKeys = purgeResult.exclusiveRemovedTrackKeys,
+                        removedOrigins = purgeResult.exclusiveRemovedOrigins
+                    )
+                    libraryCacheManager.removeTrackMetadataBatch(
+                        ratingKeys = purgeResult.exclusiveRemovedTrackKeys,
+                        urlOriginsToPurge = purgeResult.exclusiveRemovedOrigins
+                    )
+                    offlineCacheBackupManager.saveSnapshot(dao, allowEmptyOverwrite = true)
+                    if (!wasActive) {
+                        playerManager.pruneTracksForRemovedServer(
+                            removedTrackKeys = purgeResult.exclusiveRemovedTrackKeys,
+                            removedOrigins = purgeResult.exclusiveRemovedOrigins,
+                            remainingOrigins = purgeResult.remainingOrigins
+                        )
+                    }
                 }
-            } else {
-                playlistSyncController.onServerRemoved(serverId, _activeAccount.value?.id.orEmpty())
-                _connectionStatusMessage.value = "Removed server account"
+
+                val remainingEntities = dao.getAllServers().filterNot { it.id in removedServerIds }
+                _accounts.value = remainingEntities.map { srv ->
+                    srv.toAccount(dao.getTrackCountForServer(srv.id))
+                }
+
+                if (wasActive) {
+                    val nextServer = dao.getActiveServer()?.takeUnless { it.id in removedServerIds }
+                        ?: remainingEntities.firstOrNull()
+                        ?: serverStorage.getActiveServer()?.takeUnless { it.id in removedServerIds }
+                    playlistSyncController.onServerRemoved(serverId, nextServer?.id.orEmpty())
+                    if (nextServer != null) {
+                        switchActiveAccount(nextServer.id)
+                    } else {
+                        _activeAccount.value = null
+                        _serverConfig.value = PlexServerConfig()
+                        _availableMusicSections.value = emptyList()
+                        _accounts.value = emptyList()
+                        lastObservedActiveServerId = null
+                        lastObservedSections = emptySet()
+                        OnlineArtworkClient.clearActivePlexCredentials()
+                        playerManager.updateActiveServer("", "", emptyList())
+                        clearActiveLibraryUiState(clearPlaybackSession = true)
+                        playlistSyncController.clearInMemoryPlaylists()
+                        _manualOfflineBrowse.value = false
+                        _connectionStatusMessage.value = "Disconnected from Plex server"
+                    }
+                } else {
+                    val currentActive = _activeAccount.value
+                    if (currentActive != null) {
+                        reloadActiveServerDelta(currentActive.id, currentActive.selectedSectionIds)
+                    } else {
+                        playlistSyncController.onServerRemoved(serverId, "")
+                    }
+                    _connectionStatusMessage.value = "Removed server account"
+                }
+            } finally {
+                removingServerIds.update { it - serverId }
             }
         }
     }
@@ -3323,12 +3639,13 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         val currentIndex = _wholeLibraryIndex.value
         val active = _activeAccount.value
         return withContext(Dispatchers.IO) {
-            val targetLimit = dao.getTotalIndexedTracksCount()
+            val hasMultipleServers = dao.getAllServers().size > 1
+            val serverId = active?.id.orEmpty()
+            val targetLimit = (if (serverId.isNotBlank()) dao.getTrackCountForServer(serverId) else dao.getTotalIndexedTracksCount())
                 .coerceAtMost(MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS)
             if (currentIndex.size >= targetLimit && currentIndex.isNotEmpty()) {
                 return@withContext currentIndex
             }
-            val serverId = active?.id.orEmpty()
             val sectionsList = active?.selectedSectionIds?.toList().orEmpty().ifEmpty {
                 active?.availableSections?.map { it.first }.orEmpty()
             }
@@ -3336,10 +3653,12 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 serverId.isNotBlank() && sectionsList.isNotEmpty() ->
                     dao.getTracksDelta(serverId, sectionsList, limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0)
                         .ifEmpty { dao.getTracksDeltaForServer(serverId, limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0) }
-                        .ifEmpty { dao.getAllIndexedTracksDelta(limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0) }
+                        .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedTracksDelta(limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0) }
                 serverId.isNotBlank() ->
                     dao.getTracksDeltaForServer(serverId, limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0)
-                        .ifEmpty { dao.getAllIndexedTracksDelta(limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0) }
+                        .ifEmpty { if (hasMultipleServers) emptyList() else dao.getAllIndexedTracksDelta(limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0) }
+                hasMultipleServers ->
+                    emptyList()
                 else ->
                     dao.getAllIndexedTracksDelta(limit = MAX_IN_MEMORY_LIBRARY_INDEX_TRACKS, offset = 0)
             }
@@ -4653,15 +4972,20 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
             viewModelScope.launch(Dispatchers.IO) {
                 val active = _activeAccount.value
+                val hasMultipleServers = dao.getAllServers().size > 1
                 val dbTracks = (if (active != null) {
                     dao.getTracksForArtist(active.id, artist.name)
                 } else {
                     emptyList()
                 }).ifEmpty {
-                    dao.getAllTracksForArtist(artist.name)
+                    if (hasMultipleServers && active != null) emptyList() else dao.getAllTracksForArtist(artist.name)
                 }.map { it.toModel() }
 
-                val cachedTracks = offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                val cachedTracks = (if (active != null) {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(active.id, 150)
+                } else {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                })
                     .filter {
                         it.artist.contains(artist.name, ignoreCase = true) ||
                             LibraryDistributionPromptEngine.matchesArtistCredit(it, artist.name)
@@ -4676,7 +5000,7 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }).ifEmpty {
-                    dao.getAllAlbumsForArtist(artist.name)
+                    if (hasMultipleServers && active != null) emptyList() else dao.getAllAlbumsForArtist(artist.name)
                 }.map { it.toModel() }
 
                 val cachedAlbums = OfflineMetadataCacheRepository.deriveAlbumsFromCachedTracks(cachedTracks)
@@ -4700,15 +5024,20 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
             }
             viewModelScope.launch(Dispatchers.IO) {
                 val active = _activeAccount.value
+                val hasMultipleServers = dao.getAllServers().size > 1
                 val dbAlbumTracks = (if (active != null) {
                     dao.getTracksForAlbum(active.id, album.ratingKey, album.title)
                 } else {
                     emptyList()
                 }).ifEmpty {
-                    dao.getAllTracksForAlbum(album.ratingKey, album.title)
+                    if (hasMultipleServers && active != null) emptyList() else dao.getAllTracksForAlbum(album.ratingKey, album.title)
                 }.map { it.toModel() }
 
-                val cachedAlbumTracks = offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                val cachedAlbumTracks = (if (active != null) {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(active.id, 150)
+                } else {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                })
                     .filter {
                         it.parentRatingKey == album.ratingKey ||
                             it.album.equals(album.title, ignoreCase = true)
@@ -4860,15 +5189,20 @@ class ZuneViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val albumTracks = withContext(Dispatchers.IO) {
                 val active = _activeAccount.value
+                val hasMultipleServers = dao.getAllServers().size > 1
                 val dbAlbumTracks = (if (active != null) {
                     dao.getTracksForAlbum(active.id, album.ratingKey, album.title)
                 } else {
                     emptyList()
                 }).ifEmpty {
-                    dao.getAllTracksForAlbum(album.ratingKey, album.title)
+                    if (hasMultipleServers && active != null) emptyList() else dao.getAllTracksForAlbum(album.ratingKey, album.title)
                 }.map { it.toModel() }
 
-                val cachedAlbumTracks = offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                val cachedAlbumTracks = (if (active != null) {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracksForServer(active.id, 150)
+                } else {
+                    offlineMetadataRepository.getCachedRecentlyPlayedTracks(150)
+                })
                     .filter {
                         it.parentRatingKey == album.ratingKey ||
                             it.album.equals(album.title, ignoreCase = true)

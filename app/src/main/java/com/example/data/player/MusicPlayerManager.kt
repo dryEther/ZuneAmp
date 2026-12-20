@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -427,6 +428,7 @@ class MusicPlayerManager(private val context: Context) {
     private var autoRefillJob: Job? = null
     private var playTrackPrepareJob: Job? = null
     private var queueBufferStatesJob: Job? = null
+    private var catalogCacheWriteJob: Job? = null
     private val playRequestSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private var listeningHabitsMap: Map<String, TrackListeningHabitEntity> = emptyMap()
     private var currentAttemptUrl: String? = null
@@ -1187,12 +1189,121 @@ class MusicPlayerManager(private val context: Context) {
         )
     }
 
+    /**
+     * Stops playback, cancels all active background/prefetch jobs, clears ExoPlayer media items,
+     * and resets the active track and queue state (used when the active server is disconnected).
+     */
+    fun clearSessionAndQueue() {
+        stopAndDismissSession()
+        djQueueJob?.cancel()
+        djQueueJob = null
+        autoRefillJob?.cancel()
+        autoRefillJob = null
+        playTrackPrepareJob?.cancel()
+        playTrackPrepareJob = null
+        queueBufferStatesJob?.cancel()
+        queueBufferStatesJob = null
+        catalogCacheWriteJob?.cancel()
+        catalogCacheWriteJob = null
+        audioCacheManager.cancelAllPrefetchesExcept("")
+        originalQueue = emptyList()
+        activeMixSession = null
+        djFreezeOriginTrack = null
+        djSessionUsedKeys.clear()
+        currentAttemptUrl = null
+        activeLoadedMediaId = ""
+        completedTrackMediaId = ""
+        runOnPlayerMainThread {
+            try {
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+            } catch (_: Exception) {}
+        }
+        _playbackState.update {
+            it.copy(
+                currentTrack = null,
+                queue = emptyList(),
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                bufferedAheadMs = 0L,
+                playbackErrorBanner = "",
+                smartShuffleSummary = "",
+                queueBufferStates = emptyMap()
+            )
+        }
+        mediaSessionController.syncState(
+            _playbackState.value,
+            currentSettings
+        )
+    }
+
+    /**
+     * Removes tracks belonging exclusively to a disconnected server from the live queue.
+     * If the currently playing track belongs to that server, clears the playback session entirely;
+     * otherwise preserves uninterrupted playback of the surviving server's track.
+     */
+    fun pruneTracksForRemovedServer(
+        removedTrackKeys: Set<String>,
+        removedOrigins: Set<String>,
+        remainingOrigins: Set<String>
+    ) {
+        val normRemovedOrigins = removedOrigins.map { it.trim().trimEnd('/').lowercase() }.filter { it.isNotBlank() }.toSet()
+        val normRemainingOrigins = remainingOrigins.map { it.trim().trimEnd('/').lowercase() }.filter { it.isNotBlank() }.toSet()
+        if (removedTrackKeys.isEmpty() && normRemovedOrigins.isEmpty()) return
+
+        fun belongsToRemoved(track: Track): Boolean {
+            val key = track.ratingKey.ifBlank { track.id }
+            val streamLower = track.streamUrl.lowercase()
+            val thumbLower = track.thumbUrl.lowercase()
+            val hasRemainingOrigin = normRemainingOrigins.isNotEmpty() && normRemainingOrigins.any {
+                (streamLower.isNotBlank() && streamLower.contains(it)) || (thumbLower.isNotBlank() && thumbLower.contains(it))
+            }
+            if (hasRemainingOrigin) return false
+            if (key.isNotBlank() && key in removedTrackKeys) return true
+            if (normRemovedOrigins.isNotEmpty() && normRemovedOrigins.any {
+                    (streamLower.isNotBlank() && streamLower.contains(it)) || (thumbLower.isNotBlank() && thumbLower.contains(it))
+                }
+            ) {
+                return true
+            }
+            return false
+        }
+
+        val currentTrack = _playbackState.value.currentTrack
+        if (currentTrack != null && belongsToRemoved(currentTrack)) {
+            clearSessionAndQueue()
+            return
+        }
+
+        val filteredOriginal = originalQueue.filterNot(::belongsToRemoved)
+        val filteredQueue = _playbackState.value.queue.filterNot(::belongsToRemoved)
+        if (filteredOriginal.size != originalQueue.size || filteredQueue.size != _playbackState.value.queue.size) {
+            originalQueue = filteredOriginal
+            _playbackState.update { state ->
+                val removedIds = state.queue.filter(::belongsToRemoved).map { it.ratingKey.ifBlank { it.id } }.toSet()
+                state.copy(
+                    queue = filteredQueue,
+                    queueBufferStates = state.queueBufferStates - removedIds
+                )
+            }
+        }
+    }
+
+    suspend fun cancelPendingCatalogCacheWrites() {
+        catalogCacheWriteJob?.cancelAndJoin()
+        catalogCacheWriteJob = null
+    }
+
     fun updateLibraryCatalog(catalog: List<Track>, forceReplace: Boolean = false) {
         if (catalog.isEmpty() && !forceReplace) return
         // Never allow a smaller filtered subset to silently shrink an already-loaded full library catalog
         if (!forceReplace && libraryCatalog.size > catalog.size && catalog.size < 200) {
             return
         }
+        catalogCacheWriteJob?.cancel()
+        catalogCacheWriteJob = null
         libraryCatalog = catalog
         cachedCatalogIndex = null
         val map = HashMap<String, Track>(catalog.size * 2)
@@ -1205,7 +1316,7 @@ class MusicPlayerManager(private val context: Context) {
         libraryIndexByKey = map
 
         if (catalog.isNotEmpty()) {
-            playerScope.launch(Dispatchers.IO) {
+            catalogCacheWriteJob = playerScope.launch(Dispatchers.IO) {
                 libraryCacheManager.putTrackMetadataBatch(catalog)
             }
         }

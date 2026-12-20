@@ -23,12 +23,26 @@ import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.data.local.AppDatabase
+import com.example.data.local.ArtworkResolutionStage
+import com.example.data.local.CachedPlaylistEntity
+import com.example.data.local.CachedPlaylistTrackEntity
+import com.example.data.local.FavoriteTrackEntity
+import com.example.data.local.IndexedAlbumEntity
+import com.example.data.local.IndexedArtistEntity
 import com.example.data.local.IndexedTrackEntity
 import com.example.data.local.LibraryCacheManager
+import com.example.data.local.OfflineCacheBackupManager
+import com.example.data.local.PendingPlaylistMutationEntity
+import com.example.data.local.PendingRatingSync
+import com.example.data.local.PinnedItemEntity
 import com.example.data.local.PlayHistoryEntity
+import com.example.data.local.PlexRatedItemType
+import com.example.data.local.PlexRatingSyncQueue
 import com.example.data.local.PlexServerEntity
 import com.example.data.local.PlexServerStorage
 import com.example.data.local.RecentlyPlayedMetadataCacheEntity
+import com.example.data.local.TrackListeningHabitEntity
+import com.example.data.remote.OnlineArtworkClient
 import com.example.data.remote.PlexApiClient
 import com.example.data.repository.OfflineMetadataCacheRepository
 import com.example.data.sync.PlexLibrarySyncWorker
@@ -68,10 +82,17 @@ class PlexServerControlsAndSyncBugTest {
     private lateinit var app: Application
     private lateinit var db: AppDatabase
     private lateinit var storage: PlexServerStorage
+    private lateinit var viewModelStore: androidx.lifecycle.ViewModelStore
+
+    private fun createTestViewModel(key: String = "vm_${System.nanoTime()}"): ZuneViewModel {
+        val factory = androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory(app)
+        return androidx.lifecycle.ViewModelProvider(viewModelStore, factory)[key, ZuneViewModel::class.java]
+    }
 
     @Before
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
+        viewModelStore = androidx.lifecycle.ViewModelStore()
         val wmConfig = Configuration.Builder()
             .setMinimumLoggingLevel(Log.DEBUG)
             .setExecutor(SynchronousExecutor())
@@ -90,25 +111,43 @@ class PlexServerControlsAndSyncBugTest {
         runBlocking {
             db.plexDao().clearCachedRecentlyPlayed()
             db.plexDao().clearHistory()
+            db.plexDao().clearAllFavorites()
+            db.plexDao().clearAllPinnedItems()
+            db.plexDao().clearListeningHabits()
+            db.plexDao().clearAllCachedPlaylistTracks()
+            db.plexDao().clearAllCachedPlaylists()
+            db.plexDao().clearAllPendingPlaylistMutations()
             db.plexDao().clearAllIndexedTracks()
             db.plexDao().clearAllIndexedAlbums()
             db.plexDao().clearAllIndexedArtists()
             db.plexDao().getAllServers().forEach { db.plexDao().deleteServer(it.id) }
         }
-        LibraryCacheManager.getInstance(app).trackMetadataDiskCache.clear()
+        app.getSharedPreferences("zune_plex_pending_ratings_v1", Context.MODE_PRIVATE).edit().clear().commit()
+        LibraryCacheManager.getInstance(app).clearAll()
     }
 
     @After
     fun tearDown() {
+        if (::viewModelStore.isInitialized) {
+            viewModelStore.clear()
+        }
+        shadowOf(Looper.getMainLooper()).idle()
         runBlocking {
             db.plexDao().clearCachedRecentlyPlayed()
             db.plexDao().clearHistory()
+            db.plexDao().clearAllFavorites()
+            db.plexDao().clearAllPinnedItems()
+            db.plexDao().clearListeningHabits()
+            db.plexDao().clearAllCachedPlaylistTracks()
+            db.plexDao().clearAllCachedPlaylists()
+            db.plexDao().clearAllPendingPlaylistMutations()
             db.plexDao().clearAllIndexedTracks()
             db.plexDao().clearAllIndexedAlbums()
             db.plexDao().clearAllIndexedArtists()
             db.plexDao().getAllServers().forEach { db.plexDao().deleteServer(it.id) }
         }
-        LibraryCacheManager.getInstance(app).trackMetadataDiskCache.clear()
+        app.getSharedPreferences("zune_plex_pending_ratings_v1", Context.MODE_PRIVATE).edit().clear().commit()
+        LibraryCacheManager.getInstance(app).clearAll()
         storage.clearAll()
         java.io.File(app.filesDir, "zune_offline_cache_backup_v1.json").delete()
         java.io.File(app.filesDir, "zune_offline_cache_backup_v1.json.tmp").delete()
@@ -247,7 +286,7 @@ class PlexServerControlsAndSyncBugTest {
             )
         )
 
-        val viewModel = ZuneViewModel(app)
+        val viewModel = createTestViewModel("vm_toggles")
 
         // Wait until init coroutine hydrates activeAccount
         repeat(40) {
@@ -663,5 +702,712 @@ class PlexServerControlsAndSyncBugTest {
 
         val surviving = dao.getCachedRecentlyPlayedMetadata(50)
         assertEquals(listOf("local_history_play"), surviving.map { it.ratingKey })
+    }
+
+    @Test
+    fun removeAccount_singleServer_deletesAllCachesAndUiStateAndDoesNotResurrect() = runBlocking {
+        val serverId = "srv_single_wipe"
+        val origin = "http://192.168.1.41:32400"
+        val dao = db.plexDao()
+        val lru = LibraryCacheManager.getInstance(app)
+        val ratingQueue = PlexRatingSyncQueue(app)
+        val backupManager = OfflineCacheBackupManager(app)
+
+        val server = PlexServerEntity(
+            id = serverId,
+            name = "Home NAS",
+            serverUrl = origin,
+            token = "tok_single",
+            selectedSectionIds = "1",
+            availableSectionsJson = """[{"id":"1","title":"Music"}]""",
+            isActive = true,
+            backgroundSyncEnabled = true,
+            lastSyncedAt = System.currentTimeMillis()
+        )
+        dao.upsertServer(server)
+        storage.saveServer(server)
+        storage.setActiveServerId(serverId)
+
+        val track = Track(
+            id = "trk_s1",
+            ratingKey = "trk_s1",
+            parentRatingKey = "alb_s1",
+            title = "Lone Track",
+            artist = "Solo Artist",
+            album = "Solo Album",
+            durationMs = 200_000L,
+            streamUrl = "$origin/library/parts/1/file.flac?X-Plex-Token=tok_single",
+            thumbUrl = "$origin/library/metadata/1/thumb?X-Plex-Token=tok_single",
+            artistThumbUrl = "$origin/library/metadata/2/thumb?X-Plex-Token=tok_single",
+            year = 2023,
+            genre = "Ambient",
+            addedAt = 1_760_000_000L,
+            lastViewedAt = 1_760_000_500_000L,
+            viewCount = 3,
+            isFavorite = true
+        )
+
+        dao.upsertIndexedTracks(
+            listOf(
+                IndexedTrackEntity(
+                    serverId = serverId,
+                    ratingKey = "trk_s1",
+                    sectionId = "1",
+                    parentRatingKey = "alb_s1",
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    streamUrl = track.streamUrl,
+                    thumbUrl = track.thumbUrl,
+                    artistThumbUrl = track.artistThumbUrl,
+                    year = track.year,
+                    genre = track.genre,
+                    bitrate = "FLAC",
+                    format = "FLAC",
+                    trackIndex = 1,
+                    isFavorite = true,
+                    addedAt = track.addedAt,
+                    lastViewedAt = track.lastViewedAt,
+                    viewCount = track.viewCount
+                )
+            )
+        )
+        dao.upsertIndexedAlbums(
+            listOf(
+                IndexedAlbumEntity(
+                    serverId = serverId,
+                    ratingKey = "alb_s1",
+                    sectionId = "1",
+                    title = track.album,
+                    artist = track.artist,
+                    year = 2023,
+                    thumbUrl = track.thumbUrl,
+                    trackCount = 1,
+                    genre = "Ambient",
+                    addedAt = track.addedAt,
+                    lastViewedAt = track.lastViewedAt
+                )
+            )
+        )
+        dao.upsertIndexedArtists(
+            listOf(
+                IndexedArtistEntity(
+                    serverId = serverId,
+                    ratingKey = "art_s1",
+                    sectionId = "1",
+                    name = track.artist,
+                    thumbUrl = track.artistThumbUrl,
+                    bio = "",
+                    albumCount = 1,
+                    trackCount = 1
+                )
+            )
+        )
+        dao.upsertCachedRecentlyPlayed(
+            RecentlyPlayedMetadataCacheEntity(
+                ratingKey = "trk_s1",
+                serverId = serverId,
+                sectionId = "1",
+                parentRatingKey = "alb_s1",
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                streamUrl = track.streamUrl,
+                thumbUrl = track.thumbUrl,
+                artistThumbUrl = track.artistThumbUrl,
+                year = 2023,
+                genre = "Ambient",
+                bitrate = "FLAC",
+                format = "FLAC",
+                trackIndex = 1,
+                isFavorite = true,
+                lastPlayedAt = track.lastViewedAt,
+                playCount = 3
+            )
+        )
+        dao.recordPlay(
+            PlayHistoryEntity(
+                ratingKey = "trk_s1",
+                parentRatingKey = "alb_s1",
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                streamUrl = track.streamUrl,
+                thumbUrl = track.thumbUrl,
+                artistThumbUrl = track.artistThumbUrl,
+                playedAt = track.lastViewedAt
+            )
+        )
+        dao.addFavorite(
+            FavoriteTrackEntity(
+                ratingKey = "trk_s1",
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                streamUrl = track.streamUrl,
+                thumbUrl = track.thumbUrl,
+                artistThumbUrl = track.artistThumbUrl
+            )
+        )
+        dao.addPin(
+            PinnedItemEntity(
+                itemId = "album:alb_s1",
+                itemType = "ALBUM",
+                title = track.album,
+                subtitle = track.artist,
+                thumbUrl = track.thumbUrl
+            )
+        )
+        dao.upsertListeningHabit(
+            TrackListeningHabitEntity(
+                ratingKey = "trk_s1",
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                playCount = 3,
+                lastPlayedAt = track.lastViewedAt
+            )
+        )
+        dao.upsertPlaylistWithTracks(
+            CachedPlaylistEntity(
+                id = "pl_s1",
+                serverId = serverId,
+                plexRatingKey = "777",
+                title = "Single Mix",
+                trackCount = 1,
+                thumbUrl = track.thumbUrl
+            ),
+            listOf(
+                CachedPlaylistTrackEntity(
+                    playlistId = "pl_s1",
+                    position = 0,
+                    serverId = serverId,
+                    trackRatingKey = "trk_s1",
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    streamUrl = track.streamUrl,
+                    thumbUrl = track.thumbUrl
+                )
+            )
+        )
+        dao.enqueuePlaylistMutation(
+            PendingPlaylistMutationEntity(
+                serverId = serverId,
+                playlistId = "pl_s1",
+                operation = PendingPlaylistMutationEntity.OP_UPDATE_META,
+                payloadJson = """{"title":"Updated"}"""
+            )
+        )
+
+        lru.putTrackMetadata(track)
+        lru.artworkDiskCache.put(track.thumbUrl, ArtworkResolutionStage.FULL_RES, ByteArray(128) { 1 }, generateLowResIfFull = false)
+        ratingQueue.enqueue(PendingRatingSync(serverId, "trk_s1", PlexRatedItemType.TRACK, 8f))
+        backupManager.saveSnapshot(dao)
+
+        val viewModel = createTestViewModel("vm_single")
+        val smartCacheFile = viewModel.playerManager.storageManager.getSmartCacheFile("trk_s1")
+        smartCacheFile.parentFile?.mkdirs()
+        smartCacheFile.writeBytes(ByteArray(40 * 1024) { 2 })
+        val downloadFile = viewModel.playerManager.storageManager.getOfflineDownloadFile("trk_s1")
+        downloadFile.parentFile?.mkdirs()
+        downloadFile.writeBytes(ByteArray(40 * 1024) { 3 })
+
+        repeat(40) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (viewModel.activeAccount.value?.id == serverId &&
+                viewModel.tracks.value.isNotEmpty() &&
+                viewModel.albums.value.isNotEmpty() &&
+                viewModel.playlists.value.isNotEmpty()
+            ) return@repeat
+            delay(50)
+        }
+        assertTrue(viewModel.tracks.value.isNotEmpty())
+        assertTrue(viewModel.albums.value.isNotEmpty())
+        assertTrue(viewModel.artists.value.isNotEmpty())
+        assertTrue(viewModel.playlists.value.isNotEmpty())
+
+        // Disconnect the sole server
+        viewModel.removeAccount(serverId)
+
+        repeat(60) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (dao.getServerById(serverId) == null &&
+                dao.getTotalIndexedTracksCount() == 0 &&
+                dao.getCachedRecentlyPlayedCount() == 0 &&
+                viewModel.tracks.value.isEmpty() &&
+                viewModel.recentlyAddedAlbums.value.isEmpty() &&
+                viewModel.playlists.value.isEmpty()
+            ) return@repeat
+            delay(50)
+        }
+        delay(150)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // All Room tables must be empty
+        assertNull(dao.getServerById(serverId))
+        assertEquals(0, dao.getTotalIndexedTracksCount())
+        assertEquals(0, dao.getTotalIndexedAlbumsCount())
+        assertEquals(0, dao.getTotalIndexedArtistsCount())
+        assertEquals(0, dao.getCachedRecentlyPlayedCount())
+        assertTrue(dao.getAllPlayHistory().isEmpty())
+        assertTrue(dao.getFavoriteTracks().isEmpty())
+        assertTrue(dao.getPinnedItems().isEmpty())
+        assertTrue(dao.getAllListeningHabits().isEmpty())
+        assertTrue(dao.getAllCachedPlaylists().isEmpty())
+        assertTrue(dao.getAllPendingPlaylistMutations().isEmpty())
+
+        // Disk / audio / download / rating / backup caches must be cleared
+        assertFalse(lru.containsTrackMetadata("trk_s1"))
+        assertEquals(0, lru.artworkDiskCache.entryCount())
+        assertFalse(smartCacheFile.exists())
+        assertFalse(downloadFile.exists())
+        assertEquals(0, ratingQueue.count())
+        assertFalse(java.io.File(app.filesDir, "zune_offline_cache_backup_v1.json").exists())
+
+        // All UI StateFlows must be cleared
+        assertNull(viewModel.activeAccount.value)
+        assertTrue(viewModel.accounts.value.isEmpty())
+        assertTrue(viewModel.tracks.value.isEmpty())
+        assertTrue(viewModel.wholeLibraryIndex.value.isEmpty())
+        assertTrue(viewModel.albums.value.isEmpty())
+        assertTrue(viewModel.artists.value.isEmpty())
+        assertTrue(viewModel.recentlyAddedAlbums.value.isEmpty())
+        assertTrue(viewModel.recentlyAddedTracks.value.isEmpty())
+        assertTrue(viewModel.recentlyPlayedTracks.value.isEmpty())
+        assertTrue(viewModel.quickMixes.value.isEmpty())
+        assertTrue(viewModel.smartPlaylists.value.isEmpty())
+        assertTrue(viewModel.playlists.value.isEmpty())
+        assertNull(viewModel.selectedAlbum.value)
+        assertNull(viewModel.selectedArtist.value)
+
+        // Fresh ViewModel restart must NOT resurrect anything
+        val restartedVm = createTestViewModel("vm_single_restart")
+        delay(250)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(restartedVm.activeAccount.value)
+        assertTrue(restartedVm.tracks.value.isEmpty())
+        assertTrue(restartedVm.albums.value.isEmpty())
+        assertTrue(restartedVm.playlists.value.isEmpty())
+    }
+
+    @Test
+    fun removeAccount_multiServer_disconnectingActiveServerDeletesOnlyItsCacheAndSwitchesToRemainingServer() = runBlocking {
+        val serverA = "srv_multi_a"
+        val serverB = "srv_multi_b"
+        val originA = "http://192.168.1.10:32400"
+        val originB = "http://192.168.1.20:32400"
+        val dao = db.plexDao()
+        val lru = LibraryCacheManager.getInstance(app)
+        val ratingQueue = PlexRatingSyncQueue(app)
+
+        seedServerWithFullCache(
+            dao = dao,
+            serverId = serverA,
+            serverName = "Server Alpha",
+            origin = originA,
+            token = "tok_a",
+            isActive = true,
+            uniqueTrackKey = "trk_a_only",
+            sharedTrackKey = "rk_shared_1",
+            albumKey = "alb_a",
+            artistKey = "art_a",
+            playlistId = "pl_a",
+            label = "Alpha"
+        )
+        seedServerWithFullCache(
+            dao = dao,
+            serverId = serverB,
+            serverName = "Server Beta",
+            origin = originB,
+            token = "tok_b",
+            isActive = false,
+            uniqueTrackKey = "trk_b_only",
+            sharedTrackKey = "rk_shared_1",
+            albumKey = "alb_b",
+            artistKey = "art_b",
+            playlistId = "pl_b",
+            label = "Beta"
+        )
+        ratingQueue.enqueue(PendingRatingSync(serverA, "trk_a_only", PlexRatedItemType.TRACK, 8f))
+        ratingQueue.enqueue(PendingRatingSync(serverB, "trk_b_only", PlexRatedItemType.TRACK, 10f))
+
+        val viewModel = createTestViewModel("vm_multi_active")
+        val smartA = viewModel.playerManager.storageManager.getSmartCacheFile("trk_a_only").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(40 * 1024) { 1 })
+        }
+        val smartB = viewModel.playerManager.storageManager.getSmartCacheFile("trk_b_only").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(40 * 1024) { 2 })
+        }
+        lru.putTrackMetadata(
+            Track(
+                id = "trk_a_only",
+                ratingKey = "trk_a_only",
+                title = "Alpha Exclusive",
+                artist = "Alpha Artist",
+                album = "Alpha Album",
+                durationMs = 200_000L,
+                streamUrl = "$originA/library/parts/1/file.flac"
+            )
+        )
+        lru.putTrackMetadata(
+            Track(
+                id = "trk_b_only",
+                ratingKey = "trk_b_only",
+                title = "Beta Exclusive",
+                artist = "Beta Artist",
+                album = "Beta Album",
+                durationMs = 200_000L,
+                streamUrl = "$originB/library/parts/2/file.flac"
+            )
+        )
+
+        repeat(40) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (viewModel.activeAccount.value?.id == serverA && viewModel.tracks.value.isNotEmpty()) return@repeat
+            delay(50)
+        }
+        assertEquals(serverA, viewModel.activeAccount.value?.id)
+
+        // Disconnect ACTIVE Server A
+        viewModel.removeAccount(serverA)
+
+        repeat(60) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (dao.getServerById(serverA) == null &&
+                viewModel.activeAccount.value?.id == serverB &&
+                viewModel.tracks.value.any { it.ratingKey == "trk_b_only" }
+            ) return@repeat
+            delay(50)
+        }
+        delay(150)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Server A deleted completely
+        assertNull(dao.getServerById(serverA))
+        assertEquals(0, dao.getTrackCountForServer(serverA))
+        assertEquals(0, dao.getAlbumsCountForServer(serverA))
+        assertEquals(0, dao.getArtistsCountForServer(serverA))
+        assertNull(dao.getCachedPlaylistById("pl_a"))
+        assertTrue(dao.getAllPlaylistMutationsForServer(serverA).isEmpty())
+        assertTrue(dao.getAllPlayHistory().none { it.ratingKey == "trk_a_only" })
+        assertTrue(dao.getFavoriteTracks().none { it.ratingKey == "trk_a_only" })
+        assertTrue(dao.getPinnedItems().none { it.itemId == "album:alb_a" })
+        assertFalse(lru.containsTrackMetadata("trk_a_only"))
+        assertFalse(smartA.exists())
+        assertTrue(ratingQueue.getPendingForServer(serverA).isEmpty())
+
+        // Server B remains completely intact and active
+        assertNotNull(dao.getServerById(serverB))
+        assertEquals(2, dao.getTrackCountForServer(serverB))
+        assertEquals(1, dao.getAlbumsCountForServer(serverB))
+        assertEquals(1, dao.getArtistsCountForServer(serverB))
+        assertNotNull(dao.getCachedPlaylistById("pl_b"))
+        assertTrue(dao.getAllPlayHistory().any { it.ratingKey == "trk_b_only" })
+        assertTrue(dao.getFavoriteTracks().any { it.ratingKey == "trk_b_only" })
+        assertTrue(dao.getPinnedItems().any { it.itemId == "album:alb_b" })
+        assertTrue(lru.containsTrackMetadata("trk_b_only"))
+        assertTrue(smartB.exists())
+        assertEquals(1, ratingQueue.getPendingForServer(serverB).size)
+
+        // UI state shows ONLY Server B's data
+        assertEquals(serverB, viewModel.activeAccount.value?.id)
+        assertTrue(viewModel.tracks.value.any { it.ratingKey == "trk_b_only" })
+        assertTrue(viewModel.tracks.value.none { it.ratingKey == "trk_a_only" })
+        assertTrue(viewModel.albums.value.any { it.ratingKey == "alb_b" })
+        assertTrue(viewModel.albums.value.none { it.ratingKey == "alb_a" })
+        assertTrue(viewModel.artists.value.any { it.ratingKey == "art_b" })
+        assertTrue(viewModel.artists.value.none { it.ratingKey == "art_a" })
+        assertTrue(viewModel.playlists.value.any { it.id == "pl_b" })
+        assertTrue(viewModel.playlists.value.none { it.id == "pl_a" })
+    }
+
+    @Test
+    fun removeAccount_multiServer_disconnectingInactiveServerDeletesOnlyItsCacheAndKeepsActiveUntouched() = runBlocking {
+        val serverA = "srv_inact_a"
+        val serverB = "srv_inact_b"
+        val originA = "http://192.168.1.30:32400"
+        val originB = "http://192.168.1.40:32400"
+        val dao = db.plexDao()
+        val ratingQueue = PlexRatingSyncQueue(app)
+
+        seedServerWithFullCache(
+            dao = dao,
+            serverId = serverA,
+            serverName = "Primary Server",
+            origin = originA,
+            token = "tok_a2",
+            isActive = true,
+            uniqueTrackKey = "trk_prim_only",
+            sharedTrackKey = "rk_shared_2",
+            albumKey = "alb_prim",
+            artistKey = "art_prim",
+            playlistId = "pl_prim",
+            label = "Primary"
+        )
+        seedServerWithFullCache(
+            dao = dao,
+            serverId = serverB,
+            serverName = "Secondary Server",
+            origin = originB,
+            token = "tok_b2",
+            isActive = false,
+            uniqueTrackKey = "trk_sec_only",
+            sharedTrackKey = "rk_shared_2",
+            albumKey = "alb_sec",
+            artistKey = "art_sec",
+            playlistId = "pl_sec",
+            label = "Secondary"
+        )
+        ratingQueue.enqueue(PendingRatingSync(serverA, "trk_prim_only", PlexRatedItemType.TRACK, 9f))
+        ratingQueue.enqueue(PendingRatingSync(serverB, "trk_sec_only", PlexRatedItemType.TRACK, 7f))
+
+        val viewModel = createTestViewModel("vm_multi_inactive")
+        repeat(40) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (viewModel.activeAccount.value?.id == serverA && viewModel.tracks.value.any { it.ratingKey == "trk_prim_only" }) return@repeat
+            delay(50)
+        }
+        assertEquals(serverA, viewModel.activeAccount.value?.id)
+
+        // Disconnect INACTIVE Server B
+        viewModel.removeAccount(serverB)
+
+        repeat(60) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (dao.getServerById(serverB) == null &&
+                viewModel.accounts.value.size == 1 &&
+                ratingQueue.getPendingForServer(serverB).isEmpty()
+            ) return@repeat
+            delay(50)
+        }
+        delay(150)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Server B deleted
+        assertNull(dao.getServerById(serverB))
+        assertEquals(0, dao.getTrackCountForServer(serverB))
+        assertNull(dao.getCachedPlaylistById("pl_sec"))
+        assertTrue(ratingQueue.getPendingForServer(serverB).isEmpty())
+
+        // Server A remains active & completely untouched
+        assertEquals(serverA, viewModel.activeAccount.value?.id)
+        assertEquals(2, dao.getTrackCountForServer(serverA))
+        assertNotNull(dao.getCachedPlaylistById("pl_prim"))
+        assertEquals(1, ratingQueue.getPendingForServer(serverA).size)
+        assertTrue(viewModel.tracks.value.any { it.ratingKey == "trk_prim_only" })
+        assertTrue(viewModel.tracks.value.none { it.ratingKey == "trk_sec_only" })
+        assertTrue(viewModel.albums.value.any { it.ratingKey == "alb_prim" })
+        assertTrue(viewModel.playlists.value.any { it.id == "pl_prim" })
+        assertTrue(viewModel.playlists.value.none { it.id == "pl_sec" })
+    }
+
+    private suspend fun seedServerWithFullCache(
+        dao: com.example.data.local.PlexDao,
+        serverId: String,
+        serverName: String,
+        origin: String,
+        token: String,
+        isActive: Boolean,
+        uniqueTrackKey: String,
+        sharedTrackKey: String,
+        albumKey: String,
+        artistKey: String,
+        playlistId: String,
+        label: String
+    ) {
+        val now = System.currentTimeMillis()
+        val entity = PlexServerEntity(
+            id = serverId,
+            name = serverName,
+            serverUrl = origin,
+            token = token,
+            selectedSectionIds = "1",
+            availableSectionsJson = """[{"id":"1","title":"Music"}]""",
+            isActive = isActive,
+            backgroundSyncEnabled = true,
+            lastSyncedAt = now
+        )
+        dao.upsertServer(entity)
+        storage.saveServer(entity)
+        if (isActive) storage.setActiveServerId(serverId)
+
+        val uniqueStream = "$origin/library/parts/1/file.flac?X-Plex-Token=$token"
+        val uniqueThumb = "$origin/library/metadata/1/thumb?X-Plex-Token=$token"
+        val sharedStream = "$origin/library/parts/2/file.flac?X-Plex-Token=$token"
+
+        dao.upsertIndexedTracks(
+            listOf(
+                IndexedTrackEntity(
+                    serverId = serverId,
+                    ratingKey = uniqueTrackKey,
+                    sectionId = "1",
+                    parentRatingKey = albumKey,
+                    title = "$label Unique Song",
+                    artist = "$label Artist",
+                    album = "$label Album",
+                    durationMs = 200_000L,
+                    streamUrl = uniqueStream,
+                    thumbUrl = uniqueThumb,
+                    artistThumbUrl = uniqueThumb,
+                    year = 2024,
+                    genre = "Rock",
+                    bitrate = "FLAC",
+                    format = "FLAC",
+                    trackIndex = 1,
+                    isFavorite = true,
+                    addedAt = now,
+                    lastViewedAt = now,
+                    viewCount = 2
+                ),
+                IndexedTrackEntity(
+                    serverId = serverId,
+                    ratingKey = sharedTrackKey,
+                    sectionId = "1",
+                    parentRatingKey = albumKey,
+                    title = "$label Shared Key Song",
+                    artist = "$label Artist",
+                    album = "$label Album",
+                    durationMs = 190_000L,
+                    streamUrl = sharedStream,
+                    thumbUrl = uniqueThumb,
+                    artistThumbUrl = uniqueThumb,
+                    year = 2024,
+                    genre = "Rock",
+                    bitrate = "FLAC",
+                    format = "FLAC",
+                    trackIndex = 2,
+                    addedAt = now
+                )
+            )
+        )
+        dao.upsertIndexedAlbums(
+            listOf(
+                IndexedAlbumEntity(
+                    serverId = serverId,
+                    ratingKey = albumKey,
+                    sectionId = "1",
+                    title = "$label Album",
+                    artist = "$label Artist",
+                    year = 2024,
+                    thumbUrl = uniqueThumb,
+                    trackCount = 2,
+                    genre = "Rock",
+                    addedAt = now,
+                    lastViewedAt = now
+                )
+            )
+        )
+        dao.upsertIndexedArtists(
+            listOf(
+                IndexedArtistEntity(
+                    serverId = serverId,
+                    ratingKey = artistKey,
+                    sectionId = "1",
+                    name = "$label Artist",
+                    thumbUrl = uniqueThumb,
+                    bio = "",
+                    albumCount = 1,
+                    trackCount = 2
+                )
+            )
+        )
+        dao.upsertCachedRecentlyPlayed(
+            RecentlyPlayedMetadataCacheEntity(
+                ratingKey = uniqueTrackKey,
+                serverId = serverId,
+                sectionId = "1",
+                parentRatingKey = albumKey,
+                title = "$label Unique Song",
+                artist = "$label Artist",
+                album = "$label Album",
+                durationMs = 200_000L,
+                streamUrl = uniqueStream,
+                thumbUrl = uniqueThumb,
+                artistThumbUrl = uniqueThumb,
+                year = 2024,
+                genre = "Rock",
+                bitrate = "FLAC",
+                format = "FLAC",
+                trackIndex = 1,
+                isFavorite = true,
+                lastPlayedAt = now,
+                playCount = 2
+            )
+        )
+        dao.recordPlay(
+            PlayHistoryEntity(
+                ratingKey = uniqueTrackKey,
+                parentRatingKey = albumKey,
+                title = "$label Unique Song",
+                artist = "$label Artist",
+                album = "$label Album",
+                durationMs = 200_000L,
+                streamUrl = uniqueStream,
+                thumbUrl = uniqueThumb,
+                artistThumbUrl = uniqueThumb,
+                playedAt = now
+            )
+        )
+        dao.addFavorite(
+            FavoriteTrackEntity(
+                ratingKey = uniqueTrackKey,
+                title = "$label Unique Song",
+                artist = "$label Artist",
+                album = "$label Album",
+                durationMs = 200_000L,
+                streamUrl = uniqueStream,
+                thumbUrl = uniqueThumb,
+                artistThumbUrl = uniqueThumb
+            )
+        )
+        dao.addPin(
+            PinnedItemEntity(
+                itemId = "album:$albumKey",
+                itemType = "ALBUM",
+                title = "$label Album",
+                subtitle = "$label Artist",
+                thumbUrl = uniqueThumb
+            )
+        )
+        dao.upsertPlaylistWithTracks(
+            CachedPlaylistEntity(
+                id = playlistId,
+                serverId = serverId,
+                plexRatingKey = "${serverId}_pl",
+                title = "$label Playlist",
+                trackCount = 1,
+                thumbUrl = uniqueThumb
+            ),
+            listOf(
+                CachedPlaylistTrackEntity(
+                    playlistId = playlistId,
+                    position = 0,
+                    serverId = serverId,
+                    trackRatingKey = uniqueTrackKey,
+                    title = "$label Unique Song",
+                    artist = "$label Artist",
+                    album = "$label Album",
+                    durationMs = 200_000L,
+                    streamUrl = uniqueStream,
+                    thumbUrl = uniqueThumb
+                )
+            )
+        )
+        dao.enqueuePlaylistMutation(
+            PendingPlaylistMutationEntity(
+                serverId = serverId,
+                playlistId = playlistId,
+                operation = PendingPlaylistMutationEntity.OP_UPDATE_META,
+                payloadJson = """{"title":"$label Renamed"}"""
+            )
+        )
     }
 }

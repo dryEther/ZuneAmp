@@ -82,6 +82,14 @@ class PlexRatingSyncQueue(context: Context) {
     @Synchronized
     fun count(): Int = loadAllLocked().size
 
+    @Synchronized
+    fun clearForServer(serverId: String): Int {
+        if (serverId.isBlank()) return loadAllLocked().size
+        val updated = loadAllLocked().filterNot { it.serverId == serverId }
+        saveAllLocked(updated)
+        return updated.size
+    }
+
     private fun loadAllLocked(): List<PendingRatingSync> {
         val raw = prefs.getString(KEY_PENDING_LIST, null) ?: return emptyList()
         if (raw.isBlank()) return emptyList()

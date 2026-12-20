@@ -295,6 +295,61 @@ class TrackMetadataDiskLruCache(
         }
     }
 
+    /**
+     * Removes all entries matching [ratingKeys] or whose cached track URLs contain any origin in
+     * [urlOriginsToPurge], writing the journal once for efficiency.
+     */
+    fun removeBatch(
+        ratingKeys: Collection<String>,
+        urlOriginsToPurge: Set<String> = emptySet()
+    ): Int {
+        val normalizedKeys = ratingKeys.map { normalizeTrackKey(it) }.filter { it.isNotEmpty() }.toSet()
+        val normalizedOrigins = urlOriginsToPurge.map { it.trim().trimEnd('/').lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (normalizedKeys.isEmpty() && normalizedOrigins.isEmpty()) return 0
+
+        synchronized(lock) {
+            var removedCount = 0
+            val iterator = lruEntries.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+                var shouldRemove = entry.ratingKey in normalizedKeys
+                if (!shouldRemove && normalizedOrigins.isNotEmpty()) {
+                    val track = hotTrackMemoryCache[entry.ratingKey] ?: run {
+                        val file = File(cacheDir, entry.fileName)
+                        if (file.exists() && file.length() > 0L) {
+                            try { deserializeTrackFromBytes(file.readBytes()) } catch (_: Exception) { null }
+                        } else {
+                            null
+                        }
+                    }
+                    if (track != null) {
+                        val urls = listOf(track.streamUrl, track.thumbUrl, track.artistThumbUrl)
+                        shouldRemove = urls.any { rawUrl ->
+                            val lower = rawUrl.lowercase(Locale.ROOT)
+                            lower.isNotBlank() && normalizedOrigins.any { origin -> lower.contains(origin) }
+                        }
+                    }
+                }
+                if (shouldRemove) {
+                    iterator.remove()
+                    entryLookupMap.remove(entry.ratingKey)
+                    hotTrackMemoryCache.remove(entry.ratingKey)
+                    currentBytes = (currentBytes - entry.sizeBytes).coerceAtLeast(0L)
+                    try {
+                        File(cacheDir, entry.fileName).delete()
+                    } catch (_: Exception) {}
+                    removedCount++
+                }
+            }
+            if (removedCount > 0) {
+                saveJournalToDiskLocked()
+            }
+            return removedCount
+        }
+    }
+
     fun sizeBytes(): Long = synchronized(lock) { currentBytes }
 
     fun entryCount(): Int = synchronized(lock) { lruEntries.size }
@@ -866,6 +921,13 @@ class LibraryCacheManager(
 
     fun removeTrackMetadata(ratingKey: String): Boolean {
         return trackMetadataDiskCache.remove(ratingKey)
+    }
+
+    fun removeTrackMetadataBatch(
+        ratingKeys: Collection<String>,
+        urlOriginsToPurge: Set<String> = emptySet()
+    ): Int {
+        return trackMetadataDiskCache.removeBatch(ratingKeys, urlOriginsToPurge)
     }
 
     /**

@@ -114,6 +114,61 @@ class PlaylistStorage(context: Context) {
         prefs.edit().clear().apply()
     }
 
+    /**
+     * Removes legacy SharedPreferences playlists belonging to [serverId] or whose tracks
+     * exclusively came from [exclusiveRemovedTrackKeys] / [removedOrigins].
+     */
+    @Synchronized
+    fun removePlaylistsForServer(
+        serverId: String,
+        exclusiveRemovedTrackKeys: Set<String>,
+        removedOrigins: Set<String>
+    ) {
+        if (serverId.isBlank() && exclusiveRemovedTrackKeys.isEmpty() && removedOrigins.isEmpty()) return
+        val normalizedOrigins = removedOrigins
+            .map { it.trim().trimEnd('/').lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val current = getSavedPlaylists()
+        if (current.isEmpty()) return
+
+        fun trackBelongsToRemoved(track: Track): Boolean {
+            val key = track.ratingKey.ifBlank { track.id }
+            if (key.isNotBlank() && key in exclusiveRemovedTrackKeys) return true
+            if (normalizedOrigins.isNotEmpty()) {
+                val streamLower = track.streamUrl.lowercase()
+                val thumbLower = track.thumbUrl.lowercase()
+                if (normalizedOrigins.any { (streamLower.isNotBlank() && streamLower.contains(it)) || (thumbLower.isNotBlank() && thumbLower.contains(it)) }) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        val kept = current.mapNotNull { pl ->
+            when {
+                serverId.isNotBlank() && pl.serverId == serverId -> null
+                pl.tracks.isNotEmpty() -> {
+                    val remainingTracks = pl.tracks.filterNot(::trackBelongsToRemoved)
+                    when {
+                        remainingTracks.isEmpty() -> null
+                        remainingTracks.size == pl.tracks.size -> pl
+                        else -> pl.copy(
+                            tracks = remainingTracks,
+                            trackCount = remainingTracks.size,
+                            durationTotalMs = remainingTracks.sumOf { it.durationMs },
+                            thumbUrl = remainingTracks.firstOrNull()?.thumbUrl.orEmpty()
+                        )
+                    }
+                }
+                else -> pl
+            }
+        }
+        if (kept.size != current.size || kept != current) {
+            persistState(kept, getDeletedPlaylistIds())
+        }
+    }
+
     private fun persistState(playlists: List<Playlist>, deletedIds: Set<String>) {
         try {
             val array = JSONArray()

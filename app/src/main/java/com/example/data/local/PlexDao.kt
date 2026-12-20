@@ -1860,4 +1860,95 @@ interface PlexDao {
         clearCachedPlaylistTracksForServer(serverId)
         clearCachedPlaylistsForServer(serverId)
     }
+
+    // --- Server-Scoped Key Lookups & Cascading Cache Purge ---
+    @Query("SELECT ratingKey FROM indexed_albums WHERE serverId = :serverId")
+    suspend fun getAlbumRatingKeysForServer(serverId: String): List<String>
+
+    @Query("SELECT ratingKey FROM indexed_artists WHERE serverId = :serverId")
+    suspend fun getArtistRatingKeysForServer(serverId: String): List<String>
+
+    @Query("SELECT ratingKey FROM cached_recently_played_metadata WHERE serverId = :serverId")
+    suspend fun getCachedRecentlyPlayedRatingKeysForServer(serverId: String): List<String>
+
+    @Query("SELECT DISTINCT trackRatingKey FROM cached_playlist_tracks WHERE serverId = :serverId")
+    suspend fun getCachedPlaylistTrackRatingKeysForServer(serverId: String): List<String>
+
+    @Query("SELECT DISTINCT ratingKey FROM indexed_tracks WHERE serverId != :excludedServerId AND TRIM(serverId) != ''")
+    suspend fun getTrackRatingKeysExcludingServer(excludedServerId: String): List<String>
+
+    @Query("SELECT DISTINCT ratingKey FROM indexed_albums WHERE serverId != :excludedServerId AND TRIM(serverId) != ''")
+    suspend fun getAlbumRatingKeysExcludingServer(excludedServerId: String): List<String>
+
+    @Query("SELECT DISTINCT ratingKey FROM indexed_artists WHERE serverId != :excludedServerId AND TRIM(serverId) != ''")
+    suspend fun getArtistRatingKeysExcludingServer(excludedServerId: String): List<String>
+
+    @Query("SELECT DISTINCT ratingKey FROM cached_recently_played_metadata WHERE serverId != :excludedServerId AND serverId != 'local' AND TRIM(serverId) != ''")
+    suspend fun getCachedRecentlyPlayedRatingKeysExcludingServer(excludedServerId: String): List<String>
+
+    @Query("SELECT DISTINCT trackRatingKey FROM cached_playlist_tracks WHERE serverId != :excludedServerId AND TRIM(serverId) != ''")
+    suspend fun getCachedPlaylistTrackRatingKeysExcludingServer(excludedServerId: String): List<String>
+
+    @Query("DELETE FROM cached_recently_played_metadata WHERE serverId = :serverId")
+    suspend fun clearCachedRecentlyPlayedForServer(serverId: String)
+
+    @Query("DELETE FROM cached_recently_played_metadata WHERE ratingKey IN (:ratingKeys)")
+    suspend fun deleteCachedRecentlyPlayedByKeys(ratingKeys: List<String>)
+
+    @Query("SELECT * FROM cached_recently_played_metadata WHERE serverId = 'local'")
+    suspend fun getLocalCachedRecentlyPlayedMetadata(): List<RecentlyPlayedMetadataCacheEntity>
+
+    @Query("SELECT * FROM play_history ORDER BY playedAt DESC")
+    suspend fun getAllPlayHistory(): List<PlayHistoryEntity>
+
+    @Query("DELETE FROM play_history WHERE ratingKey IN (:ratingKeys)")
+    suspend fun deletePlayHistoryByRatingKeys(ratingKeys: List<String>)
+
+    @Query("DELETE FROM play_history WHERE id IN (:ids)")
+    suspend fun deletePlayHistoryByIds(ids: List<Long>)
+
+    @Query("DELETE FROM favorite_tracks WHERE ratingKey IN (:ratingKeys)")
+    suspend fun deleteFavoritesByRatingKeys(ratingKeys: List<String>)
+
+    @Query("DELETE FROM favorite_tracks")
+    suspend fun clearAllFavorites()
+
+    @Query("DELETE FROM pinned_items WHERE itemId IN (:itemIds)")
+    suspend fun deletePinnedItemsByIds(itemIds: List<String>)
+
+    @Query("DELETE FROM pinned_items")
+    suspend fun clearAllPinnedItems()
+
+    @Query("DELETE FROM track_listening_habits WHERE ratingKey IN (:ratingKeys)")
+    suspend fun deleteListeningHabitsByKeys(ratingKeys: List<String>)
+
+    @Query("DELETE FROM cached_playlist_tracks WHERE serverId = '' AND trackRatingKey IN (:ratingKeys)")
+    suspend fun deleteUnscopedPlaylistTracksByKeys(ratingKeys: List<String>)
+
+    @Query("SELECT * FROM cached_playlist_tracks WHERE serverId = ''")
+    suspend fun getUnscopedPlaylistTracks(): List<CachedPlaylistTrackEntity>
+
+    @Query("DELETE FROM cached_playlist_tracks WHERE playlistId = :playlistId AND position IN (:positions)")
+    suspend fun deletePlaylistTracksAtPositions(playlistId: String, positions: List<Int>)
+
+    @Query("DELETE FROM cached_playlist_tracks WHERE playlistId IN (SELECT id FROM cached_playlists WHERE isSystemPlaylist = 1 OR id = 'pl_guest_dj_session')")
+    suspend fun clearSystemAndSessionPlaylistTracks()
+
+    @Query("DELETE FROM cached_playlists WHERE isSystemPlaylist = 1 OR id = 'pl_guest_dj_session'")
+    suspend fun clearSystemAndSessionPlaylists()
+
+    @Query("DELETE FROM cached_playlist_tracks")
+    suspend fun clearAllCachedPlaylistTracks()
+
+    @Query("DELETE FROM cached_playlists")
+    suspend fun clearAllCachedPlaylists()
+
+    @Query("DELETE FROM pending_playlist_mutations")
+    suspend fun clearAllPendingPlaylistMutations()
+
+    @Query("SELECT * FROM cached_recently_played_metadata WHERE (serverId = :serverId OR serverId = 'local') AND lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT :limit")
+    suspend fun getCachedRecentlyPlayedMetadataForServer(serverId: String, limit: Int = 150): List<RecentlyPlayedMetadataCacheEntity>
+
+    @Query("SELECT COUNT(*) FROM cached_recently_played_metadata WHERE (serverId = :serverId OR serverId = 'local') AND lastPlayedAt > 0")
+    fun getCachedRecentlyPlayedCountForServerFlow(serverId: String): Flow<Int>
 }

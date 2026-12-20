@@ -35,6 +35,46 @@ class OfflineMetadataCacheRepository(
             .map { entities -> entities.map { it.toModel() } }
 
     /**
+     * Server-scoped reactive stream of recently played tracks cached in Room SQLite.
+     */
+    fun observeCachedRecentlyPlayedTracksForServer(
+        serverId: String,
+        limit: Int = 150
+    ): Flow<List<Track>> =
+        plexDao.getCachedRecentlyPlayedMetadataForServerFlow(serverId, limit)
+            .map { entities -> entities.map { it.toModel() } }
+
+    /**
+     * Server-scoped reactive count of tracks stored in the offline recently played metadata cache.
+     */
+    fun observeCachedRecentlyPlayedCountForServer(serverId: String): Flow<Int> =
+        plexDao.getCachedRecentlyPlayedCountForServerFlow(serverId)
+
+    /**
+     * Server-scoped reactive stream of the latest albums cached in Room for [serverId].
+     */
+    fun observeCachedRecentlyAddedAlbumsForServer(
+        serverId: String,
+        limit: Int = 60
+    ): Flow<List<Album>> =
+        combine(
+            plexDao.getRecentlyAddedAlbumsForServerFlow(serverId, limit),
+            observeCachedRecentlyPlayedTracksForServer(serverId, limit = 150)
+        ) { indexedAlbumEntities, cachedTracks ->
+            val indexedAlbums = indexedAlbumEntities.map { it.toModel() }
+            val derivedFromRecent = deriveAlbumsFromCachedTracks(cachedTracks)
+                .sortedWith(compareByDescending<Album> { it.addedAt }.thenByDescending { it.lastViewedAt })
+            (indexedAlbums + derivedFromRecent)
+                .distinctBy { it.ratingKey.ifBlank { it.id } }
+                .sortedWith(
+                    compareByDescending<Album> { it.addedAt }
+                        .thenByDescending { it.year }
+                        .thenByDescending { it.lastViewedAt }
+                )
+                .take(limit)
+        }
+
+    /**
      * Reactive stream of distinct albums synthesized from cached recently played track metadata,
      * allowing users to browse album details for their recently played music while offline.
      */
@@ -138,6 +178,18 @@ class OfflineMetadataCacheRepository(
     }
 
     /**
+     * Snapshots cached recently played tracks scoped to [serverId] (plus `'local'`).
+     * Never falls back to unscoped cross-server LRU entries.
+     */
+    suspend fun getCachedRecentlyPlayedTracksForServer(
+        serverId: String,
+        limit: Int = 150
+    ): List<Track> {
+        if (serverId.isBlank()) return emptyList()
+        return plexDao.getCachedRecentlyPlayedMetadataForServer(serverId, limit).map { it.toModel() }
+    }
+
+    /**
      * Resolves a track's metadata in O(1) via the LRU disk/memory cache (`LibraryCacheManager`),
      * falling back to Room SQLite (`cached_recently_played_metadata` and `indexed_tracks`) and
      * promoting the entry to MRU on hit.
@@ -171,18 +223,20 @@ class OfflineMetadataCacheRepository(
             !serverId.isNullOrBlank() && sectionIds.isNotEmpty() -> {
                 plexDao.getRecentlyAddedAlbums(serverId, sectionIds, limit)
                     .ifEmpty { plexDao.getRecentlyAddedAlbumsForServer(serverId, limit) }
-                    .ifEmpty { plexDao.getAllCachedRecentlyAddedAlbums(limit) }
             }
             !serverId.isNullOrBlank() -> {
                 plexDao.getRecentlyAddedAlbumsForServer(serverId, limit)
-                    .ifEmpty { plexDao.getAllCachedRecentlyAddedAlbums(limit) }
             }
             else -> {
                 plexDao.getAllCachedRecentlyAddedAlbums(limit)
             }
         }
         val indexedAlbums = indexedEntities.map { it.toModel() }
-        val cachedTracks = getCachedRecentlyPlayedTracks(150)
+        val cachedTracks = if (!serverId.isNullOrBlank()) {
+            getCachedRecentlyPlayedTracksForServer(serverId, 150)
+        } else {
+            getCachedRecentlyPlayedTracks(150)
+        }
         val derivedAlbums = deriveAlbumsFromCachedTracks(cachedTracks)
         return (indexedAlbums + derivedAlbums)
             .distinctBy { it.ratingKey.ifBlank { it.id } }

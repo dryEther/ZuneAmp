@@ -67,6 +67,11 @@ class PlexRatingController(
 
     private var ratingFlushJob: Job? = null
 
+    fun clearPendingRatingsForServer(serverId: String) {
+        if (serverId.isBlank()) return
+        _pendingRatingSyncCount.value = ratingSyncQueue.clearForServer(serverId)
+    }
+
     /**
      * Rates a [track] using the official Plex 0..10 half-star scale (0f clears the rating),
      * updates UI and Room immediately, and syncs to Plex Media Server via `PUT /:/rate`.

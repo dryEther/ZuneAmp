@@ -461,7 +461,7 @@ internal fun SettingsMusicLibrarySection(
                             },
                             text = {
                                 Text(
-                                    text = "Disconnect from ${activeAccount.name}? Cached offline metadata and downloads are only removed if you clear app data, while this server's connection and token will be removed.",
+                                    text = "Disconnect from ${activeAccount.name}? This removes this server's connection, token, and all cached library data, playlists, and downloads from this server. Any other connected servers will keep working normally.",
                                     color = ZuneTextSecondary,
                                     style = MaterialTheme.typography.bodyMedium
                                 )

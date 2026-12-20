@@ -146,8 +146,83 @@ object OnlineArtworkClient {
     fun updateActivePlexCredentials(serverUrl: String, token: String) {
         val cleanUrl = serverUrl.trim().trimEnd('/')
         val cleanToken = token.trim()
+        if (cleanUrl.isEmpty() && cleanToken.isEmpty()) {
+            activePlexServerUrl = ""
+            activePlexToken = ""
+            return
+        }
         if (cleanUrl.isNotEmpty()) activePlexServerUrl = cleanUrl
         if (cleanToken.isNotEmpty()) activePlexToken = cleanToken
+    }
+
+    fun clearActivePlexCredentials() {
+        activePlexServerUrl = ""
+        activePlexToken = ""
+    }
+
+    /**
+     * Evicts cached artwork metadata and disk LRU entries whose key or URL belongs to any of
+     * the provided server origins (e.g. `http://192.168.1.10:32400`).
+     */
+    fun evictCachedEntriesForServerOrigins(origins: Set<String>) {
+        val normalizedOrigins = origins
+            .map { it.trim().trimEnd('/').lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        if (normalizedOrigins.isEmpty()) return
+
+        fun matchesOrigin(value: String): Boolean {
+            if (value.isBlank()) return false
+            val lower = value.lowercase(Locale.ROOT)
+            return normalizedOrigins.any { origin -> lower.contains(origin) }
+        }
+
+        val keysToRemove = ArrayList<String>()
+        for ((k, v) in memoryCache.entries) {
+            if (matchesOrigin(k) || matchesOrigin(v)) {
+                keysToRemove.add(k)
+            }
+        }
+        for (k in keysToRemove) {
+            memoryCache.remove(k)
+        }
+        if (keysToRemove.isNotEmpty()) {
+            _resolvedUrlsFlow.update { current ->
+                current - keysToRemove.toSet()
+            }
+            prefs?.let { sp ->
+                val editor = sp.edit()
+                for (k in keysToRemove) {
+                    editor.remove(k)
+                }
+                editor.apply()
+            }
+        }
+        failedServerUrls.removeAll { matchesOrigin(it) }
+        diskLruCache?.removeEntriesMatching { logicalKey -> matchesOrigin(logicalKey) }
+        _diskCacheGenerationFlow.update { it + 1L }
+    }
+
+    /**
+     * Clears all in-memory, SharedPreferences, persistent LRU disk, and Coil artwork caches
+     * (used when disconnecting the last remaining Plex server).
+     */
+    fun clearAllServerCaches() {
+        clearActivePlexCredentials()
+        memoryCache.clear()
+        negativeCacheTimestamps.clear()
+        failedServerUrls.clear()
+        _resolvedUrlsFlow.value = emptyMap()
+        prefs?.edit()?.clear()?.apply()
+        diskLruCache?.clear()
+        appContext?.let { ctx ->
+            runCatching {
+                val loader = Coil.imageLoader(ctx)
+                loader.memoryCache?.clear()
+                loader.diskCache?.clear()
+            }
+        }
+        _diskCacheGenerationFlow.update { it + 1L }
     }
 
     /**

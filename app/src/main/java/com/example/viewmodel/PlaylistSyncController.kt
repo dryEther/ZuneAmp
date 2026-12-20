@@ -109,6 +109,16 @@ class PlaylistSyncController(
     }
 
     /**
+     * Cancels any in-flight playlist sync and immediately clears in-memory playlists.
+     */
+    fun clearInMemoryPlaylists() {
+        playlistSyncJob?.cancel()
+        playlistSyncJob = null
+        _isSyncingPlaylists.value = false
+        playlistsStateFlow.value = emptyList()
+    }
+
+    /**
      * Refreshes playlist state after a server account has been deleted (its playlists were cascaded
      * out of Room by [com.example.data.repository.MusicLibraryRepository.deleteServer]).
      */
@@ -116,15 +126,23 @@ class PlaylistSyncController(
         removedServerId: String,
         nextActiveServerId: String = ""
     ) = withContext(Dispatchers.IO) {
-        val currentSystem = playlistsStateFlow.value.filter { it.isSystemPlaylist }
+        playlistSyncJob?.cancel()
+        playlistSyncJob = null
+        _isSyncingPlaylists.value = false
+
+        if (nextActiveServerId.isBlank()) {
+            playlistsStateFlow.value = emptyList()
+            return@withContext
+        }
+
         val remainingRoom = runCatching {
             repository.getCachedPlaylistsSnapshot(nextActiveServerId)
         }.getOrDefault(emptyList())
-            .filterNot { it.serverId == removedServerId }
+            .filterNot { it.serverId == removedServerId || it.isSystemPlaylist }
 
         playlistsStateFlow.value = mergeRoomAndSystemPlaylists(
             roomPlaylists = remainingRoom,
-            systemPlaylists = currentSystem,
+            systemPlaylists = emptyList(),
             trackLookupByKey = catalogLookupProvider()
         )
     }
