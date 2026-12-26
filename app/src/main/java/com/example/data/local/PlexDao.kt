@@ -120,8 +120,11 @@ interface PlexDao {
     @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId = :serverId")
     suspend fun getTrackCountForServer(serverId: String): Int
 
-    @Query("SELECT COUNT(*) FROM indexed_tracks")
+    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%'")
     suspend fun getTotalIndexedTracksCount(): Int
+
+    @Query("SELECT COUNT(*) FROM indexed_tracks")
+    suspend fun getAllSourcesIndexedTracksCount(): Int
 
     @Query("SELECT DISTINCT sectionId FROM indexed_tracks WHERE serverId = :serverId AND TRIM(sectionId) != ''")
     suspend fun getDistinctTrackSectionIdsForServer(serverId: String): List<String>
@@ -159,7 +162,7 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun searchTracksDeltaForServer(serverId: String, query: String, limit: Int = 100): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%' ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun searchAllIndexedTracksDelta(query: String, limit: Int = 100): List<IndexedTrackEntity>
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
@@ -168,8 +171,11 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun searchTracksForServerPaged(serverId: String, query: String, limit: Int, offset: Int): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%' ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun searchAllIndexedTracksPaged(query: String, limit: Int, offset: Int): List<IndexedTrackEntity>
+
+    @Query("SELECT * FROM indexed_tracks WHERE (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchAllSourcesIndexedTracksPaged(query: String, limit: Int, offset: Int): List<IndexedTrackEntity>
 
     @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%')")
     suspend fun countMatchingTracks(serverId: String, sectionIds: List<String>, query: String): Int
@@ -177,8 +183,11 @@ interface PlexDao {
     @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId = :serverId AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%')")
     suspend fun countMatchingTracksForServer(serverId: String, query: String): Int
 
-    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%'")
+    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%')")
     suspend fun countAllMatchingTracks(query: String): Int
+
+    @Query("SELECT COUNT(*) FROM indexed_tracks WHERE (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%')")
+    suspend fun countAllSourcesMatchingTracks(query: String): Int
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND UPPER(SUBSTR(title, 1, 1)) >= UPPER(:letter) ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getTracksStartingFromDelta(serverId: String, sectionIds: List<String>, letter: String, limit: Int = 100): List<IndexedTrackEntity>
@@ -186,13 +195,13 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND UPPER(SUBSTR(title, 1, 1)) >= UPPER(:letter) ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getTracksStartingFromDeltaForServer(serverId: String, letter: String, limit: Int = 100): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks WHERE UPPER(SUBSTR(title, 1, 1)) >= UPPER(:letter) ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' AND UPPER(SUBSTR(title, 1, 1)) >= UPPER(:letter) ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getAllTracksStartingFromDelta(letter: String, limit: Int = 100): List<IndexedTrackEntity>
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getRecentlyAddedTracks(serverId: String, sectionIds: List<String>, limit: Int = 50): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks ORDER BY addedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getAllRecentlyAddedTracks(limit: Int = 50): List<IndexedTrackEntity>
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId AND sectionId IN (:sectionIds) AND lastViewedAt > 0 AND viewCount > 0 ORDER BY lastViewedAt DESC LIMIT :limit")
@@ -261,8 +270,11 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getTracksDeltaForServer(serverId: String, limit: Int, offset: Int): List<IndexedTrackEntity>
 
-    @Query("SELECT * FROM indexed_tracks ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM indexed_tracks WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getAllIndexedTracksDelta(limit: Int, offset: Int): List<IndexedTrackEntity>
+
+    @Query("SELECT * FROM indexed_tracks ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun getAllSourcesIndexedTracksDelta(limit: Int, offset: Int): List<IndexedTrackEntity>
 
     @Query("SELECT * FROM indexed_tracks WHERE serverId = :serverId ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getRecentlyAddedTracksForServer(serverId: String, limit: Int = 50): List<IndexedTrackEntity>
@@ -292,7 +304,7 @@ interface PlexDao {
     @Query("SELECT COUNT(*) FROM indexed_albums WHERE serverId = :serverId")
     suspend fun getAlbumsCountForServer(serverId: String): Int
 
-    @Query("SELECT COUNT(*) FROM indexed_albums")
+    @Query("SELECT COUNT(*) FROM indexed_albums WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%'")
     suspend fun getTotalIndexedAlbumsCount(): Int
 
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId AND sectionId IN (:sectionIds) ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
@@ -301,7 +313,7 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getAlbumsDeltaForServer(serverId: String, limit: Int, offset: Int): List<IndexedAlbumEntity>
 
-    @Query("SELECT * FROM indexed_albums ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM indexed_albums WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getAllIndexedAlbumsDelta(limit: Int, offset: Int): List<IndexedAlbumEntity>
 
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId AND sectionId IN (:sectionIds) ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
@@ -310,7 +322,7 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getRecentlyAddedAlbumsForServer(serverId: String, limit: Int = 60): List<IndexedAlbumEntity>
 
-    @Query("SELECT * FROM indexed_albums ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
+    @Query("SELECT * FROM indexed_albums WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getAllCachedRecentlyAddedAlbums(limit: Int = 60): List<IndexedAlbumEntity>
 
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId AND sectionId IN (:sectionIds) ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
@@ -319,7 +331,7 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
     fun getRecentlyAddedAlbumsForServerFlow(serverId: String, limit: Int = 60): Flow<List<IndexedAlbumEntity>>
 
-    @Query("SELECT * FROM indexed_albums ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
+    @Query("SELECT * FROM indexed_albums WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' ORDER BY addedAt DESC, year DESC, title COLLATE NOCASE ASC LIMIT :limit")
     fun getAllCachedRecentlyAddedAlbumsFlow(limit: Int = 60): Flow<List<IndexedAlbumEntity>>
 
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId AND (artist LIKE '%' || :artistName || '%') ORDER BY year DESC, title ASC")
@@ -337,6 +349,12 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId AND (artist LIKE '%' || :artistName || '%') ORDER BY year DESC, title ASC")
     fun getAlbumsForArtistFlow(serverId: String, artistName: String): Flow<List<IndexedAlbumEntity>>
 
+    @Query("SELECT * FROM indexed_albums WHERE serverId = :serverId AND (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR genre LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
+    suspend fun searchAlbumsForServer(serverId: String, query: String, limit: Int = 120): List<IndexedAlbumEntity>
+
+    @Query("SELECT * FROM indexed_albums WHERE (title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR genre LIKE '%' || :query || '%') ORDER BY title COLLATE NOCASE ASC LIMIT :limit")
+    suspend fun searchAllSourcesAlbums(query: String, limit: Int = 120): List<IndexedAlbumEntity>
+
     @Query("DELETE FROM indexed_albums WHERE serverId = :serverId")
     suspend fun clearAlbumsForServer(serverId: String)
 
@@ -353,7 +371,7 @@ interface PlexDao {
     @Query("SELECT COUNT(*) FROM indexed_artists WHERE serverId = :serverId")
     suspend fun getArtistsCountForServer(serverId: String): Int
 
-    @Query("SELECT COUNT(*) FROM indexed_artists")
+    @Query("SELECT COUNT(*) FROM indexed_artists WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%'")
     suspend fun getTotalIndexedArtistsCount(): Int
 
     @Query("SELECT * FROM indexed_artists WHERE serverId = :serverId AND sectionId IN (:sectionIds) ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
@@ -362,7 +380,7 @@ interface PlexDao {
     @Query("SELECT * FROM indexed_artists WHERE serverId = :serverId ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getArtistsDeltaForServer(serverId: String, limit: Int, offset: Int): List<IndexedArtistEntity>
 
-    @Query("SELECT * FROM indexed_artists ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM indexed_artists WHERE serverId != 'local_device' AND serverId NOT LIKE 'jellyfin_%' ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getAllIndexedArtistsDelta(limit: Int, offset: Int): List<IndexedArtistEntity>
 
     @Query("SELECT * FROM indexed_artists WHERE serverId = :serverId ORDER BY name COLLATE NOCASE ASC LIMIT :limit")
@@ -370,6 +388,12 @@ interface PlexDao {
 
     @Query("SELECT * FROM indexed_artists WHERE serverId = :serverId AND sectionId IN (:sectionIds) ORDER BY name COLLATE NOCASE ASC LIMIT :limit")
     fun getArtistsForSectionsFlow(serverId: String, sectionIds: List<String>, limit: Int = 5000): Flow<List<IndexedArtistEntity>>
+
+    @Query("SELECT * FROM indexed_artists WHERE serverId = :serverId AND (name LIKE '%' || :query || '%') ORDER BY name COLLATE NOCASE ASC LIMIT :limit")
+    suspend fun searchArtistsForServer(serverId: String, query: String, limit: Int = 120): List<IndexedArtistEntity>
+
+    @Query("SELECT * FROM indexed_artists WHERE (name LIKE '%' || :query || '%') ORDER BY name COLLATE NOCASE ASC LIMIT :limit")
+    suspend fun searchAllSourcesArtists(query: String, limit: Int = 120): List<IndexedArtistEntity>
 
     @Query("DELETE FROM indexed_artists WHERE serverId = :serverId")
     suspend fun clearArtistsForServer(serverId: String)
@@ -1452,6 +1476,10 @@ interface PlexDao {
         UPDATE OR IGNORE indexed_tracks
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
           AND NOT EXISTS (SELECT 1 FROM plex_servers ps WHERE ps.id = indexed_tracks.serverId)
         """
     )
@@ -1462,6 +1490,10 @@ interface PlexDao {
         UPDATE OR IGNORE indexed_albums
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
           AND NOT EXISTS (SELECT 1 FROM plex_servers ps WHERE ps.id = indexed_albums.serverId)
         """
     )
@@ -1472,6 +1504,10 @@ interface PlexDao {
         UPDATE OR IGNORE indexed_artists
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
           AND NOT EXISTS (SELECT 1 FROM plex_servers ps WHERE ps.id = indexed_artists.serverId)
         """
     )
@@ -1483,6 +1519,10 @@ interface PlexDao {
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
           AND serverId != 'local'
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
           AND NOT EXISTS (SELECT 1 FROM plex_servers ps WHERE ps.id = cached_recently_played_metadata.serverId)
         """
     )
@@ -1502,6 +1542,10 @@ interface PlexDao {
         UPDATE OR IGNORE indexed_tracks
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
         """
     )
     suspend fun rebindAllTracksToServer(activeServerId: String)
@@ -1511,6 +1555,10 @@ interface PlexDao {
         UPDATE OR IGNORE indexed_albums
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
         """
     )
     suspend fun rebindAllAlbumsToServer(activeServerId: String)
@@ -1520,6 +1568,10 @@ interface PlexDao {
         UPDATE OR IGNORE indexed_artists
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
         """
     )
     suspend fun rebindAllArtistsToServer(activeServerId: String)
@@ -1529,6 +1581,10 @@ interface PlexDao {
         UPDATE cached_recently_played_metadata
         SET serverId = :activeServerId
         WHERE serverId != :activeServerId
+          AND serverId != 'local_device'
+          AND serverId NOT LIKE 'jellyfin_%'
+          AND ratingKey NOT LIKE 'local_%'
+          AND ratingKey NOT LIKE 'jf_%'
         """
     )
     suspend fun rebindAllMetadataCacheToServer(activeServerId: String)
@@ -1540,6 +1596,40 @@ interface PlexDao {
         rebindAllAlbumsToServer(activeServerId)
         rebindAllArtistsToServer(activeServerId)
         rebindAllMetadataCacheToServer(activeServerId)
+    }
+
+    // Self-healing repair queries restoring any on-device or Jellyfin rows previously misbound to a Plex serverId
+    @Query("UPDATE OR IGNORE indexed_tracks SET serverId = 'local_device' WHERE serverId != 'local_device' AND ratingKey LIKE 'local_%'")
+    suspend fun repairMisboundLocalTracks()
+
+    @Query("UPDATE OR IGNORE indexed_albums SET serverId = 'local_device' WHERE serverId != 'local_device' AND ratingKey LIKE 'local_%'")
+    suspend fun repairMisboundLocalAlbums()
+
+    @Query("UPDATE OR IGNORE indexed_artists SET serverId = 'local_device' WHERE serverId != 'local_device' AND ratingKey LIKE 'local_%'")
+    suspend fun repairMisboundLocalArtists()
+
+    @Transaction
+    suspend fun repairMisboundLocalLibrary() {
+        repairMisboundLocalTracks()
+        repairMisboundLocalAlbums()
+        repairMisboundLocalArtists()
+    }
+
+    @Query("UPDATE OR IGNORE indexed_tracks SET serverId = :jellyfinSourceId WHERE serverId NOT LIKE 'jellyfin_%' AND ratingKey LIKE 'jf_%'")
+    suspend fun repairMisboundJellyfinTracks(jellyfinSourceId: String)
+
+    @Query("UPDATE OR IGNORE indexed_albums SET serverId = :jellyfinSourceId WHERE serverId NOT LIKE 'jellyfin_%' AND ratingKey LIKE 'jf_%'")
+    suspend fun repairMisboundJellyfinAlbums(jellyfinSourceId: String)
+
+    @Query("UPDATE OR IGNORE indexed_artists SET serverId = :jellyfinSourceId WHERE serverId NOT LIKE 'jellyfin_%' AND ratingKey LIKE 'jf_%'")
+    suspend fun repairMisboundJellyfinArtists(jellyfinSourceId: String)
+
+    @Transaction
+    suspend fun repairMisboundJellyfinLibrary(jellyfinSourceId: String) {
+        if (!jellyfinSourceId.startsWith("jellyfin_")) return
+        repairMisboundJellyfinTracks(jellyfinSourceId)
+        repairMisboundJellyfinAlbums(jellyfinSourceId)
+        repairMisboundJellyfinArtists(jellyfinSourceId)
     }
 
     /**

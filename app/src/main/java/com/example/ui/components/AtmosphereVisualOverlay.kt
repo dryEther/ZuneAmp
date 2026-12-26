@@ -1089,6 +1089,58 @@ class AtmosphereSurfaceView(context: Context) : View(context), Choreographer.Fra
                     }
                 }
 
+                AtmosphereType.MIDNIGHT_VINYL -> {
+                    // Cozy late-night turntable listening room: soft amber drifting dust motes
+                    // + subtle concentric 33⅓ RPM groove sheen + warm tube-lamp needle-drop pulse
+                    val speedScale = impact.particleSpeedMultiplier
+                    val platterAngle = animPhase * 2f * PI.toFloat()
+
+                    // Subtle concentric vinyl sheen arcs centered slightly above middle
+                    val cx = w * 0.5f
+                    val cy = ht * 0.44f
+                    val baseR = minOf(w, ht) * 0.26f
+                    strokePaint.strokeWidth = 1.25f
+                    for (ring in 0..3) {
+                        val r = baseR + ring * (minOf(w, ht) * 0.075f)
+                        val shimmer = 0.55f + 0.45f * sin(platterAngle + ring * 1.15f)
+                        val ringAlpha = ((24 + 22 * shimmer + flashVal * 70f).toInt()).coerceIn(14, 150)
+                        strokePaint.color = AndroidColor.argb(ringAlpha, 0xF5, 0x9E, 0x0B)
+                        c.drawCircle(cx, cy, r, strokePaint)
+                    }
+
+                    // Floating warm lamp-lit turntable dust motes
+                    for ((idx, ember) in emberParticles.withIndex()) {
+                        if (idx % 2 != 0) continue
+                        ember.y = (ember.y - ember.speedY * 0.28f * speedScale + 1f) % 1f
+                        ember.phase += 0.03f
+                        ember.x = (ember.x + sin(ember.phase) * ember.driftSpeedX * 0.65f + 1f) % 1f
+                        val twinkle = 0.48f + 0.52f * sin(platterAngle * 1.4f + idx * 1.7f)
+                        val moteAlpha = ((55 + 95 * twinkle + flashVal * 80f).toInt()).coerceIn(30, 215)
+                        fillPaint.color = if (idx % 6 == 0) {
+                            AndroidColor.argb(moteAlpha, 0xF9, 0x73, 0x16)
+                        } else {
+                            AndroidColor.argb(moteAlpha, 0xFB, 0xBF, 0x24)
+                        }
+                        c.drawCircle(ember.x * w, ember.y * ht, ember.size * (0.68f + 0.35f * twinkle), fillPaint)
+                    }
+
+                    if (flashVal > 0.01f && dynamicEffectsEnabled) {
+                        // Warm vacuum-tube glow bloom on needle-drop or side-B flip
+                        fillPaint.shader = RadialGradient(
+                            cx, cy, maxOf(w, ht) * 0.65f,
+                            intArrayOf(
+                                AndroidColor.argb((0.30f * flashVal * 255).toInt().coerceIn(0, 255), 0xF5, 0x9E, 0x0B),
+                                AndroidColor.argb((0.16f * flashVal * 255).toInt().coerceIn(0, 255), 0xF0, 0x0E, 0x62),
+                                AndroidColor.TRANSPARENT
+                            ),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                        c.drawRect(0f, 0f, w, ht, fillPaint)
+                        fillPaint.shader = null
+                    }
+                }
+
                 AtmosphereType.NONE -> {}
             }
     }

@@ -170,7 +170,11 @@ data class PlayHistoryEntity(
         viewCount = viewCount,
         skipCount = skipCount,
         lastSkippedAt = lastSkippedAt,
-        userRating = userRating
+        userRating = userRating,
+        sourceType = com.example.model.TrackSourceType.fromSourceId("", streamUrl, ratingKey),
+        sourceId = if (ratingKey.startsWith(com.example.model.LibrarySourceConstants.LOCAL_TRACK_KEY_PREFIX) ||
+            streamUrl.startsWith("content://", ignoreCase = true)
+        ) com.example.model.LibrarySourceConstants.LOCAL_DEVICE_SOURCE_ID else ""
     )
 }
 
@@ -246,7 +250,9 @@ data class RecentlyPlayedMetadataCacheEntity(
         fileSizeBytes = fileSizeBytes,
         filePath = filePath,
         languageCode = languageCode,
-        userRating = userRating
+        userRating = userRating,
+        sourceType = com.example.model.TrackSourceType.fromSourceId(serverId, streamUrl, ratingKey),
+        sourceId = serverId
     )
 }
 
@@ -391,7 +397,9 @@ data class IndexedTrackEntity(
         fileSizeBytes = fileSizeBytes,
         filePath = filePath,
         languageCode = languageCode,
-        userRating = userRating
+        userRating = userRating,
+        sourceType = com.example.model.TrackSourceType.fromSourceId(serverId, streamUrl, ratingKey),
+        sourceId = serverId
     )
 }
 
@@ -460,7 +468,9 @@ data class IndexedAlbumEntity(
         genre = genre,
         addedAt = addedAt,
         lastViewedAt = lastViewedAt,
-        userRating = userRating
+        userRating = userRating,
+        sourceType = com.example.model.TrackSourceType.fromSourceId(serverId, "", ratingKey),
+        sourceId = serverId
     )
 }
 
@@ -506,7 +516,9 @@ data class IndexedArtistEntity(
         bio = bio,
         albumCount = albumCount,
         trackCount = trackCount,
-        userRating = userRating
+        userRating = userRating,
+        sourceType = com.example.model.TrackSourceType.fromSourceId(serverId, "", ratingKey),
+        sourceId = serverId
     )
 }
 
@@ -660,7 +672,9 @@ data class CachedPlaylistTrackEntity(
         addedAt = addedAt,
         lastViewedAt = lastViewedAt,
         viewCount = viewCount,
-        userRating = userRating
+        userRating = userRating,
+        sourceType = com.example.model.TrackSourceType.fromSourceId(serverId, streamUrl, trackRatingKey),
+        sourceId = serverId
     )
 }
 

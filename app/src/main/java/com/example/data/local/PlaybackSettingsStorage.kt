@@ -11,6 +11,7 @@ import com.example.model.ParametricEqConfig
 import com.example.model.PlaybackSettings
 import com.example.model.ProgressBarStyle
 import com.example.model.RepeatMode
+import com.example.model.VinylFilterConfig
 
 /**
  * Permanent SharedPreferences storage for Playback Settings, including Shuffle, Repeat,
@@ -40,6 +41,10 @@ class PlaybackSettingsStorage(context: Context) {
         private const val KEY_NOTIFICATION_PLAYER_ENABLED = "notification_player_enabled"
         private const val KEY_LOCK_SCREEN_INFO_ENABLED = "lock_screen_info_enabled"
         private const val KEY_KEEP_SCREEN_ON_NOW_PLAYING = "keep_screen_on_now_playing"
+        private const val KEY_KEEP_SCREEN_ON_DOCK_MODE = "keep_screen_on_dock_mode_v1"
+        private const val KEY_TABLET_PERSISTENT_NP_PANE = "tablet_persistent_now_playing_pane_v1"
+        private const val KEY_WIDGET_SHOW_AUDIO_BADGE = "widget_show_audio_mode_badge_v1"
+        private const val KEY_WIDGET_SHOW_CAR_MODE = "widget_show_car_mode_action_v1"
         private const val KEY_WATCH_CONTROL_ENABLED = "watch_control_enabled"
         private const val KEY_BIT_PERFECT_STREAMING_ENABLED = "bit_perfect_streaming_enabled"
         private const val KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED = "adaptive_audio_streaming_enabled"
@@ -59,9 +64,14 @@ class PlaybackSettingsStorage(context: Context) {
         private const val KEY_PARAMETRIC_EQ_CONFIG = "parametric_eq_config_v1"
         private const val KEY_ZUNE_EFFECT_ENABLED = "zune_effect_enabled_v1"
         private const val KEY_ZUNE_EFFECT_LEVEL = "zune_effect_level_v1"
+        private const val KEY_VINYL_FILTER_CONFIG = "vinyl_filter_config_v1"
         private const val KEY_REPLAY_GAIN_MODE = "replay_gain_mode_v1"
         private const val KEY_AUTO_EQ_PER_DEVICE_ENABLED = "auto_eq_per_device_enabled_v1"
         private const val KEY_MIGRATED_SMART_MOBILE_ABR_V1 = "migrated_smart_mobile_abr_v1"
+        private const val KEY_PREDICTIVE_RADIO_CACHE_ENABLED = "predictive_radio_cache_enabled_v1"
+        private const val KEY_PREDICTIVE_CACHE_WIFI_ONLY = "predictive_cache_wifi_only_v1"
+        private const val KEY_PREDICTIVE_QUEUE_LOOKAHEAD = "predictive_queue_lookahead_v1"
+        private const val KEY_PREDICTIVE_LYRICS_PREFETCH = "predictive_lyrics_prefetch_v1"
     }
 
     @Synchronized
@@ -90,6 +100,10 @@ class PlaybackSettingsStorage(context: Context) {
         val notificationPlayerEnabled = prefs.getBoolean(KEY_NOTIFICATION_PLAYER_ENABLED, true)
         val lockScreenInfoEnabled = prefs.getBoolean(KEY_LOCK_SCREEN_INFO_ENABLED, true)
         val keepScreenOnNowPlaying = prefs.getBoolean(KEY_KEEP_SCREEN_ON_NOW_PLAYING, false)
+        val keepScreenOnDockMode = prefs.getBoolean(KEY_KEEP_SCREEN_ON_DOCK_MODE, true)
+        val tabletPersistentNowPlayingPaneEnabled = prefs.getBoolean(KEY_TABLET_PERSISTENT_NP_PANE, true)
+        val widgetShowAudioModeBadge = prefs.getBoolean(KEY_WIDGET_SHOW_AUDIO_BADGE, true)
+        val widgetShowCarModeAction = prefs.getBoolean(KEY_WIDGET_SHOW_CAR_MODE, true)
         val watchControlEnabled = prefs.getBoolean(KEY_WATCH_CONTROL_ENABLED, true)
         val bitPerfectStreamingEnabled = prefs.getBoolean(KEY_BIT_PERFECT_STREAMING_ENABLED, false)
         val adaptiveAudioStreamingEnabled = prefs.getBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, true)
@@ -133,7 +147,13 @@ class PlaybackSettingsStorage(context: Context) {
         } else {
             0
         }
-        val parametricEq = if (zuneEffectLevel > 0 && rawParametricEq.enabled) {
+        val rawVinylFilter = VinylFilterConfig.deserialize(prefs.getString(KEY_VINYL_FILTER_CONFIG, null))
+        val vinylFilter = if ((bitPerfectStreamingEnabled || zuneEffectLevel > 0) && rawVinylFilter.enabled) {
+            rawVinylFilter.copy(enabled = false)
+        } else {
+            rawVinylFilter
+        }
+        val parametricEq = if ((bitPerfectStreamingEnabled || zuneEffectLevel > 0 || vinylFilter.enabled) && rawParametricEq.enabled) {
             rawParametricEq.copy(enabled = false)
         } else {
             rawParametricEq
@@ -143,6 +163,10 @@ class PlaybackSettingsStorage(context: Context) {
             prefs.getString(KEY_REPLAY_GAIN_MODE, ReplayGainMode.TRACK.id)
         )
         val autoEqPerDeviceEnabled = prefs.getBoolean(KEY_AUTO_EQ_PER_DEVICE_ENABLED, false)
+        val predictiveRadioCacheEnabled = prefs.getBoolean(KEY_PREDICTIVE_RADIO_CACHE_ENABLED, true)
+        val predictiveCacheWifiOnly = prefs.getBoolean(KEY_PREDICTIVE_CACHE_WIFI_ONLY, true)
+        val predictiveQueueLookaheadTracks = prefs.getInt(KEY_PREDICTIVE_QUEUE_LOOKAHEAD, 6).coerceIn(3, 10)
+        val predictiveLyricsPrefetchEnabled = prefs.getBoolean(KEY_PREDICTIVE_LYRICS_PREFETCH, true)
 
         return PlaybackSettings(
             crossfadeEnabled = crossfadeEnabled,
@@ -159,6 +183,10 @@ class PlaybackSettingsStorage(context: Context) {
             notificationPlayerEnabled = notificationPlayerEnabled,
             lockScreenInfoEnabled = lockScreenInfoEnabled,
             keepScreenOnNowPlaying = keepScreenOnNowPlaying,
+            keepScreenOnDockMode = keepScreenOnDockMode,
+            tabletPersistentNowPlayingPaneEnabled = tabletPersistentNowPlayingPaneEnabled,
+            widgetShowAudioModeBadge = widgetShowAudioModeBadge,
+            widgetShowCarModeAction = widgetShowCarModeAction,
             watchControlEnabled = watchControlEnabled,
             bitPerfectStreamingEnabled = bitPerfectStreamingEnabled,
             adaptiveAudioStreamingEnabled = adaptiveAudioStreamingEnabled,
@@ -179,8 +207,13 @@ class PlaybackSettingsStorage(context: Context) {
             installedSkinPackIds = installedPackIds,
             parametricEq = parametricEq,
             zuneEffectLevel = zuneEffectLevel,
+            vinylFilter = vinylFilter,
             replayGainMode = replayGainMode,
-            autoEqPerDeviceEnabled = autoEqPerDeviceEnabled
+            autoEqPerDeviceEnabled = autoEqPerDeviceEnabled,
+            predictiveRadioCacheEnabled = predictiveRadioCacheEnabled,
+            predictiveCacheWifiOnly = predictiveCacheWifiOnly,
+            predictiveQueueLookaheadTracks = predictiveQueueLookaheadTracks,
+            predictiveLyricsPrefetchEnabled = predictiveLyricsPrefetchEnabled
         )
     }
 
@@ -201,6 +234,10 @@ class PlaybackSettingsStorage(context: Context) {
             .putBoolean(KEY_NOTIFICATION_PLAYER_ENABLED, settings.notificationPlayerEnabled)
             .putBoolean(KEY_LOCK_SCREEN_INFO_ENABLED, settings.lockScreenInfoEnabled)
             .putBoolean(KEY_KEEP_SCREEN_ON_NOW_PLAYING, settings.keepScreenOnNowPlaying)
+            .putBoolean(KEY_KEEP_SCREEN_ON_DOCK_MODE, settings.keepScreenOnDockMode)
+            .putBoolean(KEY_TABLET_PERSISTENT_NP_PANE, settings.tabletPersistentNowPlayingPaneEnabled)
+            .putBoolean(KEY_WIDGET_SHOW_AUDIO_BADGE, settings.widgetShowAudioModeBadge)
+            .putBoolean(KEY_WIDGET_SHOW_CAR_MODE, settings.widgetShowCarModeAction)
             .putBoolean(KEY_WATCH_CONTROL_ENABLED, settings.watchControlEnabled)
             .putBoolean(KEY_BIT_PERFECT_STREAMING_ENABLED, settings.bitPerfectStreamingEnabled)
             .putBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, settings.adaptiveAudioStreamingEnabled)
@@ -220,8 +257,13 @@ class PlaybackSettingsStorage(context: Context) {
             .putString(KEY_PARAMETRIC_EQ_CONFIG, settings.parametricEq.serialize())
             .putInt(KEY_ZUNE_EFFECT_LEVEL, settings.zuneEffectLevel.coerceIn(0, 2))
             .putBoolean(KEY_ZUNE_EFFECT_ENABLED, settings.zuneEffectLevel > 0)
+            .putString(KEY_VINYL_FILTER_CONFIG, settings.vinylFilter.serialize())
             .putString(KEY_REPLAY_GAIN_MODE, settings.replayGainMode.id)
             .putBoolean(KEY_AUTO_EQ_PER_DEVICE_ENABLED, settings.autoEqPerDeviceEnabled)
+            .putBoolean(KEY_PREDICTIVE_RADIO_CACHE_ENABLED, settings.predictiveRadioCacheEnabled)
+            .putBoolean(KEY_PREDICTIVE_CACHE_WIFI_ONLY, settings.predictiveCacheWifiOnly)
+            .putInt(KEY_PREDICTIVE_QUEUE_LOOKAHEAD, settings.predictiveQueueLookaheadTracks.coerceIn(3, 10))
+            .putBoolean(KEY_PREDICTIVE_LYRICS_PREFETCH, settings.predictiveLyricsPrefetchEnabled)
             .apply()
     }
 

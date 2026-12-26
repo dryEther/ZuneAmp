@@ -69,10 +69,26 @@ data class ZuneAdaptiveLayoutInfo(
     val useNavigationRail: Boolean,
     val useTwoPaneListDetail: Boolean,
     val useWidescreenNowPlaying: Boolean,
+    val usePersistentNowPlayingPane: Boolean,
+    val persistentSidePaneWidthDp: Float,
     val listPaneWeight: Float,
     val detailPaneWeight: Float,
     val recommendedGridColumns: Int
 ) {
+    /**
+     * Determines whether the persistent tablet Now Playing side pane should be rendered alongside
+     * the main browse content. Automatically yields whenever full-screen Now Playing or a
+     * two-pane detail screen is open so the viewport stays balanced and uncluttered.
+     */
+    fun shouldShowPersistentNowPlayingPane(
+        isNowPlayingExpanded: Boolean,
+        isTwoPaneListDetailVisible: Boolean,
+        settingEnabled: Boolean
+    ): Boolean = usePersistentNowPlayingPane &&
+        settingEnabled &&
+        !isNowPlayingExpanded &&
+        !isTwoPaneListDetailVisible
+
     companion object {
         fun fromDimensionsDp(widthDp: Float, heightDp: Float): ZuneAdaptiveLayoutInfo {
             val widthClass = when {
@@ -84,6 +100,12 @@ data class ZuneAdaptiveLayoutInfo(
             val useNavigationRail = widthDp >= 840f
             val useTwoPaneListDetail = widthDp >= 720f || (isLandscape && widthDp >= 640f)
             val useWidescreenNowPlaying = (isLandscape && widthDp >= 520f) || widthDp >= 720f
+            val usePersistentNowPlayingPane = widthDp >= 840f
+            val persistentSidePaneWidthDp = when {
+                widthDp >= 1120f -> 348f
+                widthDp >= 960f -> 320f
+                else -> 296f
+            }
             val listWeight = if (widthDp >= 1000f) 0.42f else 0.45f
             val gridColumns = when {
                 widthDp >= 1100f -> 4
@@ -95,6 +117,8 @@ data class ZuneAdaptiveLayoutInfo(
                 useNavigationRail = useNavigationRail,
                 useTwoPaneListDetail = useTwoPaneListDetail,
                 useWidescreenNowPlaying = useWidescreenNowPlaying,
+                usePersistentNowPlayingPane = usePersistentNowPlayingPane,
+                persistentSidePaneWidthDp = persistentSidePaneWidthDp,
                 listPaneWeight = listWeight,
                 detailPaneWeight = 1f - listWeight,
                 recommendedGridColumns = gridColumns
@@ -103,6 +127,24 @@ data class ZuneAdaptiveLayoutInfo(
 
         fun fromConstraints(maxWidth: Dp, maxHeight: Dp): ZuneAdaptiveLayoutInfo =
             fromDimensionsDp(maxWidth.value, maxHeight.value)
+    }
+}
+
+/**
+ * Pure policy determining when the display should remain awake (via `FLAG_KEEP_SCREEN_ON` and
+ * `View.keepScreenOn`) across Portrait Now Playing, horizontal Dock Mode, Car Mode, and Video Mode.
+ */
+object DockDisplayWakeLockPolicy {
+    fun shouldKeepDisplayAwake(
+        keepScreenOnNowPlaying: Boolean,
+        keepScreenOnDockMode: Boolean,
+        isCarModeActive: Boolean,
+        isDockLayout: Boolean,
+        isVideoModeActive: Boolean
+    ): Boolean {
+        return keepScreenOnNowPlaying ||
+            isVideoModeActive ||
+            (keepScreenOnDockMode && (isCarModeActive || isDockLayout))
     }
 }
 
@@ -174,7 +216,7 @@ fun ZuneAdaptiveNavigationRail(
                         shape = RoundedCornerShape(14.dp)
                     )
                     .clickable { onSelectSection(section) }
-                    .padding(vertical = 10.dp, horizontal = 4.dp)
+                    .padding(vertical = 12.dp, horizontal = 4.dp)
                     .testTag("nav_rail_item_${section.name.lowercase()}"),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)

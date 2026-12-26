@@ -84,6 +84,7 @@ fun AutoEqPerDeviceCard(
     val activeProfileSummary = remember(
         settings.parametricEq,
         settings.zuneEffectLevel,
+        settings.vinylFilter,
         settings.replayGainMode,
         settings.bitPerfectStreamingEnabled
     ) {

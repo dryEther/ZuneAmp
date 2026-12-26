@@ -20,9 +20,13 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
-# Preserve Android MediaService & BroadcastReceiver components
+# Preserve Android MediaService, ContentProvider & BroadcastReceiver components
 -keep class com.example.data.player.ZuneMediaSessionService { *; }
 -keep class com.example.data.player.MediaNotificationActionReceiver { *; }
+-keep class com.example.data.player.MediaArtworkProxyProvider { *; }
+-keep class com.example.data.player.MediaBrowserCallerValidator { *; }
+-keep class com.example.data.player.AndroidAutoBrowseTree { *; }
+-keep class com.example.data.player.SystemMediaSessionController { *; }
 
 # Suppress harmless optional platform warnings from OkHttp / Conscrypt
 -dontwarn okhttp3.internal.platform.**

@@ -39,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
@@ -127,7 +129,7 @@ import androidx.compose.runtime.withFrameNanos
 import com.example.ui.animation.BindZunePivotHaptics
 import com.example.ui.animation.LocalZuneHorizontalContentRegistry
 import com.example.ui.animation.LocalZunePivotPageIndex
-import com.example.ui.animation.LocalZunePivotPageOffset
+import com.example.ui.animation.LocalZunePivotPageOffsetProvider
 import com.example.ui.animation.ZuneHorizontalContentRegistry
 import com.example.ui.animation.ZuneHorizontalGestureIntent
 import com.example.ui.animation.ZunePivotHapticEvent
@@ -173,6 +175,7 @@ private fun ZunePanoramicHeader(
     sections: List<PivotSection>,
     onTitleClick: (Int) -> Unit,
     isDuneSkin: Boolean = false,
+    onMultiTabScrubStateChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val headerTextStyle = MaterialTheme.typography.displayLarge.copy(
@@ -195,7 +198,11 @@ private fun ZunePanoramicHeader(
         modifier = modifier
             .fillMaxWidth()
             .clipToBounds()
-            .zuneHeaderHorizontalDrag(pagerState = pagerState, maxPagesPerFlick = 2)
+            .zuneHeaderHorizontalDrag(
+                pagerState = pagerState,
+                maxPagesPerFlick = sections.size.coerceAtLeast(2),
+                onMultiTabScrubStateChanged = onMultiTabScrubStateChanged
+            )
     ) {
         // DuneAmp Imperial Ornithopter Avionics HUD & Desert Topography Backdrop inside Header
         if (isDuneSkin) {
@@ -440,14 +447,20 @@ private fun ZunePanoramicParallaxHorizon(
     pagerState: PagerState,
     sectionCount: Int,
     activeGestureIntent: ZuneHorizontalGestureIntent,
+    isMultiTabScrubbing: Boolean = false,
     isDuneSkin: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val safeCount = sectionCount.coerceAtLeast(1)
+    val barHeight = when {
+        isMultiTabScrubbing -> if (isDuneSkin) 6.dp else 5.dp
+        isDuneSkin -> 4.dp
+        else -> 3.dp
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (isDuneSkin) 4.dp else 3.dp)
+            .height(barHeight)
             .padding(horizontal = 20.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -457,19 +470,44 @@ private fun ZunePanoramicParallaxHorizon(
 
             // Subtle base track
             drawRoundRect(
-                color = if (isDuneSkin) DuneSpiceOrange.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                color = when {
+                    isDuneSkin -> DuneSpiceOrange.copy(alpha = if (isMultiTabScrubbing) 0.30f else 0.18f)
+                    isMultiTabScrubbing -> Color.White.copy(alpha = 0.14f)
+                    else -> Color.White.copy(alpha = 0.06f)
+                },
                 cornerRadius = CornerRadius(4f, 4f)
             )
+
+            // Subtle discrete tab stop notches so users visually sense every tab during a single-swipe scrub
+            if (safeCount > 1 && isMultiTabScrubbing) {
+                val dotRadius = (size.height * 0.34f).coerceAtLeast(1.8f)
+                val activeRounded = continuousPage.roundToInt().coerceIn(0, safeCount - 1)
+                for (i in 0 until safeCount) {
+                    val stopX = (i.toFloat() / (safeCount - 1).toFloat()) * size.width
+                    val isCurrentStop = i == activeRounded
+                    drawCircle(
+                        color = when {
+                            isCurrentStop && isDuneSkin -> DunePoisonBlue
+                            isCurrentStop -> ZuneWhite
+                            else -> Color.White.copy(alpha = 0.32f)
+                        },
+                        radius = if (isCurrentStop) dotRadius * 1.35f else dotRadius,
+                        center = Offset(stopX.coerceIn(dotRadius, size.width - dotRadius), size.height / 2f)
+                    )
+                }
+            }
 
             // Active panoramic indicator thumb with parallax stretch during swipe
             val offsetMag = pagerState.currentPageOffsetFraction.absoluteValue
             val segmentWidth = (size.width / safeCount.toFloat()).coerceAtLeast(24f)
-            val stretchedWidth = (segmentWidth * (1f + offsetMag * 0.65f)).coerceAtMost(size.width)
+            val stretchedWidth = (segmentWidth * (1f + offsetMag * (if (isMultiTabScrubbing) 0.35f else 0.65f)))
+                .coerceAtMost(size.width)
             val maxStart = (size.width - stretchedWidth).coerceAtLeast(0f)
             val startX = (progress * maxStart).coerceIn(0f, maxStart)
 
             val indicatorColors = when {
                 isDuneSkin -> listOf(DuneSpiceOrange, DuneErgSandstone, DunePoisonBlue)
+                isMultiTabScrubbing -> listOf(ZuneCyan, ZunePink, ZuneOrange)
                 activeGestureIntent == ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL -> listOf(PlexGold, ZuneOrange)
                 else -> listOf(ZunePink, ZuneOrange)
             }
@@ -574,8 +612,19 @@ fun resolveZunePivotPageLifecycleState(
     currentPageOffsetFraction: Float = 0f,
     isScrollInProgress: Boolean = false,
     prewarmedPages: Set<Int> = emptySet(),
-    windowRadius: Int = 1
+    windowRadius: Int = 1,
+    isFastScrubbing: Boolean = false
 ): ZunePivotPageLifecycleState {
+    // During fast multi-tab scrubbing or rapid flights across unwarmed heavy lists, keep already-mounted
+    // pages stable and defer inflating brand-new heavy pages until the pager settles so 3D motion stays 60/120fps.
+    if (isFastScrubbing) {
+        return when {
+            page == settledPage -> ZunePivotPageLifecycleState.ACTIVE
+            prewarmedPages.contains(page) -> ZunePivotPageLifecycleState.ADJACENT_PREWARMED
+            else -> ZunePivotPageLifecycleState.DEFERRED_PREWARM
+        }
+    }
+
     if (page == currentPage || page == settledPage || page == targetPage) {
         return ZunePivotPageLifecycleState.ACTIVE
     }
@@ -617,7 +666,8 @@ fun computeZunePivotVirtualWindow(
     currentPageOffsetFraction: Float = 0f,
     isScrollInProgress: Boolean = false,
     prewarmedPages: Set<Int> = emptySet(),
-    windowRadius: Int = 1
+    windowRadius: Int = 1,
+    isFastScrubbing: Boolean = false
 ): ZunePivotVirtualWindowSnapshot {
     val safeCount = pageCount.coerceAtLeast(1)
     val clampedCurrent = currentPage.coerceIn(0, safeCount - 1)
@@ -638,7 +688,8 @@ fun computeZunePivotVirtualWindow(
             currentPageOffsetFraction = currentPageOffsetFraction,
             isScrollInProgress = isScrollInProgress,
             prewarmedPages = prewarmedPages,
-            windowRadius = windowRadius
+            windowRadius = windowRadius,
+            isFastScrubbing = isFastScrubbing
         )
     }
 
@@ -675,6 +726,9 @@ fun ZuneSwipeablePivot(
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     onOpenPlaybackSettings: (() -> Unit)? = null,
     onToggleSkinMode: (() -> Unit)? = null,
+    isOfflineMode: Boolean = false,
+    offlineTrackCount: Int = 0,
+    onToggleOfflineMode: (() -> Unit)? = null,
     headerModifier: Modifier = Modifier,
     windowRadius: Int = 1,
     pageContent: @Composable (PivotSection) -> Unit
@@ -684,6 +738,9 @@ fun ZuneSwipeablePivot(
     val saveableStateHolder = rememberSaveableStateHolder()
     val horizontalContentRegistry = remember { ZuneHorizontalContentRegistry() }
     var activeGestureIntent by remember { mutableStateOf(ZuneHorizontalGestureIntent.UNDECIDED) }
+    var isHeaderMultiTabScrubbing by remember { mutableStateOf(false) }
+    var isMainMultiTabScrubbing by remember { mutableStateOf(false) }
+    val isMultiTabScrubbing = isHeaderMultiTabScrubbing || isMainMultiTabScrubbing
 
     // Bind subtle tactile haptic feedback for swipe threshold ticks and pivot settled confirmation
     BindZunePivotHaptics(
@@ -701,18 +758,20 @@ fun ZuneSwipeablePivot(
     // have been pre-rendered in the background after the active page settles.
     var prewarmedNeighborPages by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
-    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, sections.size, windowRadius) {
+    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, isMultiTabScrubbing, sections.size, windowRadius) {
         val settled = pagerState.settledPage.coerceIn(0, (sections.size - 1).coerceAtLeast(0))
         // Immediately evict any previously prewarmed pages that fell outside the active window
-        val retained = prewarmedNeighborPages.filterTo( LinkedHashSet() ) { page ->
+        val retained = prewarmedNeighborPages.filterTo(LinkedHashSet()) { page ->
             (page - settled).absoluteValue in 1..windowRadius
         }
         if (retained.size != prewarmedNeighborPages.size) {
             prewarmedNeighborPages = retained
         }
 
-        // Only pre-render missing adjacent tabs when the pager is idle after settling
-        if (!pagerState.isScrollInProgress) {
+        // Only pre-render missing adjacent tabs when the pager is completely idle after settling
+        if (!pagerState.isScrollInProgress && !isMultiTabScrubbing) {
+            // Give the settled page a brief idle frame to render smoothly before warming neighbors
+            withFrameNanos { }
             for (distance in 1..windowRadius) {
                 val nextNeighbor = settled + distance
                 if (nextNeighbor in sections.indices && !prewarmedNeighborPages.contains(nextNeighbor)) {
@@ -728,17 +787,22 @@ fun ZuneSwipeablePivot(
         }
     }
 
+    // Read ONLY discrete page states (never per-frame currentPageOffsetFraction!) so HorizontalPager
+    // and its slots do not recompose at 60–120Hz while the user swipes.
     val virtualWindow by remember(sections.size, windowRadius) {
         derivedStateOf {
+            val isFlyingAcrossTabs = isMultiTabScrubbing ||
+                (pagerState.isScrollInProgress && (pagerState.currentPage - pagerState.settledPage).absoluteValue >= 2)
             computeZunePivotVirtualWindow(
                 pageCount = sections.size,
                 currentPage = pagerState.currentPage,
                 settledPage = pagerState.settledPage,
                 targetPage = pagerState.targetPage,
-                currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                currentPageOffsetFraction = 0f,
                 isScrollInProgress = pagerState.isScrollInProgress,
                 prewarmedPages = prewarmedNeighborPages,
-                windowRadius = windowRadius
+                windowRadius = windowRadius,
+                isFastScrubbing = isFlyingAcrossTabs
             )
         }
     }
@@ -842,82 +906,144 @@ fun ZuneSwipeablePivot(
                         )
                     }
 
-                    val badgeShape = if (isDuneSkin) {
-                        CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp)
-                    } else {
-                        RoundedCornerShape(8.dp)
-                    }
-                    Surface(
-                        color = if (isDuneSkin) Color(0xFF211209) else ZuneSurfaceHighlight.copy(alpha = 0.6f),
-                        shape = badgeShape,
-                        modifier = Modifier
-                            .clip(badgeShape)
-                            .then(
-                                if (isDuneSkin) {
-                                    Modifier.border(
-                                        width = 1.dp,
-                                        brush = Brush.horizontalGradient(listOf(DuneSpiceOrange, DunePoisonBlue)),
-                                        shape = badgeShape
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .clickable(enabled = onOpenPlaybackSettings != null) {
-                                hapticController.performHeaderTap()
-                                onOpenPlaybackSettings?.invoke()
-                            }
-                            .testTag("pivot_playback_settings_badge")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(if (isDuneSkin) CutCornerShape(2.dp) else CircleShape)
-                                    .background(
-                                        when {
-                                            isDuneSkin -> DunePoisonBlue
-                                            playbackSettings.selectedAtmosphere != AtmosphereType.NONE -> ZunePink
-                                            else -> PlexGold
-                                        }
-                                    )
+                        if (onToggleOfflineMode != null) {
+                            val offlineAccent = if (isDuneSkin) DuneSpiceOrange else Color(0xFFFFB300)
+                            val onlineTint = if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.85f) else ZuneTextSecondary
+                            val iconBgColor by animateColorAsState(
+                                targetValue = if (isOfflineMode) offlineAccent.copy(alpha = 0.22f) else Color.Transparent,
+                                animationSpec = tween(220),
+                                label = "offline_mode_bg"
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            val badgeLabel = buildString {
-                                if (playbackSettings.bitPerfectStreamingEnabled) {
-                                    append(if (isDuneSkin) "HOLTZMAN PURE" else "BIT-PERFECT")
-                                } else if (playbackSettings.selectedAtmosphere != AtmosphereType.NONE) {
-                                    append(playbackSettings.selectedAtmosphere.tag.uppercase())
-                                    if (playbackSettings.crossfadeEnabled) {
-                                        append(" • ${playbackSettings.crossfadeDurationSeconds}S")
-                                    }
-                                } else if (playbackSettings.crossfadeEnabled) {
-                                    append("XFADE ${playbackSettings.crossfadeDurationSeconds}S")
-                                } else {
-                                    append(if (isDuneSkin) "SPICE STREAM" else "DIRECT PLAY")
+                            val iconTintColor by animateColorAsState(
+                                targetValue = if (isOfflineMode) offlineAccent else onlineTint,
+                                animationSpec = tween(220),
+                                label = "offline_mode_tint"
+                            )
+                            val offlineCd = androidx.compose.ui.res.stringResource(
+                                if (isOfflineMode) com.example.R.string.offline_mode_icon_cd_offline
+                                else com.example.R.string.offline_mode_icon_cd_online
+                            )
+                            IconButton(
+                                onClick = {
+                                    hapticController.performHeaderTap()
+                                    onToggleOfflineMode()
+                                },
+                                modifier = Modifier.testTag("pivot_offline_mode_toggle_button")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(iconBgColor)
+                                        .then(
+                                            if (isOfflineMode) {
+                                                Modifier.border(
+                                                    width = 1.dp,
+                                                    color = offlineAccent.copy(alpha = 0.85f),
+                                                    shape = CircleShape
+                                                )
+                                            } else {
+                                                Modifier.border(
+                                                    width = 1.dp,
+                                                    color = ZuneSurfaceHighlight.copy(alpha = 0.7f),
+                                                    shape = CircleShape
+                                                )
+                                            }
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = if (isOfflineMode) Icons.Default.CloudOff else Icons.Default.CloudDone,
+                                        contentDescription = offlineCd,
+                                        tint = iconTintColor,
+                                        modifier = Modifier.size(17.dp)
+                                    )
                                 }
                             }
-                            Text(
-                                text = badgeLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
-                                color = if (isDuneSkin) DunePoisonBlue else PlexGold,
-                                fontSize = 9.sp,
-                                letterSpacing = 1.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        }
+
+                        val badgeShape = if (isDuneSkin) {
+                            CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp)
+                        } else {
+                            RoundedCornerShape(8.dp)
+                        }
+                        Surface(
+                            color = if (isDuneSkin) Color(0xFF211209) else ZuneSurfaceHighlight.copy(alpha = 0.6f),
+                            shape = badgeShape,
+                            modifier = Modifier
+                                .clip(badgeShape)
+                                .then(
+                                    if (isDuneSkin) {
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            brush = Brush.horizontalGradient(listOf(DuneSpiceOrange, DunePoisonBlue)),
+                                            shape = badgeShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable(enabled = onOpenPlaybackSettings != null) {
+                                    hapticController.performHeaderTap()
+                                    onOpenPlaybackSettings?.invoke()
+                                }
+                                .testTag("pivot_playback_settings_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(if (isDuneSkin) CutCornerShape(2.dp) else CircleShape)
+                                        .background(
+                                            when {
+                                                isDuneSkin -> DunePoisonBlue
+                                                playbackSettings.selectedAtmosphere != AtmosphereType.NONE -> ZunePink
+                                                else -> PlexGold
+                                            }
+                                        )
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                val badgeLabel = buildString {
+                                    if (playbackSettings.bitPerfectStreamingEnabled) {
+                                        append(if (isDuneSkin) "HOLTZMAN PURE" else "BIT-PERFECT")
+                                    } else if (playbackSettings.selectedAtmosphere != AtmosphereType.NONE) {
+                                        append(playbackSettings.selectedAtmosphere.tag.uppercase())
+                                        if (playbackSettings.crossfadeEnabled) {
+                                            append(" • ${playbackSettings.crossfadeDurationSeconds}S")
+                                        }
+                                    } else if (playbackSettings.crossfadeEnabled) {
+                                        append("XFADE ${playbackSettings.crossfadeDurationSeconds}S")
+                                    } else {
+                                        append(if (isDuneSkin) "SPICE STREAM" else "DIRECT PLAY")
+                                    }
+                                }
+                                Text(
+                                    text = badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                                    color = if (isDuneSkin) DunePoisonBlue else PlexGold,
+                                    fontSize = 9.sp,
+                                    letterSpacing = 1.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
 
-                // Horizontal Panoramic Section Titles with Parallax Tracking, Bleed & Direct Drag
+                // Horizontal Panoramic Section Titles with Parallax Tracking, Bleed & Continuous Multi-Tab Scrub
                 ZunePanoramicHeader(
                     pagerState = pagerState,
                     sections = sections,
                     isDuneSkin = isDuneSkin,
+                    onMultiTabScrubStateChanged = { scrubbing -> isHeaderMultiTabScrubbing = scrubbing },
                     onTitleClick = { targetIndex ->
                         if (targetIndex != pagerState.currentPage) {
                             hapticController.performHeaderTap(targetIndex)
@@ -926,7 +1052,7 @@ fun ZuneSwipeablePivot(
                             pagerState.animateScrollToPage(
                                 page = targetIndex,
                                 animationSpec = spring(
-                                    dampingRatio = 0.86f,
+                                    dampingRatio = 0.88f,
                                     stiffness = Spring.StiffnessMedium
                                 )
                             )
@@ -934,11 +1060,12 @@ fun ZuneSwipeablePivot(
                     }
                 )
 
-                // Continuous Zune Panoramic Parallax Horizon Progress Track
+                // Continuous Zune Panoramic Parallax Horizon Progress Track with Multi-Tab Scrub Stops
                 ZunePanoramicParallaxHorizon(
                     pagerState = pagerState,
                     sectionCount = sections.size,
                     activeGestureIntent = activeGestureIntent,
+                    isMultiTabScrubbing = isMultiTabScrubbing,
                     isDuneSkin = isDuneSkin
                 )
             }
@@ -946,11 +1073,10 @@ fun ZuneSwipeablePivot(
             // Custom Zune momentum-based snapping fling behavior
             val zuneFlingBehavior = rememberZunePivotFlingBehavior(pagerState = pagerState, maxPagesPerFlick = 2)
 
-            // Windowed Virtualized Horizontal Pager:
-            // - Renders the active tab immediately (ZunePivotPageLifecycleState.ACTIVE)
-            // - Pre-renders adjacent tabs in the background on sequential idle frames (ADJACENT_PREWARMED)
-            // - Unmounts distant tabs outside [settledPage - windowRadius, settledPage + windowRadius] (VIRTUALIZED_OUT)
-            //   while preserving their scroll & filter state via SaveableStateHolder.
+            // Windowed Virtualized Horizontal Pager with GPU-only 3D Back-to-Front Card Depth Swing:
+            // - Zero per-frame recomposition via draw-phase LocalZunePivotPageOffsetProvider
+            // - Deferred heavy-list hydration during rapid/multi-tab scrubs with instant Zune preview shell
+            // - Idle-frame background prewarm of immediate neighbors for instant 1-tab swipes
             HorizontalPager(
                 state = pagerState,
                 flingBehavior = zuneFlingBehavior,
@@ -962,18 +1088,18 @@ fun ZuneSwipeablePivot(
                     .weight(1f)
                     .zuneDirectionalPagerInterceptor(
                         pagerState = pagerState,
-                        maxPagesPerFlick = 2,
-                        onGestureIntentChanged = { intent -> activeGestureIntent = intent }
+                        maxPagesPerFlick = sections.size.coerceAtLeast(2),
+                        onGestureIntentChanged = { intent -> activeGestureIntent = intent },
+                        onMultiTabScrubStateChanged = { scrubbing -> isMainMultiTabScrubbing = scrubbing }
                     )
                     .testTag("pivot_horizontal_pager")
             ) { page ->
                 val section = sections[page]
                 val lifecycleState = virtualWindow.stateForPage(page)
                 val shouldRenderContent = virtualWindow.shouldComposePageContent(page)
-                val pageOffset by remember(page) {
-                    derivedStateOf {
-                        (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                    }
+                // Stable lambda read ONLY inside Modifier.graphicsLayer so child composables NEVER recompose per frame!
+                val pageOffsetProvider = remember(page, pagerState) {
+                    { (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction }
                 }
 
                 Box(
@@ -992,7 +1118,7 @@ fun ZuneSwipeablePivot(
                                 CompositionLocalProvider(
                                     LocalZunePivotPageLifecycleState provides lifecycleState,
                                     LocalZunePivotPageIndex provides page,
-                                    LocalZunePivotPageOffset provides pageOffset
+                                    LocalZunePivotPageOffsetProvider provides pageOffsetProvider
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1004,14 +1130,83 @@ fun ZuneSwipeablePivot(
                                 }
                             }
                         } else {
-                            Box(
+                            ZuneDeferredTabPreviewShell(
+                                section = section,
+                                isDuneSkin = isDuneSkin,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(ZuneDarkBackground)
                                     .testTag("pivot_virtualized_placeholder_${section.name.lowercase()}")
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Ultra-lightweight (< 0.15ms) Zune Metro transition card rendered for unwarmed tabs while the user
+ * glides rapidly across all tabs in 3D. Eliminates heavy LazyColumn/Coil frame drops mid-flight,
+ * then hands off cleanly to the hydrated tab the instant the pager settles.
+ */
+@Composable
+private fun ZuneDeferredTabPreviewShell(
+    section: PivotSection,
+    isDuneSkin: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val barColor = if (isDuneSkin) DuneErgSandstone.copy(alpha = 0.06f) else ZuneSurfaceHighlight.copy(alpha = 0.35f)
+    val barSubtle = if (isDuneSkin) DuneSpiceOrange.copy(alpha = 0.04f) else ZuneSurface.copy(alpha = 0.55f)
+    Column(
+        modifier = modifier
+            .background(ZuneDarkBackground)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = section.subtitle.lowercase(Locale.ROOT),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.45f) else ZuneTextTertiary.copy(alpha = 0.55f),
+            letterSpacing = 1.4.sp
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.72f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(barColor)
+        )
+        repeat(4) { idx ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(if (isDuneSkin) 4.dp else 8.dp))
+                        .background(barSubtle)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (idx % 2 == 0) 0.62f else 0.48f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(barColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.34f)
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(barSubtle)
+                    )
                 }
             }
         }

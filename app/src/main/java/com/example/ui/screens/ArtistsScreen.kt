@@ -358,6 +358,13 @@ private data class ArtistsCatalogSnapshot(
     val fullLetterHeaderIndicesAndLimits: Pair<Map<Char, Int>, Map<Char, Int>>
 )
 
+private fun foldArtistSearchDiacritics(input: String): String {
+    if (input.isEmpty()) return ""
+    return java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        .lowercase()
+}
+
 private fun buildArtistsCatalogSnapshot(
     artists: List<Artist>,
     searchQuery: String
@@ -365,9 +372,11 @@ private fun buildArtistsCatalogSnapshot(
     val base = if (searchQuery.isBlank()) {
         artists
     } else {
+        val foldedQuery = foldArtistSearchDiacritics(searchQuery.trim())
         artists.filter {
             it.name.contains(searchQuery, ignoreCase = true) ||
-                it.bio.contains(searchQuery, ignoreCase = true)
+                it.bio.contains(searchQuery, ignoreCase = true) ||
+                foldArtistSearchDiacritics(it.name).contains(foldedQuery)
         }
     }
     val filtered = base.sortedByZuneKey { it.name }
@@ -434,13 +443,27 @@ fun ArtistsScreen(
     artists: List<Artist>,
     albums: List<Album> = emptyList(),
     tracks: List<Track> = emptyList(),
+    searchQuery: String? = null,
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    isSearchingRemoteLibrary: Boolean = false,
     onArtistSelected: (Artist) -> Unit,
     onStartArtistRadio: ((Artist) -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    librarySourceFilter: com.example.model.LibrarySourceFilter = com.example.model.LibrarySourceFilter.ALL,
+    hasMultipleLibrarySources: Boolean = false,
+    onSelectLibrarySourceFilter: ((com.example.model.LibrarySourceFilter) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var localSearchQuery by rememberSaveable { mutableStateOf("") }
+    val activeSearchQuery = searchQuery ?: localSearchQuery
+    val updateSearchQuery: (String) -> Unit = { next ->
+        if (onSearchQueryChange != null) {
+            onSearchQueryChange(next)
+        } else {
+            localSearchQuery = next
+        }
+    }
     var isJumpGridVisible by remember { mutableStateOf(false) }
     var pendingJumpLetter by remember { mutableStateOf<Char?>(null) }
     var pendingJumpNonce by remember { mutableIntStateOf(0) }
@@ -453,25 +476,25 @@ fun ArtistsScreen(
     val maxAmbientParallaxPx = with(density) { 54.dp.toPx() }
 
     val isLargeCatalog = artists.size > 200 || albums.size > 300 || tracks.size > 300
-    val fullCacheKey = remember(artists.size, artists.firstOrNull()?.id, artists.lastOrNull()?.id, searchQuery) {
+    val fullCacheKey = remember(artists.size, artists.firstOrNull()?.id, artists.lastOrNull()?.id, activeSearchQuery) {
         ArtistsCatalogCacheKey(
             size = artists.size,
             firstId = artists.firstOrNull()?.id.orEmpty(),
             lastId = artists.lastOrNull()?.id.orEmpty(),
-            searchQuery = searchQuery
+            searchQuery = activeSearchQuery
         )
     }
 
     val initialSnapshot = remember(
         if (isLargeCatalog) artists.take(35) else artists,
-        searchQuery,
+        activeSearchQuery,
         isLargeCatalog,
         fullCacheKey
     ) {
         cachedArtistsSnapshotEntry?.takeIf { it.first == fullCacheKey }?.second
             ?: run {
                 val seedArtists = if (isLargeCatalog) artists.take(35) else artists
-                resolveOrBuildArtistsCatalogSnapshot(seedArtists, searchQuery)
+                resolveOrBuildArtistsCatalogSnapshot(seedArtists, activeSearchQuery)
             }
     }
 
@@ -479,7 +502,7 @@ fun ArtistsScreen(
         mutableStateOf(cachedArtistsSnapshotEntry?.takeIf { it.first == fullCacheKey }?.second)
     }
 
-    LaunchedEffect(artists, searchQuery, isLargeCatalog, fullCacheKey) {
+    LaunchedEffect(artists, activeSearchQuery, isLargeCatalog, fullCacheKey) {
         if (!isLargeCatalog) {
             asyncSnapshot = null
         } else {
@@ -488,7 +511,7 @@ fun ArtistsScreen(
                 asyncSnapshot = cached
             } else {
                 val full = withContext(Dispatchers.Default) {
-                    resolveOrBuildArtistsCatalogSnapshot(artists, searchQuery)
+                    resolveOrBuildArtistsCatalogSnapshot(artists, activeSearchQuery)
                 }
                 asyncSnapshot = full
             }
@@ -500,7 +523,7 @@ fun ArtistsScreen(
 
     val progressiveState = rememberProgressiveLazyListLimit(
         listState = listState,
-        totalCount = filteredArtists.size.coerceAtLeast(if (isLargeCatalog && searchQuery.isBlank()) artists.size else filteredArtists.size),
+        totalCount = filteredArtists.size.coerceAtLeast(if (isLargeCatalog && activeSearchQuery.isBlank()) artists.size else filteredArtists.size),
         initialLimit = 35,
         pageSize = 45,
         prefetchThreshold = 12
@@ -718,12 +741,31 @@ fun ArtistsScreen(
             }
 
             item(key = "artists_search") {
-                ZuneSearchBar(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    placeholder = "Search artists...",
-                    testTag = "artists_search_field"
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ZuneSearchBar(
+                        query = activeSearchQuery,
+                        onQueryChange = updateSearchQuery,
+                        placeholder = "Search all artists...",
+                        testTag = "artists_search_field"
+                    )
+                    if (isSearchingRemoteLibrary && activeSearchQuery.isNotBlank()) {
+                        Text(
+                            text = "Searching full Plex library...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp, vertical = 2.dp)
+                                .testTag("artists_remote_search_indicator")
+                        )
+                    }
+                    if (onSelectLibrarySourceFilter != null) {
+                        com.example.ui.components.LibrarySourceFilterBar(
+                            selectedFilter = librarySourceFilter,
+                            onSelectFilter = onSelectLibrarySourceFilter,
+                            visible = hasMultipleLibrarySources
+                        )
+                    }
+                }
             }
 
             groupedArtists.forEach { (letter, artistGroup) ->

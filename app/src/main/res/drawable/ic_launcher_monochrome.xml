@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!--
+      Material You themed monochrome layer (Android 13+):
+      100% transparent background with bold single-color 3-facet Zune 'Z' silhouette
+      centered inside the 46dp Material You optical zone so launchers tint cleanly
+      without rendering a solid square.
+    -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M31,31 L60.4,31 L53.2,41.2 L31,41.2 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M63.6,31 L77,31 L44.4,77 L31,77 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M54.8,66.8 L77,66.8 L77,77 L47.6,77 Z" />
+</vector>

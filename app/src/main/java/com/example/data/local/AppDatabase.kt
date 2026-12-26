@@ -20,13 +20,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackListeningHabitEntity::class,
         CachedPlaylistEntity::class,
         CachedPlaylistTrackEntity::class,
-        PendingPlaylistMutationEntity::class
+        PendingPlaylistMutationEntity::class,
+        LocalMusicFolderEntity::class,
+        TrackSonicProfileEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun plexDao(): PlexDao
+    abstract fun localLibraryDao(): LocalLibraryDao
 
     companion object {
         @Volatile
@@ -411,6 +414,54 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_playlist_mutations_createdAtMs` ON `pending_playlist_mutations` (`createdAtMs`)")
         }
 
+        private fun ensureV13LocalAndSonicTables(db: SupportSQLiteDatabase) {
+            migrateTablePreservingData(
+                db = db,
+                tableName = "local_music_folders",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `local_music_folders` (`treeUri` TEXT NOT NULL, `displayName` TEXT NOT NULL, `trackCount` INTEGER NOT NULL, `lastScannedAtMs` INTEGER NOT NULL, `isEnabled` INTEGER NOT NULL, `addedAtMs` INTEGER NOT NULL, PRIMARY KEY(`treeUri`))",
+                columns = listOf(
+                    ColSpec("treeUri", "TEXT", "''"),
+                    ColSpec("displayName", "TEXT", "'Music'"),
+                    ColSpec("trackCount", "INTEGER", "0"),
+                    ColSpec("lastScannedAtMs", "INTEGER", "0"),
+                    ColSpec("isEnabled", "INTEGER", "1"),
+                    ColSpec("addedAtMs", "INTEGER", "0")
+                )
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_music_folders_isEnabled` ON `local_music_folders` (`isEnabled`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_music_folders_lastScannedAtMs` ON `local_music_folders` (`lastScannedAtMs`)")
+
+            migrateTablePreservingData(
+                db = db,
+                tableName = "track_sonic_profiles",
+                createTableSql = "CREATE TABLE IF NOT EXISTS `track_sonic_profiles` (`sourceId` TEXT NOT NULL, `ratingKey` TEXT NOT NULL, `bpm` REAL NOT NULL, `bpmConfidence` REAL NOT NULL, `loudnessLufs` REAL NOT NULL, `replayGainDb` REAL NOT NULL, `truePeakLinear` REAL NOT NULL, `dynamicRangeDb` REAL NOT NULL, `energy` REAL NOT NULL, `spectralCentroidNorm` REAL NOT NULL, `spectralRolloffNorm` REAL NOT NULL, `spectralFlatness` REAL NOT NULL, `zeroCrossingRate` REAL NOT NULL, `chromaCsv` TEXT NOT NULL, `melTimbreCsv` TEXT NOT NULL, `origin` TEXT NOT NULL, `analyzerVersion` INTEGER NOT NULL, `fileSignature` TEXT NOT NULL, `analyzedAtMs` INTEGER NOT NULL, PRIMARY KEY(`sourceId`, `ratingKey`))",
+                columns = listOf(
+                    ColSpec("sourceId", "TEXT", "''"),
+                    ColSpec("ratingKey", "TEXT", "''"),
+                    ColSpec("bpm", "REAL", "0.0"),
+                    ColSpec("bpmConfidence", "REAL", "0.0"),
+                    ColSpec("loudnessLufs", "REAL", "-16.0"),
+                    ColSpec("replayGainDb", "REAL", "0.0"),
+                    ColSpec("truePeakLinear", "REAL", "0.0"),
+                    ColSpec("dynamicRangeDb", "REAL", "0.0"),
+                    ColSpec("energy", "REAL", "0.0"),
+                    ColSpec("spectralCentroidNorm", "REAL", "0.0"),
+                    ColSpec("spectralRolloffNorm", "REAL", "0.0"),
+                    ColSpec("spectralFlatness", "REAL", "0.0"),
+                    ColSpec("zeroCrossingRate", "REAL", "0.0"),
+                    ColSpec("chromaCsv", "TEXT", "''"),
+                    ColSpec("melTimbreCsv", "TEXT", "''"),
+                    ColSpec("origin", "TEXT", "'LOCAL_DSP'"),
+                    ColSpec("analyzerVersion", "INTEGER", "1"),
+                    ColSpec("fileSignature", "TEXT", "''"),
+                    ColSpec("analyzedAtMs", "INTEGER", "0")
+                )
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_sonic_profiles_sourceId` ON `track_sonic_profiles` (`sourceId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_sonic_profiles_analyzerVersion` ON `track_sonic_profiles` (`analyzerVersion`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_sonic_profiles_bpm` ON `track_sonic_profiles` (`bpm`)")
+        }
+
         val MIGRATION_10_11: Migration = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 ensureV12PlaylistTables(db)
@@ -429,14 +480,42 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13: Migration = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureV13LocalAndSonicTables(db)
+            }
+        }
+
+        val MIGRATION_10_13: Migration = object : Migration(10, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureV12PlaylistTables(db)
+                ensureV13LocalAndSonicTables(db)
+            }
+        }
+
+        val MIGRATION_11_13: Migration = object : Migration(11, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureV12PlaylistTables(db)
+                ensureV13LocalAndSonicTables(db)
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = ((1..9).map { startVer ->
-            object : Migration(startVer, 12) {
+            object : Migration(startVer, 13) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     ensureV10Schema(db)
                     ensureV12PlaylistTables(db)
+                    ensureV13LocalAndSonicTables(db)
                 }
             }
-        } + listOf(MIGRATION_10_11, MIGRATION_11_12, MIGRATION_10_12)).toTypedArray()
+        } + listOf(
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_10_12,
+            MIGRATION_12_13,
+            MIGRATION_10_13,
+            MIGRATION_11_13
+        )).toTypedArray()
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {

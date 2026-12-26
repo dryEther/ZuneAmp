@@ -75,6 +75,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -320,6 +321,50 @@ fun PlaybackSettingsSheet(
             }
 
             // =========================================================================
+            // 0A-0. SPECIAL AUDIO FILTERS (THE ZUNE EFFECT & VINYL WARMTH / CRACKLE)
+            // =========================================================================
+            SheetSectionHeader(
+                title = stringResource(com.example.R.string.special_audio_filters_header)
+            )
+            ZuneEffectSettingsCard(
+                level = settings.zuneEffectLevel,
+                isBitPerfectBypassed = isBitPerfectActive,
+                skinMode = settings.activeSkinMode,
+                onSelectLevel = { level ->
+                    onUpdateSettings(settings.withZuneEffectLevel(level))
+                }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            VinylWarmthSettingsCard(
+                config = settings.vinylFilter,
+                isBitPerfectBypassed = isBitPerfectActive,
+                isMidnightVinylAtmosphereActive = settings.selectedAtmosphere == AtmosphereType.MIDNIGHT_VINYL,
+                skinMode = settings.activeSkinMode,
+                onUpdateConfig = { updated ->
+                    onUpdateSettings(settings.withVinylFilter(updated))
+                },
+                onPairMidnightVinylAtmosphere = {
+                    val ensuredFilter = if (settings.vinylFilter.enabled) {
+                        settings.vinylFilter
+                    } else {
+                        com.example.model.VinylFilterConfig.fromPreset(com.example.model.VinylFilterPreset.MIDNIGHT)
+                    }
+                    onUpdateSettings(
+                        settings
+                            .withVinylFilter(ensuredFilter)
+                            .copy(
+                                selectedAtmosphere = AtmosphereType.MIDNIGHT_VINYL,
+                                atmosphereVolume = settings.atmosphereVolume.coerceAtLeast(0.35f)
+                            )
+                    )
+                }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // =========================================================================
             // 0A. GRAPHICAL PARAMETRIC EQ (8-BAND REAL-TIME BIQUAD DSP)
             // =========================================================================
             SheetSectionHeader(
@@ -554,6 +599,7 @@ fun PlaybackSettingsSheet(
                                 val triggerButtonLabel = when (settings.selectedAtmosphere) {
                                     AtmosphereType.RAINING -> "Trigger Lightning"
                                     AtmosphereType.BEACH_SIDE -> "Trigger Wave Set"
+                                    AtmosphereType.MIDNIGHT_VINYL -> stringResource(com.example.R.string.midnight_vinyl_trigger_label)
                                     else -> "Preview Variation"
                                 }
                                 TextButton(

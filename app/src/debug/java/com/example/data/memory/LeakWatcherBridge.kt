@@ -1,41 +1,19 @@
 package com.example.data.memory
 
 import android.app.Application
-import android.util.Log
-import leakcanary.AppWatcher
 
 /**
- * Debug-only LeakCanary ObjectWatcher bridge.
- * Release builds use the no-op implementation in `src/release` so LeakCanary is completely
- * excluded from production APKs.
+ * Lightweight no-op LeakWatcherBridge for debug builds.
+ * ZuneMemoryManager continues to monitor released components via its own non-blocking
+ * WeakReference registry and ComponentCallbacks2 memory-pressure trimming without triggering
+ * LeakCanary heap-dump freezes or OOM crashes during audio playback.
  */
 internal object LeakWatcherBridge {
-    private const val TAG = "LeakWatcherBridge"
-
     fun install(application: Application, retainedDelayMillis: Long) {
-        try {
-            if (!AppWatcher.isInstalled) {
-                AppWatcher.manualInstall(
-                    application = application,
-                    retainedDelayMillis = retainedDelayMillis
-                )
-            }
-        } catch (t: Throwable) {
-            try {
-                Log.w(TAG, "AppWatcher initialization skipped or already active: ${t.message}")
-            } catch (_: Throwable) {}
-        }
+        // Intentionally no-op to avoid foreground heap-dump freezes/OOMs during playback.
     }
 
     fun watch(target: Any, description: String) {
-        try {
-            if (AppWatcher.isInstalled) {
-                AppWatcher.objectWatcher.expectWeaklyReachable(target, description)
-            }
-        } catch (t: Throwable) {
-            try {
-                Log.d(TAG, "ObjectWatcher fallback for $description: ${t.message}")
-            } catch (_: Throwable) {}
-        }
+        // Handled by ZuneMemoryManager's lightweight WeakReference tracker.
     }
 }

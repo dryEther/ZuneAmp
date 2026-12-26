@@ -153,14 +153,23 @@ class PcmAudioTransientAnalyzer(
                 var monoSum = 0f
                 if (isFloatPcm) {
                     for (ch in 0 until channelCount) {
-                        val raw = buffer.getFloat(baseBytePos + ch * 4)
+                        val pos = baseBytePos + ch * 4
+                        val bits = (buffer.get(pos).toInt() and 0xFF) or
+                            ((buffer.get(pos + 1).toInt() and 0xFF) shl 8) or
+                            ((buffer.get(pos + 2).toInt() and 0xFF) shl 16) or
+                            ((buffer.get(pos + 3).toInt() and 0xFF) shl 24)
+                        val raw = Float.fromBits(bits)
                         if (raw.isFinite()) {
                             monoSum += raw.coerceIn(-2f, 2f)
                         }
                     }
                 } else {
                     for (ch in 0 until channelCount) {
-                        monoSum += buffer.getShort(baseBytePos + ch * 2).toFloat() / 32768f
+                        val pos = baseBytePos + ch * 2
+                        val lo = buffer.get(pos).toInt() and 0xFF
+                        val hi = buffer.get(pos + 1).toInt()
+                        val sample = (hi shl 8) or lo
+                        monoSum += sample.toFloat() / 32768f
                     }
                 }
                 scratchMono[outIdx] = monoSum * invChannels

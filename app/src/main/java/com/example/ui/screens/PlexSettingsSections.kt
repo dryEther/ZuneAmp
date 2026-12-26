@@ -32,9 +32,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
@@ -72,6 +74,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -161,7 +164,9 @@ internal fun SettingsMusicLibrarySection(
     onCancelPinFlow: () -> Unit,
     plexDeviceName: String = "",
     onUpdatePlexDeviceName: ((String) -> Unit)? = null,
-    onRegeneratePlexDeviceName: (() -> Unit)? = null
+    onRegeneratePlexDeviceName: (() -> Unit)? = null,
+    onAddLocalMusicFolder: (() -> Unit)? = null,
+    onOpenJellyfinConnect: (() -> Unit)? = null
 ) {
     var showRenameDeviceDialog by remember { mutableStateOf(false) }
     var deviceNameDraft by remember(plexDeviceName) { mutableStateOf(plexDeviceName) }
@@ -499,49 +504,121 @@ internal fun SettingsMusicLibrarySection(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        AppleSettingIcon(
-                            icon = Icons.Default.MusicNote,
-                            backgroundColor = PlexGold,
-                            size = 44
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Connect Your Plex Music",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = ZuneWhite,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Sign in quickly with a 4-digit Plex code to bring in your albums, artists, and playlists.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZuneTextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = onStartPinFlow,
-                            colors = ButtonDefaults.buttonColors(containerColor = PlexGold),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("start_pin_flow_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Link,
-                                contentDescription = null,
-                                tint = ZuneDarkBackground,
-                                modifier = Modifier.size(18.dp)
+                            AppleSettingIcon(
+                                icon = Icons.Default.MusicNote,
+                                backgroundColor = PlexGold,
+                                size = 36
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "Sign In with Plex Code",
-                                color = ZuneDarkBackground,
-                                fontWeight = FontWeight.Bold
+                                text = stringResource(com.example.R.string.settings_connect_plex_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ZuneWhite,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
+                            Button(
+                                onClick = onStartPinFlow,
+                                colors = ButtonDefaults.buttonColors(containerColor = PlexGold),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("start_pin_flow_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Link,
+                                    contentDescription = null,
+                                    tint = ZuneDarkBackground,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(com.example.R.string.settings_connect_plex_cta),
+                                    color = ZuneDarkBackground,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (onAddLocalMusicFolder != null || onOpenJellyfinConnect != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (onAddLocalMusicFolder != null) {
+                                    Surface(
+                                        onClick = onAddLocalMusicFolder,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ZuneSurfaceVariant,
+                                        border = BorderStroke(0.5.dp, ZuneSurfaceHighlight),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_subtle_local_folder_option")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Folder,
+                                                contentDescription = null,
+                                                tint = ZuneCyan,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(com.example.R.string.settings_local_folder_option),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ZuneTextSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                                if (onOpenJellyfinConnect != null) {
+                                    Surface(
+                                        onClick = onOpenJellyfinConnect,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ZuneSurfaceVariant,
+                                        border = BorderStroke(0.5.dp, ZuneSurfaceHighlight),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_subtle_jellyfin_option")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Dns,
+                                                contentDescription = null,
+                                                tint = com.example.ui.components.JellyfinAccent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(com.example.R.string.settings_jellyfin_soon_option),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ZuneTextSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

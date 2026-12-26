@@ -63,6 +63,7 @@ object GenerativeAtmosphereFactory {
     ): LiveAtmosphereSynthesizer? = when (atmosphere) {
         AtmosphereType.RAINING -> GenerativeRainSynthesizer(sampleRate = sampleRate, seed = seed)
         AtmosphereType.BEACH_SIDE -> GenerativeBeachSynthesizer(sampleRate = sampleRate, seed = seed)
+        AtmosphereType.MIDNIGHT_VINYL -> GenerativeMidnightVinylSynthesizer(sampleRate = sampleRate, seed = seed)
         else -> null
     }
 }

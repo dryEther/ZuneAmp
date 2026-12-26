@@ -33,8 +33,13 @@ object MediaBrowserCallerValidator {
         "com.android.bluetooth",
         "com.google.android.bluetooth",
         "com.android.car.media",
+        "com.android.car.radio",
+        "com.android.car.assistant",
         "com.google.android.projection.gearhead",
         "com.google.android.apps.automotive.templates.host",
+        "com.google.android.apps.auto.components",
+        "com.google.android.apps.auto.data",
+        "com.google.android.carassistant",
         "com.google.android.wearable.app",
         "com.google.android.googlequicksearchbox",
         "com.google.android.gms",
@@ -53,33 +58,57 @@ object MediaBrowserCallerValidator {
         if (clientUid == Process.myUid() || pkg == context.packageName) return true
         if (clientUid == Process.SYSTEM_UID || clientUid == Process.ROOT_UID) return true
 
-        val pm = context.packageManager ?: return false
-        val appInfo = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getApplicationInfo(pkg, 0)
-            }
-        }.getOrNull() ?: return false
+        val pm = context.packageManager
+        val packagesForUid = if (pm != null && clientUid > 0) {
+            runCatching { pm.getPackagesForUid(clientUid) }.getOrNull()
+        } else {
+            null
+        }
+        val uidExplicitlyMatches = packagesForUid != null && packagesForUid.any { it == pkg }
+        val uidExplicitlyConflicts = packagesForUid != null && packagesForUid.isNotEmpty() && !uidExplicitlyMatches
 
-        // Ensure caller UID actually owns the claimed package name
-        if (appInfo.uid != clientUid) return false
+        if (uidExplicitlyConflicts) {
+            return false
+        }
+
+        val appInfo = if (pm != null) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getApplicationInfo(pkg, 0)
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (appInfo != null && appInfo.uid != clientUid) {
+            return false
+        }
+
+        // Known Android Auto / Wear OS / SystemUI / Bluetooth / Assistant media hosts.
+        // Note: On Android 11+ (package visibility), PackageManager may hide non-queried or OEM-renamed
+        // car host APKs from getApplicationInfo, while the platform MediaBrowserService already supplies
+        // the binder-verified clientPackageName + clientUid. Allow known trusted hosts unless UID conflicts.
+        if (pkg in TRUSTED_SYSTEM_AND_MEDIA_PACKAGES) {
+            return clientUid > 0
+        }
+
+        if (appInfo == null) return false
 
         val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
             (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-
-        if (pkg in TRUSTED_SYSTEM_AND_MEDIA_PACKAGES) {
-            // Known Android Auto / Wear OS / SystemUI / Bluetooth media hosts
-            return true
-        }
 
         // Allow OEM system media/car/watch surfaces that are preinstalled system apps
         if (isSystemApp && (
                 pkg.contains("systemui", ignoreCase = true) ||
                     pkg.contains("bluetooth", ignoreCase = true) ||
                     pkg.contains("automotive", ignoreCase = true) ||
+                    pkg.contains("gearhead", ignoreCase = true) ||
                     pkg.contains("car.media", ignoreCase = true) ||
+                    pkg.contains("carassistant", ignoreCase = true) ||
                     pkg.contains("wearable", ignoreCase = true)
                 )
         ) {
@@ -258,6 +287,32 @@ class MediaArtworkProxyProvider : ContentProvider() {
                     proxyUri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
+            }
+        }
+
+        /**
+         * Grants temporary read-only URI permission for [proxyUri] to Android Auto, AAOS,
+         * SystemUI, Bluetooth, and any actively connected MediaBrowser caller packages so
+         * Now Playing artwork renders reliably on car dashboards without exporting the provider.
+         */
+        fun grantReadPermissionToTrustedMediaHosts(
+            context: Context,
+            proxyUri: Uri?,
+            connectedCallerPackages: Set<String> = emptySet()
+        ) {
+            if (proxyUri == null) return
+            if (proxyUri.scheme != "content" || proxyUri.authority != authority(context)) return
+            val targets = LinkedHashSet<String>(connectedCallerPackages.size + 6).apply {
+                add("com.google.android.projection.gearhead")
+                add("com.android.car.media")
+                add("com.google.android.apps.automotive.templates.host")
+                add("com.android.systemui")
+                add("com.google.android.googlequicksearchbox")
+                add("com.google.android.wearable.app")
+                addAll(connectedCallerPackages)
+            }
+            for (pkg in targets) {
+                grantReadPermissionToCaller(context, pkg, proxyUri)
             }
         }
 

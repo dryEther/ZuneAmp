@@ -85,6 +85,13 @@ private data class AlbumsCatalogSnapshot(
     val fullLetterGridIndicesAndLimits: Pair<Map<Char, Int>, Map<Char, Int>>
 )
 
+private fun foldSearchDiacritics(input: String): String {
+    if (input.isEmpty()) return ""
+    return java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        .lowercase()
+}
+
 private fun buildAlbumsCatalogSnapshot(
     albums: List<Album>,
     recentlyAddedAlbums: List<Album>,
@@ -100,11 +107,14 @@ private fun buildAlbumsCatalogSnapshot(
     val searched = if (searchQuery.isBlank()) {
         sourceList
     } else {
+        val foldedQuery = foldSearchDiacritics(searchQuery.trim())
         sourceList.filter {
             it.title.contains(searchQuery, ignoreCase = true) ||
                 it.artist.contains(searchQuery, ignoreCase = true) ||
                 it.genre.contains(searchQuery, ignoreCase = true) ||
-                (it.year > 0 && it.year.toString().contains(searchQuery))
+                (it.year > 0 && it.year.toString().contains(searchQuery)) ||
+                foldSearchDiacritics(it.title).contains(foldedQuery) ||
+                foldSearchDiacritics(it.artist).contains(foldedQuery)
         }
     }
 
@@ -199,13 +209,27 @@ private fun resolveOrBuildAlbumsCatalogSnapshot(
 fun AlbumsScreen(
     albums: List<Album>,
     recentlyAddedAlbums: List<Album> = emptyList(),
+    searchQuery: String? = null,
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    isSearchingRemoteLibrary: Boolean = false,
     onAlbumSelected: (Album) -> Unit,
     onArtistSelected: ((Album) -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    librarySourceFilter: com.example.model.LibrarySourceFilter = com.example.model.LibrarySourceFilter.ALL,
+    hasMultipleLibrarySources: Boolean = false,
+    onSelectLibrarySourceFilter: ((com.example.model.LibrarySourceFilter) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var localSearchQuery by rememberSaveable { mutableStateOf("") }
+    val activeSearchQuery = searchQuery ?: localSearchQuery
+    val updateSearchQuery: (String) -> Unit = { next ->
+        if (onSearchQueryChange != null) {
+            onSearchQueryChange(next)
+        } else {
+            localSearchQuery = next
+        }
+    }
     var sortMode by rememberSaveable { mutableStateOf("az") } // "az", "recent_added", "artist", "year"
     var isJumpGridVisible by remember { mutableStateOf(false) }
     var pendingJumpLetter by remember { mutableStateOf<Char?>(null) }
@@ -225,13 +249,13 @@ fun AlbumsScreen(
     }
 
     val isLargeCatalog = albums.size > 250
-    val fullCacheKey = remember(albums.size, albums.firstOrNull()?.id, albums.lastOrNull()?.id, recentlyAddedAlbums.size, searchQuery, sortMode) {
+    val fullCacheKey = remember(albums.size, albums.firstOrNull()?.id, albums.lastOrNull()?.id, recentlyAddedAlbums.size, activeSearchQuery, sortMode) {
         AlbumsCatalogCacheKey(
             size = albums.size,
             firstId = albums.firstOrNull()?.id.orEmpty(),
             lastId = albums.lastOrNull()?.id.orEmpty(),
             recentAddedSize = recentlyAddedAlbums.size,
-            searchQuery = searchQuery,
+            searchQuery = activeSearchQuery,
             sortMode = sortMode
         )
     }
@@ -239,7 +263,7 @@ fun AlbumsScreen(
     val initialSnapshot = remember(
         if (isLargeCatalog) albums.take(32) else albums,
         recentlyAddedAlbums,
-        searchQuery,
+        activeSearchQuery,
         sortMode,
         isLargeCatalog,
         fullCacheKey
@@ -250,7 +274,7 @@ fun AlbumsScreen(
                 resolveOrBuildAlbumsCatalogSnapshot(
                     albums = seedAlbums,
                     recentlyAddedAlbums = recentlyAddedAlbums,
-                    searchQuery = searchQuery,
+                    searchQuery = activeSearchQuery,
                     sortMode = sortMode
                 )
             }
@@ -260,7 +284,7 @@ fun AlbumsScreen(
         mutableStateOf(cachedAlbumsSnapshotEntry?.takeIf { it.first == fullCacheKey }?.second)
     }
 
-    LaunchedEffect(albums, recentlyAddedAlbums, searchQuery, sortMode, isLargeCatalog, fullCacheKey) {
+    LaunchedEffect(albums, recentlyAddedAlbums, activeSearchQuery, sortMode, isLargeCatalog, fullCacheKey) {
         if (!isLargeCatalog) {
             asyncSnapshot = null
         } else {
@@ -272,7 +296,7 @@ fun AlbumsScreen(
                     resolveOrBuildAlbumsCatalogSnapshot(
                         albums = albums,
                         recentlyAddedAlbums = recentlyAddedAlbums,
-                        searchQuery = searchQuery,
+                        searchQuery = activeSearchQuery,
                         sortMode = sortMode
                     )
                 }
@@ -287,7 +311,7 @@ fun AlbumsScreen(
 
     val progressiveState = rememberProgressiveLazyGridLimit(
         gridState = gridState,
-        totalCount = filteredAlbums.size.coerceAtLeast(if (isLargeCatalog && searchQuery.isBlank()) albums.size else filteredAlbums.size),
+        totalCount = filteredAlbums.size.coerceAtLeast(if (isLargeCatalog && activeSearchQuery.isBlank()) albums.size else filteredAlbums.size),
         initialLimit = 28,
         pageSize = 36,
         prefetchThreshold = 10
@@ -407,13 +431,32 @@ fun AlbumsScreen(
             }
 
             item(span = { GridItemSpan(maxLineSpan) }, key = "albums_search") {
-                ZuneSearchBar(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    placeholder = "Search albums, artists, genres, years...",
-                    modifier = Modifier.padding(horizontal = 0.dp),
-                    testTag = "albums_search_field"
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ZuneSearchBar(
+                        query = activeSearchQuery,
+                        onQueryChange = updateSearchQuery,
+                        placeholder = "Search all albums, artists, genres, years...",
+                        modifier = Modifier.padding(horizontal = 0.dp),
+                        testTag = "albums_search_field"
+                    )
+                    if (isSearchingRemoteLibrary && activeSearchQuery.isNotBlank()) {
+                        Text(
+                            text = "Searching full Plex library...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            modifier = Modifier
+                                .padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
+                                .testTag("albums_remote_search_indicator")
+                        )
+                    }
+                    if (onSelectLibrarySourceFilter != null) {
+                        com.example.ui.components.LibrarySourceFilterBar(
+                            selectedFilter = librarySourceFilter,
+                            onSelectFilter = onSelectLibrarySourceFilter,
+                            visible = hasMultipleLibrarySources
+                        )
+                    }
+                }
             }
 
             item(span = { GridItemSpan(maxLineSpan) }, key = "albums_filter_pills") {

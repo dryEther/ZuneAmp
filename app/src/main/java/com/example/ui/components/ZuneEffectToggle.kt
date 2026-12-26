@@ -11,9 +11,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material3.Card
@@ -38,16 +43,23 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -55,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AppSkinMode
+import com.example.model.VinylFilterConfig
+import com.example.ui.theme.DuneErgSandstone
 import com.example.ui.theme.DunePoisonBlue
 import com.example.ui.theme.DuneSpiceOrange
 import com.example.ui.theme.PlexGold
@@ -90,10 +104,14 @@ fun zuneEffectLevelDescription(level: Int): String {
 }
 
 /**
- * One-tap cycling icon button (`Off -> Zune Effect -> Zune Effect + -> Off`) used on Now Playing
- * (portrait & horizontal Dock Mode). Displays a clean active aura for `Zune Effect` and adds a
- * crisp `+` badge when `Zune Effect +` is engaged.
+ * Unified Special Audio Filter icon button used on Now Playing (portrait & horizontal Dock Mode).
+ * - **Single tap** cycles The Zune Effect (`Off -> Zune Effect -> Zune Effect + -> Off`), or when
+ *   Vinyl Effects are active, cycles Vinyl presets (`Warm -> Midnight -> Vintage -> Off`).
+ * - **Double tap** shifts directly between **The Zune Effect** and **Vinyl Warmth & Crackle**
+ *   (users can further tweak Warmth & Crackle sliders inside Sound & Atmosphere settings).
+ * - **Long press** (optional) opens Sound & Atmosphere settings for immediate slider tweaking.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ZuneEffectIconButton(
     level: Int,
@@ -101,22 +119,41 @@ fun ZuneEffectIconButton(
     skinMode: AppSkinMode,
     onCycleLevel: () -> Unit,
     modifier: Modifier = Modifier,
+    vinylFilter: VinylFilterConfig = VinylFilterConfig(),
+    onDoubleTapVinylShift: (() -> Unit)? = null,
+    onLongPressSettings: (() -> Unit)? = null,
     buttonSize: Dp = 48.dp,
     iconSize: Dp = 22.dp
 ) {
     val clampedLevel = level.coerceIn(0, 2)
-    val enabled = clampedLevel > 0
-    val isPlus = clampedLevel == 2
-    val isActive = enabled && !isBitPerfectBypassed
+    val isVinylEnabled = vinylFilter.enabled
+    val isVinylActive = isVinylEnabled && !isBitPerfectBypassed
+    val isZuneEnabled = !isVinylEnabled && clampedLevel > 0
+    val isPlus = !isVinylEnabled && clampedLevel == 2
+    val isZuneActive = isZuneEnabled && !isBitPerfectBypassed
+    val isAnyEnabled = isVinylEnabled || isZuneEnabled
+    val isAnyActive = isVinylActive || isZuneActive
+
     val isDune = skinMode == AppSkinMode.DUNE_ARRAKIS
-    val primaryGlow = if (isDune) DuneSpiceOrange else ZunePink
-    val secondaryGlow = if (isDune) DunePoisonBlue else ZuneCyan
-    val levelIntensity = if (isPlus) 0.9f else 0.45f
+    val primaryGlow = when {
+        isVinylEnabled -> if (isDune) DuneErgSandstone else PlexGold
+        else -> if (isDune) DuneSpiceOrange else ZunePink
+    }
+    val secondaryGlow = when {
+        isVinylEnabled -> if (isDune) DuneSpiceOrange else ZunePink
+        else -> if (isDune) DunePoisonBlue else ZuneCyan
+    }
+    val levelIntensity = when {
+        isVinylEnabled -> 0.78f
+        isPlus -> 0.9f
+        else -> 0.45f
+    }
 
     val iconTint by animateColorAsState(
         targetValue = when {
-            isActive -> if (isPlus) primaryGlow else secondaryGlow
-            enabled && isBitPerfectBypassed -> PlexGold.copy(alpha = 0.72f)
+            isVinylActive -> primaryGlow
+            isZuneActive -> if (isPlus) primaryGlow else secondaryGlow
+            isAnyEnabled && isBitPerfectBypassed -> PlexGold.copy(alpha = 0.72f)
             else -> ZuneTextSecondary
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -124,29 +161,65 @@ fun ZuneEffectIconButton(
     )
     val iconScale by animateFloatAsState(
         targetValue = when {
-            isActive && isPlus -> 1.10f
-            isActive -> 1.05f
+            isVinylActive -> 1.09f
+            isZuneActive && isPlus -> 1.10f
+            isZuneActive -> 1.05f
             else -> 1.0f
         },
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "zune_effect_icon_scale"
     )
 
-    val pulseTransition = rememberInfiniteTransition(label = "zune_effect_aura")
-    val auraAlpha by pulseTransition.animateFloat(
-        initialValue = 0.14f + levelIntensity * 0.12f,
-        targetValue = 0.28f + levelIntensity * 0.20f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlus) 1350 else 1650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "zune_effect_aura_alpha"
-    )
+    val auraAlpha = if (isAnyActive) {
+        val pulseTransition = rememberInfiniteTransition(label = "zune_effect_aura")
+        pulseTransition.animateFloat(
+            initialValue = 0.14f + levelIntensity * 0.12f,
+            targetValue = 0.28f + levelIntensity * 0.20f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isPlus || isVinylEnabled) 1350 else 1650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "zune_effect_aura_alpha"
+        ).value
+    } else {
+        0f
+    }
+    val vinylSpinDeg = if (isVinylActive) {
+        val spinTransition = rememberInfiniteTransition(label = "zune_effect_vinyl_spin")
+        spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "zune_effect_vinyl_icon_spin"
+        ).value
+    } else {
+        0f
+    }
 
-    IconButton(
-        onClick = onCycleLevel,
+    val accessibilityLabel = if (isVinylEnabled) {
+        stringResource(R.string.vinyl_effect_button_cd, vinylFilter.statusBadgeLabel())
+    } else {
+        "${stringResource(R.string.zune_effect_toggle_cd)} (${zuneEffectLevelTitle(clampedLevel, isDune)})"
+    }
+
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(buttonSize)
+            .size(buttonSize.coerceAtLeast(48.dp))
+            .clip(CircleShape)
+            .semantics { contentDescription = accessibilityLabel }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = false, radius = 24.dp),
+                role = Role.Button,
+                onClick = onCycleLevel,
+                onDoubleClick = onDoubleTapVinylShift,
+                onLongClick = onLongPressSettings
+            )
             .testTag("now_playing_zune_effect_button")
     ) {
         Box(
@@ -159,7 +232,7 @@ fun ZuneEffectIconButton(
                     .size(34.dp)
                     .clip(CircleShape)
                     .then(
-                        if (isActive) {
+                        if (isAnyActive) {
                             Modifier
                                 .background(
                                     Brush.linearGradient(
@@ -170,16 +243,16 @@ fun ZuneEffectIconButton(
                                     )
                                 )
                                 .border(
-                                    width = if (isPlus) 1.5.dp else 1.dp,
+                                    width = if (isPlus || isVinylActive) 1.5.dp else 1.dp,
                                     brush = Brush.linearGradient(
                                         colors = listOf(
-                                            primaryGlow.copy(alpha = 0.80f),
+                                            primaryGlow.copy(alpha = 0.85f),
                                             secondaryGlow.copy(alpha = 0.90f)
                                         )
                                     ),
                                     shape = CircleShape
                                 )
-                        } else if (enabled && isBitPerfectBypassed) {
+                        } else if (isAnyEnabled && isBitPerfectBypassed) {
                             Modifier.border(
                                 width = 1.dp,
                                 color = PlexGold.copy(alpha = 0.45f),
@@ -191,12 +264,13 @@ fun ZuneEffectIconButton(
                     )
             ) {
                 Icon(
-                    imageVector = Icons.Default.Air,
-                    contentDescription = "${stringResource(R.string.zune_effect_toggle_cd)} (${zuneEffectLevelTitle(clampedLevel, isDune)})",
+                    imageVector = if (isVinylEnabled) Icons.Default.Album else Icons.Default.Air,
+                    contentDescription = null,
                     tint = iconTint,
                     modifier = Modifier
                         .size(iconSize)
                         .scale(iconScale)
+                        .rotate(if (isVinylActive) vinylSpinDeg else 0f)
                 )
             }
 
@@ -220,6 +294,29 @@ fun ZuneEffectIconButton(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         lineHeight = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else if (isVinylEnabled) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 2.dp, y = 1.dp)
+                        .size(15.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isBitPerfectBypassed) PlexGold else primaryGlow
+                        )
+                        .border(1.dp, Color(0xFF0A0A0E), CircleShape)
+                        .testTag("now_playing_vinyl_effect_badge")
+                ) {
+                    Text(
+                        text = "V",
+                        color = Color(0xFF0A0A0E),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        lineHeight = 9.sp,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -336,15 +433,20 @@ fun NowPlayingAudioModeGroup(
     onCycleZuneEffect: () -> Unit,
     onToggleBitPerfect: () -> Unit,
     modifier: Modifier = Modifier,
+    vinylFilter: VinylFilterConfig = VinylFilterConfig(),
+    onDoubleTapVinylShift: (() -> Unit)? = null,
+    onLongPressSpecialFilterSettings: (() -> Unit)? = null,
     buttonSize: Dp = 48.dp,
     iconSize: Dp = 22.dp
 ) {
     val isDune = skinMode == AppSkinMode.DUNE_ARRAKIS
     val isPeqActive = isPeqEnabled && !isBitPerfectActive
     val clampedZune = zuneEffectLevel.coerceIn(0, 2)
-    val isZuneActive = clampedZune > 0 && !isBitPerfectActive
+    val isVinylActive = vinylFilter.enabled && !isBitPerfectActive
+    val isZuneActive = !vinylFilter.enabled && clampedZune > 0 && !isBitPerfectActive
 
     val peqAccent = if (isDune) DuneSpiceOrange else ZunePink
+    val vinylAccent = if (isDune) DuneErgSandstone else PlexGold
     val zuneAccent = when {
         clampedZune == 2 -> if (isDune) DuneSpiceOrange else ZunePink
         else -> if (isDune) DunePoisonBlue else ZuneCyan
@@ -354,6 +456,7 @@ fun NowPlayingAudioModeGroup(
     val capsuleBorderColor by animateColorAsState(
         targetValue = when {
             isPeqActive -> peqAccent.copy(alpha = 0.45f)
+            isVinylActive -> vinylAccent.copy(alpha = 0.56f)
             isZuneActive -> zuneAccent.copy(alpha = 0.48f)
             isBitPerfectActive -> bitPerfectAccent.copy(alpha = 0.50f)
             else -> Color.White.copy(alpha = 0.10f)
@@ -426,12 +529,15 @@ fun NowPlayingAudioModeGroup(
             }
         }
 
-        // 2. Zune Effect (Center — aligned directly beneath Play/Pause)
+        // 2. Zune Effect / Double-Tap Vinyl Effects (Center — aligned directly beneath Play/Pause)
         ZuneEffectIconButton(
             level = clampedZune,
             isBitPerfectBypassed = isBitPerfectActive,
             skinMode = skinMode,
             onCycleLevel = onCycleZuneEffect,
+            vinylFilter = vinylFilter,
+            onDoubleTapVinylShift = onDoubleTapVinylShift,
+            onLongPressSettings = onLongPressSpecialFilterSettings,
             buttonSize = buttonSize,
             iconSize = iconSize
         )
@@ -737,7 +843,7 @@ fun ZuneEffectSettingsCard(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(pillBrush)
                                 .border(
@@ -760,14 +866,16 @@ fun ZuneEffectSettingsCard(
                     }
                 }
 
-                if (enabled && !isBitPerfectBypassed) {
-                    Text(
-                        text = stringResource(R.string.zune_effect_peq_exclusive_note),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryGlow.copy(alpha = 0.88f),
-                        fontSize = 10.sp
-                    )
-                }
+                Text(
+                    text = if (enabled && !isBitPerfectBypassed) {
+                        stringResource(R.string.zune_effect_peq_exclusive_note)
+                    } else {
+                        stringResource(R.string.zune_effect_double_tap_vinyl_hint)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (enabled && !isBitPerfectBypassed) secondaryGlow.copy(alpha = 0.88f) else ZuneTextTertiary,
+                    fontSize = 10.sp
+                )
             }
         }
     }

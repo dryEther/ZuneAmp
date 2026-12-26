@@ -35,8 +35,21 @@ data class Track(
     val albumGainDb: Float? = null,
     val loudnessLufs: Float? = null,
     val peakAmplitude: Float? = null,
-    val userRating: Float = 0f
-)
+    val userRating: Float = 0f,
+    val sourceType: TrackSourceType = TrackSourceType.PLEX,
+    val sourceId: String = ""
+) {
+    val isLocalDevice: Boolean
+        get() = sourceType == TrackSourceType.LOCAL_DEVICE ||
+            sourceId == LibrarySourceConstants.LOCAL_DEVICE_SOURCE_ID ||
+            ratingKey.startsWith(LibrarySourceConstants.LOCAL_TRACK_KEY_PREFIX) ||
+            streamUrl.startsWith("content://", ignoreCase = true)
+
+    val isJellyfin: Boolean
+        get() = sourceType == TrackSourceType.JELLYFIN ||
+            sourceId.startsWith(LibrarySourceConstants.JELLYFIN_SOURCE_PREFIX, ignoreCase = true) ||
+            ratingKey.startsWith(LibrarySourceConstants.JELLYFIN_TRACK_KEY_PREFIX)
+}
 
 @Immutable
 data class Album(
@@ -52,8 +65,20 @@ data class Album(
     val isFavorite: Boolean = false,
     val addedAt: Long = 0L,
     val lastViewedAt: Long = 0L,
-    val userRating: Float = 0f
-)
+    val userRating: Float = 0f,
+    val sourceType: TrackSourceType = TrackSourceType.PLEX,
+    val sourceId: String = ""
+) {
+    val isLocalDevice: Boolean
+        get() = sourceType == TrackSourceType.LOCAL_DEVICE ||
+            sourceId == LibrarySourceConstants.LOCAL_DEVICE_SOURCE_ID ||
+            ratingKey.startsWith(LibrarySourceConstants.LOCAL_ALBUM_KEY_PREFIX)
+
+    val isJellyfin: Boolean
+        get() = sourceType == TrackSourceType.JELLYFIN ||
+            sourceId.startsWith(LibrarySourceConstants.JELLYFIN_SOURCE_PREFIX, ignoreCase = true) ||
+            ratingKey.startsWith(LibrarySourceConstants.JELLYFIN_ALBUM_KEY_PREFIX)
+}
 
 @Immutable
 data class Artist(
@@ -65,8 +90,20 @@ data class Artist(
     val albumCount: Int = 0,
     val trackCount: Int = 0,
     val isPinned: Boolean = false,
-    val userRating: Float = 0f
-)
+    val userRating: Float = 0f,
+    val sourceType: TrackSourceType = TrackSourceType.PLEX,
+    val sourceId: String = ""
+) {
+    val isLocalDevice: Boolean
+        get() = sourceType == TrackSourceType.LOCAL_DEVICE ||
+            sourceId == LibrarySourceConstants.LOCAL_DEVICE_SOURCE_ID ||
+            ratingKey.startsWith(LibrarySourceConstants.LOCAL_ARTIST_KEY_PREFIX)
+
+    val isJellyfin: Boolean
+        get() = sourceType == TrackSourceType.JELLYFIN ||
+            sourceId.startsWith(LibrarySourceConstants.JELLYFIN_SOURCE_PREFIX, ignoreCase = true) ||
+            ratingKey.startsWith(LibrarySourceConstants.JELLYFIN_ARTIST_KEY_PREFIX)
+}
 
 @Immutable
 data class Playlist(
@@ -124,7 +161,15 @@ data class PlexServerConfig(
     val backgroundSyncEnabled: Boolean = true,
     val lastSyncedAt: Long = 0L,
     val hasMusicLibraries: Boolean = true
-)
+) {
+    /**
+     * True whenever a Plex server profile has been saved locally — even while offline or
+     * while Android Keystore is waking up after background suspension — so the UI displays
+     * the cached library instead of prompting the user to reconnect.
+     */
+    val hasSavedSession: Boolean
+        get() = isConnected || serverId.isNotBlank() || serverUrl.isNotBlank()
+}
 
 @Immutable
 data class QuickMix(
@@ -263,10 +308,13 @@ enum class PlexSonicAnalysisStatus {
 data class PlexSonicCapabilityState(
     val status: PlexSonicAnalysisStatus = PlexSonicAnalysisStatus.UNKNOWN,
     val detailMessage: String = "",
-    val checkedServerUrl: String = ""
+    val checkedServerUrl: String = "",
+    val engineMode: SonicEngineMode = SonicEngineMode.UNAVAILABLE,
+    val localAnalyzedTrackCount: Int = 0
 ) {
     val isGuestDjEnabled: Boolean
-        get() = status == PlexSonicAnalysisStatus.ENABLED
+        get() = status == PlexSonicAnalysisStatus.ENABLED ||
+            engineMode != SonicEngineMode.UNAVAILABLE
 }
 
 @Immutable

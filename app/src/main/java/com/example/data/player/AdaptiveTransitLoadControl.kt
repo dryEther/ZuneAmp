@@ -3,7 +3,6 @@ package com.example.data.player
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Timeline
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.PlayerId
@@ -12,36 +11,91 @@ import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Adaptive LoadControl that dynamically toggles buffer parameters between Wi-Fi and Cellular/Transit modes:
- *
- * - Wi-Fi Mode:
- *   - bufferForPlaybackMs = 250ms (ultra-rapid zero-latency startup)
- *   - bufferForPlaybackAfterRebufferMs = 1,000ms
- *   - minBufferMs = 15,000ms (15s)
- *   - maxBufferMs = 60,000ms (60s)
- *   - backBufferDurationMs = 30,000ms (30s rewind)
- *
- * - Cellular / Transit Mode:
- *   - bufferForPlaybackMs = 500ms
- *   - bufferForPlaybackAfterRebufferMs = 2,000ms
- *   - minBufferMs = 35,000ms (35s deep buffer to absorb cell tower handovers and subway dead zones)
- *   - maxBufferMs = 120,000ms (120s deep buffer ceiling)
- *   - backBufferDurationMs = 20,000ms (20s)
- *
- * Allows pre-emptively flushing stale allocations on network interface handovers to prevent stalls.
+ * Single-instance, memory-bounded adaptive LoadControl that dynamically adjusts buffer windows
+ * across Wi-Fi, Cellular/Transit, Unstable Survival, and Aggressive Recovery profiles while
+ * sharing ONE DefaultAllocator and strictly capping in-memory sample queue allocations so
+ * Hi-Res FLAC streams never exhaust heap RAM or corrupt allocator state mid-song.
  */
 class AdaptiveTransitLoadControl(
     private val sharedAllocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
 ) : LoadControl {
 
+    data class BufferProfile(
+        val name: String,
+        val minBufferMs: Long,
+        val maxBufferMs: Long,
+        val bufferForPlaybackMs: Long,
+        val bufferForPlaybackAfterRebufferMs: Long,
+        val backBufferMs: Long,
+        val maxTargetBufferBytes: Int
+    ) {
+        val minBufferUs: Long get() = minBufferMs * 1000L
+        val maxBufferUs: Long get() = maxBufferMs * 1000L
+        val bufferForPlaybackUs: Long get() = bufferForPlaybackMs * 1000L
+        val bufferForPlaybackAfterRebufferUs: Long get() = bufferForPlaybackAfterRebufferMs * 1000L
+        val backBufferUs: Long get() = backBufferMs * 1000L
+    }
+
+    private data class PlayerLoadState(
+        @Volatile var isLoading: Boolean = false,
+        @Volatile var targetBufferBytes: Int = WIFI_TARGET_BUFFER_BYTES
+    )
+
     companion object {
         private const val TAG = "AdaptiveTransitLoad"
-        private const val WIFI_BACK_BUFFER_MS = 30_000
-        private const val TRANSIT_BACK_BUFFER_MS = 20_000
-        private const val SURVIVAL_BACK_BUFFER_MS = 20_000
-        private const val RECOVERY_BACK_BUFFER_MS = 30_000
+
+        private const val WIFI_BACK_BUFFER_MS = 30_000L
+        private const val TRANSIT_BACK_BUFFER_MS = 20_000L
+        private const val SURVIVAL_BACK_BUFFER_MS = 20_000L
+        private const val RECOVERY_BACK_BUFFER_MS = 30_000L
+
+        const val WIFI_TARGET_BUFFER_BYTES = 12 * 1024 * 1024        // 12 MB cap on Wi-Fi
+        const val TRANSIT_TARGET_BUFFER_BYTES = 16 * 1024 * 1024     // 16 MB cap on Cellular/Transit
+        const val SURVIVAL_TARGET_BUFFER_BYTES = 20 * 1024 * 1024    // 20 MB cap on Survival
+        const val RECOVERY_TARGET_BUFFER_BYTES = 20 * 1024 * 1024    // 20 MB cap on Aggressive Recovery
+
+        private val WIFI_PROFILE = BufferProfile(
+            name = "Wi-Fi",
+            minBufferMs = 12_000L,
+            maxBufferMs = 30_000L,
+            bufferForPlaybackMs = 250L,
+            bufferForPlaybackAfterRebufferMs = 1_000L,
+            backBufferMs = WIFI_BACK_BUFFER_MS,
+            maxTargetBufferBytes = WIFI_TARGET_BUFFER_BYTES
+        )
+
+        private val TRANSIT_PROFILE = BufferProfile(
+            name = "Transit",
+            minBufferMs = 20_000L,
+            maxBufferMs = 50_000L,
+            bufferForPlaybackMs = 500L,
+            bufferForPlaybackAfterRebufferMs = 2_000L,
+            backBufferMs = TRANSIT_BACK_BUFFER_MS,
+            maxTargetBufferBytes = TRANSIT_TARGET_BUFFER_BYTES
+        )
+
+        private val UNSTABLE_SURVIVAL_PROFILE = BufferProfile(
+            name = "Survival",
+            minBufferMs = 28_000L,
+            maxBufferMs = 70_000L,
+            bufferForPlaybackMs = 400L,
+            bufferForPlaybackAfterRebufferMs = 1_500L,
+            backBufferMs = SURVIVAL_BACK_BUFFER_MS,
+            maxTargetBufferBytes = SURVIVAL_TARGET_BUFFER_BYTES
+        )
+
+        private val AGGRESSIVE_RECOVERY_PROFILE = BufferProfile(
+            name = "Recovery",
+            minBufferMs = 35_000L,
+            maxBufferMs = 90_000L,
+            bufferForPlaybackMs = 250L,
+            bufferForPlaybackAfterRebufferMs = 1_000L,
+            backBufferMs = RECOVERY_BACK_BUFFER_MS,
+            maxTargetBufferBytes = RECOVERY_TARGET_BUFFER_BYTES
+        )
     }
 
     @Volatile
@@ -57,88 +111,24 @@ class AdaptiveTransitLoadControl(
     var lastObservedBufferedDurationMs: Long = 0L
         private set
 
-    // All dynamic buffer profiles MUST share the same Allocator instance so ExoPlayer's
-    // MediaPeriod sample queues, back-buffer accounting, and seek evictions stay 100% consistent
-    // whenever network conditions switch profiles mid-song.
-    private val wifiControl: LoadControl = DefaultLoadControl.Builder()
-        .setAllocator(sharedAllocator)
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 15_000,
-            /* maxBufferMs = */ 60_000,
-            /* bufferForPlaybackMs = */ 250,
-            /* bufferForPlaybackAfterRebufferMs = */ 1_000
-        )
-        .setBackBuffer(
-            /* backBufferDurationMs = */ WIFI_BACK_BUFFER_MS,
-            /* retainBackBufferFromKeyframe = */ true
-        )
-        .build()
+    private val loadingStates = ConcurrentHashMap<PlayerId, PlayerLoadState>()
 
-    private val transitControl: LoadControl = DefaultLoadControl.Builder()
-        .setAllocator(sharedAllocator)
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 35_000,
-            /* maxBufferMs = */ 120_000,
-            /* bufferForPlaybackMs = */ 500,
-            /* bufferForPlaybackAfterRebufferMs = */ 2_000
-        )
-        .setBackBuffer(
-            /* backBufferDurationMs = */ TRANSIT_BACK_BUFFER_MS,
-            /* retainBackBufferFromKeyframe = */ true
-        )
-        .build()
+    fun activeProfile(): BufferProfile = when {
+        isAggressiveRecoveryBuffering -> AGGRESSIVE_RECOVERY_PROFILE
+        isUnstableSurvivalBuffering -> UNSTABLE_SURVIVAL_PROFILE
+        isTransitMode -> TRANSIT_PROFILE
+        else -> WIFI_PROFILE
+    }
 
-    /**
-     * Deep survival cushion activated when network stability drops (high jitter, weak signal, or
-     * rebuffer stalls) so ExoPlayer stretches in-memory headroom (55s–180s) alongside multi-track
-     * low-bitrate survival pre-caching.
-     */
-    private val unstableSurvivalControl: LoadControl = DefaultLoadControl.Builder()
-        .setAllocator(sharedAllocator)
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 55_000,
-            /* maxBufferMs = */ 180_000,
-            /* bufferForPlaybackMs = */ 400,
-            /* bufferForPlaybackAfterRebufferMs = */ 1_500
-        )
-        .setBackBuffer(
-            /* backBufferDurationMs = */ SURVIVAL_BACK_BUFFER_MS,
-            /* retainBackBufferFromKeyframe = */ true
-        )
-        .build()
-
-    /**
-     * Ultra-deep opportunistic buffer activated when non-Wi-Fi signal has been mostly weak
-     * and the device enters a good network window (90s min buffer, 240s max buffer) so ExoPlayer
-     * downloads as much of the active stream as possible before the next dead zone.
-     */
-    private val aggressiveRecoveryControl: LoadControl = DefaultLoadControl.Builder()
-        .setAllocator(sharedAllocator)
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 90_000,
-            /* maxBufferMs = */ 240_000,
-            /* bufferForPlaybackMs = */ 250,
-            /* bufferForPlaybackAfterRebufferMs = */ 1_000
-        )
-        .setBackBuffer(
-            /* backBufferDurationMs = */ RECOVERY_BACK_BUFFER_MS,
-            /* retainBackBufferFromKeyframe = */ true
-        )
-        .build()
-
-    private val activeControl: LoadControl
-        get() = when {
-            isAggressiveRecoveryBuffering -> aggressiveRecoveryControl
-            isUnstableSurvivalBuffering -> unstableSurvivalControl
-            isTransitMode -> transitControl
-            else -> wifiControl
-        }
+    fun currentMaxTargetBufferBytes(): Int = activeProfile().maxTargetBufferBytes
 
     fun setTransitMode(enabled: Boolean) {
         if (isTransitMode != enabled) {
             isTransitMode = enabled
+            updateAllocatorTargetSize()
             try {
-                Log.i(TAG, "Adjusted LoadControl profile: isTransitMode=$enabled (target buffer ${if (enabled) "35s-120s" else "15s-60s"})")
+                val p = activeProfile()
+                Log.i(TAG, "Adjusted LoadControl profile: ${p.name} (${p.minBufferMs / 1000}s-${p.maxBufferMs / 1000}s, cap=${p.maxTargetBufferBytes / (1024 * 1024)}MB)")
             } catch (_: Throwable) {}
         }
     }
@@ -148,11 +138,10 @@ class AdaptiveTransitLoadControl(
     fun setAggressiveRecoveryBuffering(enabled: Boolean) {
         if (isAggressiveRecoveryBuffering != enabled) {
             isAggressiveRecoveryBuffering = enabled
+            updateAllocatorTargetSize()
             try {
-                Log.i(
-                    TAG,
-                    "Adjusted LoadControl profile: isAggressiveRecoveryBuffering=$enabled (target buffer ${if (enabled) "90s-240s aggressive" else if (isTransitMode) "35s-120s" else "15s-60s"})"
-                )
+                val p = activeProfile()
+                Log.i(TAG, "Adjusted LoadControl profile: ${p.name} (aggressiveRecovery=$enabled, ${p.minBufferMs / 1000}s-${p.maxBufferMs / 1000}s)")
             } catch (_: Throwable) {}
         }
     }
@@ -162,6 +151,7 @@ class AdaptiveTransitLoadControl(
     fun setUnstableSurvivalBuffering(enabled: Boolean) {
         if (isUnstableSurvivalBuffering != enabled) {
             isUnstableSurvivalBuffering = enabled
+            updateAllocatorTargetSize()
             try {
                 Log.i(TAG, "Adjusted LoadControl profile: isUnstableSurvivalBuffering=$enabled")
             } catch (_: Throwable) {}
@@ -176,17 +166,12 @@ class AdaptiveTransitLoadControl(
 
     /**
      * Returns the active profile's configured ExoPlayer back-buffer duration in milliseconds
-     * (e.g. 30,000ms on Wi-Fi / Aggressive Recovery, 20,000ms on Cellular Transit / Survival).
+     * (30,000ms on Wi-Fi / Aggressive Recovery, 20,000ms on Cellular Transit / Survival).
      */
-    fun currentBackBufferDurationMs(): Long = when {
-        isAggressiveRecoveryBuffering -> RECOVERY_BACK_BUFFER_MS.toLong()
-        isUnstableSurvivalBuffering -> SURVIVAL_BACK_BUFFER_MS.toLong()
-        isTransitMode -> TRANSIT_BACK_BUFFER_MS.toLong()
-        else -> WIFI_BACK_BUFFER_MS.toLong()
-    }
+    fun currentBackBufferDurationMs(): Long = activeProfile().backBufferMs
 
     /**
-     * Pre-emptively trims unused allocations in memory to prevent memory bloat or stale segment stalls.
+     * Trims unused allocator buffers safely when switching network interfaces or recovering from stalls.
      */
     fun flushStaleBuffer() {
         try {
@@ -201,21 +186,57 @@ class AdaptiveTransitLoadControl(
         }
     }
 
+    private fun getOrCreateState(playerId: PlayerId): PlayerLoadState {
+        return loadingStates.getOrPut(playerId) {
+            PlayerLoadState(
+                isLoading = false,
+                targetBufferBytes = activeProfile().maxTargetBufferBytes
+            )
+        }
+    }
+
+    private fun updateAllocatorTargetSize() {
+        val profileCap = activeProfile().maxTargetBufferBytes
+        var totalTarget = 0
+        for (state in loadingStates.values) {
+            state.targetBufferBytes = profileCap
+            totalTarget += profileCap
+        }
+        val effectiveTarget = totalTarget.coerceAtLeast(profileCap).coerceAtMost(RECOVERY_TARGET_BUFFER_BYTES * 2)
+        try {
+            sharedAllocator.setTargetBufferSize(effectiveTarget)
+        } catch (_: Throwable) {}
+    }
+
+    private fun removePlayerState(playerId: PlayerId, resetAllocatorIfEmpty: Boolean) {
+        loadingStates.remove(playerId)
+        if (loadingStates.isEmpty()) {
+            if (resetAllocatorIfEmpty) {
+                try {
+                    sharedAllocator.reset()
+                } catch (_: Throwable) {}
+            } else {
+                try {
+                    sharedAllocator.trim()
+                } catch (_: Throwable) {}
+            }
+        } else {
+            updateAllocatorTargetSize()
+        }
+    }
+
     override fun getAllocator(): Allocator = sharedAllocator
 
     @Suppress("DEPRECATION")
     override fun onPrepared() {
-        wifiControl.onPrepared()
-        transitControl.onPrepared()
-        unstableSurvivalControl.onPrepared()
-        aggressiveRecoveryControl.onPrepared()
+        onPrepared(PlayerId.UNSET)
     }
 
     override fun onPrepared(playerId: PlayerId) {
-        wifiControl.onPrepared(playerId)
-        transitControl.onPrepared(playerId)
-        unstableSurvivalControl.onPrepared(playerId)
-        aggressiveRecoveryControl.onPrepared(playerId)
+        val state = getOrCreateState(playerId)
+        state.isLoading = false
+        state.targetBufferBytes = activeProfile().maxTargetBufferBytes
+        updateAllocatorTargetSize()
     }
 
     @Suppress("DEPRECATION")
@@ -226,10 +247,7 @@ class AdaptiveTransitLoadControl(
         trackGroups: TrackGroupArray,
         trackSelections: Array<out ExoTrackSelection?>
     ) {
-        wifiControl.onTracksSelected(timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
-        transitControl.onTracksSelected(timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
-        unstableSurvivalControl.onTracksSelected(timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
-        aggressiveRecoveryControl.onTracksSelected(timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
+        onTracksSelected(PlayerId.UNSET, timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
     }
 
     @Suppress("DEPRECATION")
@@ -241,10 +259,9 @@ class AdaptiveTransitLoadControl(
         trackGroups: TrackGroupArray,
         trackSelections: Array<out ExoTrackSelection?>
     ) {
-        wifiControl.onTracksSelected(playerId, timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
-        transitControl.onTracksSelected(playerId, timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
-        unstableSurvivalControl.onTracksSelected(playerId, timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
-        aggressiveRecoveryControl.onTracksSelected(playerId, timeline, mediaPeriodId, renderers, trackGroups, trackSelections)
+        val state = getOrCreateState(playerId)
+        state.targetBufferBytes = activeProfile().maxTargetBufferBytes
+        updateAllocatorTargetSize()
     }
 
     override fun onTracksSelected(
@@ -252,10 +269,9 @@ class AdaptiveTransitLoadControl(
         trackGroups: TrackGroupArray,
         trackSelections: Array<out ExoTrackSelection?>
     ) {
-        wifiControl.onTracksSelected(parameters, trackGroups, trackSelections)
-        transitControl.onTracksSelected(parameters, trackGroups, trackSelections)
-        unstableSurvivalControl.onTracksSelected(parameters, trackGroups, trackSelections)
-        aggressiveRecoveryControl.onTracksSelected(parameters, trackGroups, trackSelections)
+        val state = getOrCreateState(parameters.playerId)
+        state.targetBufferBytes = activeProfile().maxTargetBufferBytes
+        updateAllocatorTargetSize()
     }
 
     @Suppress("DEPRECATION")
@@ -264,68 +280,108 @@ class AdaptiveTransitLoadControl(
         trackGroups: TrackGroupArray,
         trackSelections: Array<out ExoTrackSelection?>
     ) {
-        wifiControl.onTracksSelected(renderers, trackGroups, trackSelections)
-        transitControl.onTracksSelected(renderers, trackGroups, trackSelections)
-        unstableSurvivalControl.onTracksSelected(renderers, trackGroups, trackSelections)
-        aggressiveRecoveryControl.onTracksSelected(renderers, trackGroups, trackSelections)
+        val state = getOrCreateState(PlayerId.UNSET)
+        state.targetBufferBytes = activeProfile().maxTargetBufferBytes
+        updateAllocatorTargetSize()
     }
 
     @Suppress("DEPRECATION")
     override fun onStopped() {
-        wifiControl.onStopped()
-        transitControl.onStopped()
-        unstableSurvivalControl.onStopped()
-        aggressiveRecoveryControl.onStopped()
+        onStopped(PlayerId.UNSET)
     }
 
     override fun onStopped(playerId: PlayerId) {
-        wifiControl.onStopped(playerId)
-        transitControl.onStopped(playerId)
-        unstableSurvivalControl.onStopped(playerId)
-        aggressiveRecoveryControl.onStopped(playerId)
+        removePlayerState(playerId, resetAllocatorIfEmpty = false)
     }
 
     @Suppress("DEPRECATION")
     override fun onReleased() {
-        wifiControl.onReleased()
-        transitControl.onReleased()
-        unstableSurvivalControl.onReleased()
-        aggressiveRecoveryControl.onReleased()
+        onReleased(PlayerId.UNSET)
     }
 
     override fun onReleased(playerId: PlayerId) {
-        wifiControl.onReleased(playerId)
-        transitControl.onReleased(playerId)
-        unstableSurvivalControl.onReleased(playerId)
-        aggressiveRecoveryControl.onReleased(playerId)
+        removePlayerState(playerId, resetAllocatorIfEmpty = true)
     }
 
     @Suppress("DEPRECATION")
-    override fun getBackBufferDurationUs(): Long = currentBackBufferDurationMs() * 1000L
+    override fun getBackBufferDurationUs(): Long = activeProfile().backBufferUs
 
-    override fun getBackBufferDurationUs(playerId: PlayerId): Long = activeControl.getBackBufferDurationUs(playerId)
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long = activeProfile().backBufferUs
 
-    override fun retainBackBufferFromKeyframe(): Boolean = activeControl.retainBackBufferFromKeyframe()
+    @Suppress("DEPRECATION")
+    override fun retainBackBufferFromKeyframe(): Boolean = true
 
-    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean =
-        activeControl.retainBackBufferFromKeyframe(playerId)
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean = true
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
-        lastObservedBufferedDurationMs = (parameters.bufferedDurationUs / 1000L).coerceAtLeast(0L)
-        return activeControl.shouldContinueLoading(parameters)
+        return evaluateShouldContinueLoading(
+            playerId = parameters.playerId,
+            bufferedDurationUs = parameters.bufferedDurationUs,
+            playbackSpeed = parameters.playbackSpeed
+        )
     }
 
-    override fun shouldContinueLoading(playbackPositionUs: Long, bufferedDurationUs: Long, playbackSpeed: Float): Boolean {
+    @Suppress("DEPRECATION")
+    override fun shouldContinueLoading(
+        playbackPositionUs: Long,
+        bufferedDurationUs: Long,
+        playbackSpeed: Float
+    ): Boolean {
+        return evaluateShouldContinueLoading(
+            playerId = PlayerId.UNSET,
+            bufferedDurationUs = bufferedDurationUs,
+            playbackSpeed = playbackSpeed
+        )
+    }
+
+    private fun evaluateShouldContinueLoading(
+        playerId: PlayerId,
+        bufferedDurationUs: Long,
+        playbackSpeed: Float
+    ): Boolean {
         lastObservedBufferedDurationMs = (bufferedDurationUs / 1000L).coerceAtLeast(0L)
-        return activeControl.shouldContinueLoading(playbackPositionUs, bufferedDurationUs, playbackSpeed)
+        val profile = activeProfile()
+        val state = getOrCreateState(playerId)
+
+        // Hard memory cap: prevent OOM regardless of stream bitrate (e.g., 24-bit/192kHz FLAC)
+        val totalBytesAllocated = sharedAllocator.totalBytesAllocated
+        val targetBufferSizeReached = totalBytesAllocated >= profile.maxTargetBufferBytes
+
+        var minBufferUs = profile.minBufferUs
+        if (playbackSpeed > 1f) {
+            minBufferUs = minOf((minBufferUs * playbackSpeed).toLong(), profile.maxBufferUs)
+        }
+
+        if (targetBufferSizeReached) {
+            state.isLoading = false
+        } else if (bufferedDurationUs < minBufferUs) {
+            state.isLoading = true
+        } else if (bufferedDurationUs >= profile.maxBufferUs) {
+            state.isLoading = false
+        }
+        return state.isLoading
     }
 
-    override fun shouldContinuePreloading(timeline: Timeline, mediaPeriodId: MediaPeriodId, bufferedDurationUs: Long): Boolean =
-        activeControl.shouldContinuePreloading(timeline, mediaPeriodId, bufferedDurationUs)
+    override fun shouldContinuePreloading(
+        timeline: Timeline,
+        mediaPeriodId: MediaPeriodId,
+        bufferedDurationUs: Long
+    ): Boolean {
+        val profile = activeProfile()
+        return bufferedDurationUs < profile.minBufferUs &&
+            sharedAllocator.totalBytesAllocated < profile.maxTargetBufferBytes
+    }
 
-    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
-        activeControl.shouldStartPlayback(parameters)
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        return evaluateShouldStartPlayback(
+            bufferedDurationUs = parameters.bufferedDurationUs,
+            playbackSpeed = parameters.playbackSpeed,
+            rebuffering = parameters.rebuffering,
+            targetLiveOffsetUs = parameters.targetLiveOffsetUs
+        )
+    }
 
+    @Suppress("DEPRECATION")
     override fun shouldStartPlayback(
         timeline: Timeline,
         mediaPeriodId: MediaPeriodId,
@@ -333,14 +389,52 @@ class AdaptiveTransitLoadControl(
         playbackSpeed: Float,
         rebuffering: Boolean,
         targetLiveOffsetUs: Long
-    ): Boolean = activeControl.shouldStartPlayback(
-        timeline, mediaPeriodId, bufferedDurationUs, playbackSpeed, rebuffering, targetLiveOffsetUs
-    )
+    ): Boolean {
+        return evaluateShouldStartPlayback(
+            bufferedDurationUs = bufferedDurationUs,
+            playbackSpeed = playbackSpeed,
+            rebuffering = rebuffering,
+            targetLiveOffsetUs = targetLiveOffsetUs
+        )
+    }
 
+    @Suppress("DEPRECATION")
     override fun shouldStartPlayback(
         bufferedDurationUs: Long,
         playbackSpeed: Float,
         rebuffering: Boolean,
         targetLiveOffsetUs: Long
-    ): Boolean = activeControl.shouldStartPlayback(bufferedDurationUs, playbackSpeed, rebuffering, targetLiveOffsetUs)
+    ): Boolean {
+        return evaluateShouldStartPlayback(
+            bufferedDurationUs = bufferedDurationUs,
+            playbackSpeed = playbackSpeed,
+            rebuffering = rebuffering,
+            targetLiveOffsetUs = targetLiveOffsetUs
+        )
+    }
+
+    private fun evaluateShouldStartPlayback(
+        bufferedDurationUs: Long,
+        playbackSpeed: Float,
+        rebuffering: Boolean,
+        targetLiveOffsetUs: Long
+    ): Boolean {
+        val profile = activeProfile()
+        val effectiveBufferedUs = if (playbackSpeed > 0f && playbackSpeed != 1f) {
+            (bufferedDurationUs / playbackSpeed).toLong()
+        } else {
+            bufferedDurationUs
+        }
+        var minStartUs = if (rebuffering) {
+            profile.bufferForPlaybackAfterRebufferUs
+        } else {
+            profile.bufferForPlaybackUs
+        }
+        if (targetLiveOffsetUs != C.TIME_UNSET) {
+            minStartUs = minOf(targetLiveOffsetUs / 2L, minStartUs)
+        }
+        return minStartUs <= 0L ||
+            effectiveBufferedUs >= minStartUs ||
+            sharedAllocator.totalBytesAllocated >= profile.maxTargetBufferBytes
+    }
 }

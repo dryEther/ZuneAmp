@@ -12,12 +12,16 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import com.example.model.BiquadCoefficients
 import com.example.model.ParametricEqConfig
 import com.example.model.PeqMath
+import com.example.model.VinylFilterConfig
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -45,12 +49,16 @@ class ParametricEqDspController {
         val revision: Long,
         val config: ParametricEqConfig,
         val zuneEffectLevel: Int,
+        val vinylFilter: VinylFilterConfig = VinylFilterConfig(),
         val bypassedByBitPerfect: Boolean,
         val outputProfile: AudioOutputAcousticProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC,
         val replayGainLinear: Double = 1.0
     ) {
         val zuneEffectEnabled: Boolean
             get() = zuneEffectLevel > 0
+
+        val vinylFilterEnabled: Boolean
+            get() = vinylFilter.enabled
     }
 
     @Volatile
@@ -58,6 +66,7 @@ class ParametricEqDspController {
         revision = 0L,
         config = ParametricEqConfig(),
         zuneEffectLevel = 0,
+        vinylFilter = VinylFilterConfig(),
         bypassedByBitPerfect = false,
         outputProfile = AudioOutputAcousticProfile.HEADPHONES_OR_DAC,
         replayGainLinear = 1.0
@@ -69,10 +78,19 @@ class ParametricEqDspController {
         config: ParametricEqConfig,
         bypassedByBitPerfect: Boolean,
         zuneEffectLevel: Int = currentSnapshot.zuneEffectLevel,
+        vinylFilter: VinylFilterConfig = currentSnapshot.vinylFilter,
         outputProfile: AudioOutputAcousticProfile = currentSnapshot.outputProfile,
         replayGainLinear: Double = currentSnapshot.replayGainLinear
     ) {
         val clampedLevel = zuneEffectLevel.coerceIn(0, 2)
+        val normalizedVinyl = vinylFilter.normalized().let {
+            if (clampedLevel > 0 && it.enabled) it.copy(enabled = false) else it
+        }
+        val normalizedPeq = if ((clampedLevel > 0 || normalizedVinyl.enabled) && config.enabled) {
+            config.copy(enabled = false)
+        } else {
+            config
+        }
         val safeReplayGain = if (bypassedByBitPerfect || !replayGainLinear.isFinite()) {
             1.0
         } else {
@@ -81,8 +99,9 @@ class ParametricEqDspController {
         val nextRev = currentSnapshot.revision + 1L
         currentSnapshot = StateSnapshot(
             revision = nextRev,
-            config = if (clampedLevel > 0 && config.enabled) config.copy(enabled = false) else config,
+            config = normalizedPeq,
             zuneEffectLevel = clampedLevel,
+            vinylFilter = normalizedVinyl,
             bypassedByBitPerfect = bypassedByBitPerfect,
             outputProfile = outputProfile,
             replayGainLinear = safeReplayGain
@@ -100,6 +119,11 @@ class ParametricEqDspController {
     }
 
     @OptIn(UnstableApi::class)
+    fun createVinylWarmthAudioProcessor(): VinylWarmthAudioProcessor {
+        return VinylWarmthAudioProcessor(this)
+    }
+
+    @OptIn(UnstableApi::class)
     fun createRenderersFactory(context: Context): RenderersFactory {
         return object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -107,13 +131,19 @@ class ParametricEqDspController {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
+                val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(350_000)
+                    .setMaxPcmBufferDurationUs(1_000_000)
+                    .build()
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(
                         arrayOf(
                             createAudioProcessor(),
-                            createZuneEffectAudioProcessor()
+                            createZuneEffectAudioProcessor(),
+                            createVinylWarmthAudioProcessor()
                         )
                     )
                     .build()
@@ -175,6 +205,9 @@ class ParametricEqAudioProcessor(
 
     // Read-only in-process PCM transient analyzer for reactive Now Playing visuals
     private val transientAnalyzer = PcmAudioTransientAnalyzer()
+
+    // Reusable bulk I/O scratch buffer (eliminates per-sample DirectByteBuffer JNI crossings & byte-order hazards)
+    private var ioScratchBytes: ByteArray = ByteArray(IO_SCRATCH_BYTES)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val encoding = inputAudioFormat.encoding
@@ -238,9 +271,11 @@ class ParametricEqAudioProcessor(
             return
         }
 
+        val wasActive = isProcessingActive
+        val hadPeqBands = activeBands.isNotEmpty()
         val replayGain = if (snap.replayGainLinear.isFinite()) snap.replayGainLinear.coerceIn(0.1, 2.5) else 1.0
         val hasReplayGain = kotlin.math.abs(replayGain - 1.0) >= 0.004
-        val peqActive = snap.config.enabled && snap.zuneEffectLevel == 0
+        val peqActive = snap.config.enabled && snap.zuneEffectLevel == 0 && !snap.vinylFilter.enabled
 
         if (!peqActive) {
             if (!hasReplayGain) {
@@ -268,7 +303,7 @@ class ParametricEqAudioProcessor(
             return
         }
 
-        if (resetState || z1.size != computed.size || (z1.isNotEmpty() && z1[0].size != channelCount)) {
+        if (resetState || !wasActive || !hadPeqBands || z1.size != computed.size || (z1.isNotEmpty() && z1[0].size != channelCount)) {
             z1 = Array(computed.size) { DoubleArray(channelCount) }
             z2 = Array(computed.size) { DoubleArray(channelCount) }
         }
@@ -293,8 +328,10 @@ class ParametricEqAudioProcessor(
         syncCoefficientsIfNeeded(resetState = false)
 
         val outBuffer = replaceOutputBuffer(remaining)
-        if (outBuffer.order() != inputBuffer.order()) {
-            outBuffer.order(inputBuffer.order())
+        // Android MediaCodec PCM buffers arrive tagged BIG_ENDIAN despite containing native
+        // Little-Endian PCM bytes. Always keep output in nativeOrder() and decode/encode explicitly.
+        if (outBuffer.order() != ByteOrder.nativeOrder()) {
+            outBuffer.order(ByteOrder.nativeOrder())
         }
         if (!isProcessingActive) {
             outBuffer.put(inputBuffer)
@@ -309,58 +346,98 @@ class ParametricEqAudioProcessor(
 
         try {
             if (pcmEncoding == C.ENCODING_PCM_16BIT) {
-                val sampleCount = remaining / 2
-                var ch = 0
-                for (s in 0 until sampleCount) {
-                    var x = (inputBuffer.short.toDouble() / 32768.0) * gain
-                    for (b in 0 until bandCount) {
-                        val c = bands[b]
-                        if (c.isIdentity) continue
-                        val y = c.b0 * x + z1[b][ch]
-                        val nextZ1 = c.b1 * x - c.a1 * y + z2[b][ch]
-                        val nextZ2 = c.b2 * x - c.a2 * y
-                        if (y.isFinite() && nextZ1.isFinite() && nextZ2.isFinite()) {
-                            z1[b][ch] = if (kotlin.math.abs(nextZ1) < 1e-18) 0.0 else nextZ1
-                            z2[b][ch] = if (kotlin.math.abs(nextZ2) < 1e-18) 0.0 else nextZ2
-                            x = y
-                        } else {
-                            z1[b][ch] = 0.0
-                            z2[b][ch] = 0.0
-                            x = 0.0
+                val bytesPerFrame = channels * 2
+                if (ioScratchBytes.size < bytesPerFrame) {
+                    ioScratchBytes = ByteArray(bytesPerFrame * 64)
+                }
+                val ioBuf = ioScratchBytes
+                val framesPerChunk = (ioBuf.size / bytesPerFrame).coerceAtLeast(1)
+                var framesLeft = remaining / bytesPerFrame
+                while (framesLeft > 0) {
+                    val framesNow = min(framesLeft, framesPerChunk)
+                    val chunkBytes = framesNow * bytesPerFrame
+                    inputBuffer.get(ioBuf, 0, chunkBytes)
+                    var offset = 0
+                    for (f in 0 until framesNow) {
+                        for (ch in 0 until channels) {
+                            val lo = ioBuf[offset].toInt() and 0xFF
+                            val hi = ioBuf[offset + 1].toInt()
+                            val rawSample = (hi shl 8) or lo
+                            var x = (rawSample.toDouble() / 32768.0) * gain
+                            for (b in 0 until bandCount) {
+                                val c = bands[b]
+                                if (c.isIdentity) continue
+                                val y = c.b0 * x + z1[b][ch]
+                                val nextZ1 = c.b1 * x - c.a1 * y + z2[b][ch]
+                                val nextZ2 = c.b2 * x - c.a2 * y
+                                if (y.isFinite() && nextZ1.isFinite() && nextZ2.isFinite()) {
+                                    z1[b][ch] = if (kotlin.math.abs(nextZ1) < 1e-18) 0.0 else nextZ1
+                                    z2[b][ch] = if (kotlin.math.abs(nextZ2) < 1e-18) 0.0 else nextZ2
+                                    x = y
+                                } else {
+                                    z1[b][ch] = 0.0
+                                    z2[b][ch] = 0.0
+                                    x = 0.0
+                                }
+                            }
+                            val safeX = if (x.isFinite()) x else 0.0
+                            val clamped = (safeX * 32767.0).roundToInt().coerceIn(-32768, 32767)
+                            ioBuf[offset] = (clamped and 0xFF).toByte()
+                            ioBuf[offset + 1] = ((clamped ushr 8) and 0xFF).toByte()
+                            offset += 2
                         }
                     }
-                    val safeX = if (x.isFinite()) x else 0.0
-                    val clamped = (safeX * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort()
-                    outBuffer.putShort(clamped)
-                    ch++
-                    if (ch >= channels) ch = 0
+                    outBuffer.put(ioBuf, 0, chunkBytes)
+                    framesLeft -= framesNow
                 }
             } else {
-                val sampleCount = remaining / 4
-                var ch = 0
-                for (s in 0 until sampleCount) {
-                    val raw = inputBuffer.float.toDouble()
-                    var x = (if (raw.isFinite()) raw.coerceIn(-4.0, 4.0) else 0.0) * gain
-                    for (b in 0 until bandCount) {
-                        val c = bands[b]
-                        if (c.isIdentity) continue
-                        val y = c.b0 * x + z1[b][ch]
-                        val nextZ1 = c.b1 * x - c.a1 * y + z2[b][ch]
-                        val nextZ2 = c.b2 * x - c.a2 * y
-                        if (y.isFinite() && nextZ1.isFinite() && nextZ2.isFinite()) {
-                            z1[b][ch] = if (kotlin.math.abs(nextZ1) < 1e-18) 0.0 else nextZ1
-                            z2[b][ch] = if (kotlin.math.abs(nextZ2) < 1e-18) 0.0 else nextZ2
-                            x = y
-                        } else {
-                            z1[b][ch] = 0.0
-                            z2[b][ch] = 0.0
-                            x = 0.0
+                val bytesPerFrame = channels * 4
+                if (ioScratchBytes.size < bytesPerFrame) {
+                    ioScratchBytes = ByteArray(bytesPerFrame * 64)
+                }
+                val ioBuf = ioScratchBytes
+                val framesPerChunk = (ioBuf.size / bytesPerFrame).coerceAtLeast(1)
+                var framesLeft = remaining / bytesPerFrame
+                while (framesLeft > 0) {
+                    val framesNow = min(framesLeft, framesPerChunk)
+                    val chunkBytes = framesNow * bytesPerFrame
+                    inputBuffer.get(ioBuf, 0, chunkBytes)
+                    var offset = 0
+                    for (f in 0 until framesNow) {
+                        for (ch in 0 until channels) {
+                            val bits = (ioBuf[offset].toInt() and 0xFF) or
+                                ((ioBuf[offset + 1].toInt() and 0xFF) shl 8) or
+                                ((ioBuf[offset + 2].toInt() and 0xFF) shl 16) or
+                                ((ioBuf[offset + 3].toInt() and 0xFF) shl 24)
+                            val raw = Float.fromBits(bits).toDouble()
+                            var x = (if (raw.isFinite()) raw.coerceIn(-4.0, 4.0) else 0.0) * gain
+                            for (b in 0 until bandCount) {
+                                val c = bands[b]
+                                if (c.isIdentity) continue
+                                val y = c.b0 * x + z1[b][ch]
+                                val nextZ1 = c.b1 * x - c.a1 * y + z2[b][ch]
+                                val nextZ2 = c.b2 * x - c.a2 * y
+                                if (y.isFinite() && nextZ1.isFinite() && nextZ2.isFinite()) {
+                                    z1[b][ch] = if (kotlin.math.abs(nextZ1) < 1e-18) 0.0 else nextZ1
+                                    z2[b][ch] = if (kotlin.math.abs(nextZ2) < 1e-18) 0.0 else nextZ2
+                                    x = y
+                                } else {
+                                    z1[b][ch] = 0.0
+                                    z2[b][ch] = 0.0
+                                    x = 0.0
+                                }
+                            }
+                            val safeX = if (x.isFinite()) x.coerceIn(-1.0, 1.0) else 0.0
+                            val outBits = safeX.toFloat().toRawBits()
+                            ioBuf[offset] = (outBits and 0xFF).toByte()
+                            ioBuf[offset + 1] = ((outBits ushr 8) and 0xFF).toByte()
+                            ioBuf[offset + 2] = ((outBits ushr 16) and 0xFF).toByte()
+                            ioBuf[offset + 3] = ((outBits ushr 24) and 0xFF).toByte()
+                            offset += 4
                         }
                     }
-                    val safeX = if (x.isFinite()) x.coerceIn(-1.0, 1.0) else 0.0
-                    outBuffer.putFloat(safeX.toFloat())
-                    ch++
-                    if (ch >= channels) ch = 0
+                    outBuffer.put(ioBuf, 0, chunkBytes)
+                    framesLeft -= framesNow
                 }
             }
             // Guarantee 100% consumption of inputBuffer even on odd trailing bytes
@@ -377,5 +454,9 @@ class ParametricEqAudioProcessor(
         }
 
         outBuffer.flip()
+    }
+
+    companion object {
+        private const val IO_SCRATCH_BYTES = 8192
     }
 }

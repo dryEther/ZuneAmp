@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Person
@@ -38,7 +41,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -46,9 +51,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,6 +111,7 @@ import com.example.ui.theme.ZuneSurfaceVariant
 import com.example.ui.theme.ZuneTextPrimary
 import com.example.ui.theme.ZuneTextSecondary
 import com.example.ui.theme.ZuneTextTertiary
+import com.example.ui.theme.ZuneCyan
 import com.example.ui.theme.ZuneThemeColorController
 import com.example.ui.theme.ZuneWhite
 
@@ -121,6 +131,7 @@ fun MusicHomeScreen(
     history: List<PlayHistoryEntity>,
     cachedMetadataCount: Int = 0,
     isOfflineBrowseMode: Boolean = false,
+    isRestoringSession: Boolean = false,
     cachedRecentlyPlayedAlbums: List<Album> = emptyList(),
     cachedRecentlyPlayedArtists: List<Artist> = emptyList(),
     onToggleOfflineBrowse: () -> Unit = {},
@@ -145,11 +156,29 @@ fun MusicHomeScreen(
     isRefreshingSmartPlaylists: Boolean = false,
     onRefreshSmartPlaylists: () -> Unit = {},
     onSaveSmartPlaylist: (com.example.model.SmartPlaylistBundle) -> Unit = {},
+    librarySourceFilter: com.example.model.LibrarySourceFilter = com.example.model.LibrarySourceFilter.ALL,
+    hasMultipleLibrarySources: Boolean = false,
+    onSelectLibrarySourceFilter: ((com.example.model.LibrarySourceFilter) -> Unit)? = null,
+    onAddLocalMusicFolder: (() -> Unit)? = null,
+    predictiveCacheState: com.example.model.PredictiveCacheUiState = com.example.model.PredictiveCacheUiState(),
+    queueRunway: List<com.example.model.QueueRunwayItem> = emptyList(),
+    playbackSettings: com.example.model.PlaybackSettings = com.example.model.PlaybackSettings(),
+    onUpdatePlaybackSettings: ((com.example.model.PlaybackSettings) -> Unit)? = null,
+    onWarmRadioMix: ((QuickMix) -> Unit)? = null,
+    onPlayRadioMix: ((QuickMix) -> Unit)? = null,
+    onWarmAllTopMixes: (() -> Unit)? = null,
+    onCancelPredictiveWarming: (() -> Unit)? = null,
+    onPrefetchQueueLyrics: (() -> Unit)? = null,
+    onJumpToQueueIndex: ((Int) -> Unit)? = null,
+    onOpenSonicAdventure: (() -> Unit)? = null,
+    offlineReadyTracks: List<Track> = emptyList(),
+    onWarmOfflineQuickPlay: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isDuneSkin = ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     var universalQuery by rememberSaveable { mutableStateOf("") }
     var activeSmartPlaylist by remember { mutableStateOf<com.example.model.SmartPlaylistBundle?>(null) }
+    var showPredictiveSheet by remember { mutableStateOf(false) }
     val kineticState = rememberZuneKineticScrollState()
     val kineticFling = rememberZuneKineticFlingBehavior(kineticState)
 
@@ -228,47 +257,52 @@ fun MusicHomeScreen(
         }
     }
 
-    // Universal search matches across Artists, Albums, and Tracks — evaluated lazily ONLY when universalQuery is non-blank
-    val matchedArtists = remember(universalQuery, allArtists, effectiveRecentPlayedArtists) {
-        if (universalQuery.isBlank()) {
-            emptyList()
+    // Universal search matches across Artists, Albums, and Tracks — debounced and computed off the main thread for 25k+ track smoothness
+    val universalMatches by produceState(
+        initialValue = Triple(emptyList<Artist>(), emptyList<Album>(), emptyList<Track>()),
+        universalQuery,
+        allArtists,
+        allAlbums,
+        allTracks,
+        effectiveRecentPlayedArtists,
+        effectiveRecentPlayedAlbums,
+        combinedRecentlyPlayed
+    ) {
+        val q = universalQuery.trim()
+        if (q.isBlank()) {
+            value = Triple(emptyList(), emptyList(), emptyList())
         } else {
-            (allArtists.asSequence() + effectiveRecentPlayedArtists.asSequence())
-                .filter { it.name.contains(universalQuery, ignoreCase = true) }
-                .distinctBy { it.name.lowercase() }
-                .take(8)
-                .toList()
+            delay(110L)
+            value = withContext(Dispatchers.Default) {
+                val artistsResult = (allArtists.asSequence() + effectiveRecentPlayedArtists.asSequence())
+                    .filter { it.name.contains(q, ignoreCase = true) }
+                    .distinctBy { it.name.lowercase() }
+                    .take(8)
+                    .toList()
+                val albumsResult = (allAlbums.asSequence() + effectiveRecentPlayedAlbums.asSequence())
+                    .filter {
+                        it.title.contains(q, ignoreCase = true) ||
+                            it.artist.contains(q, ignoreCase = true)
+                    }
+                    .distinctBy { "${it.title.lowercase()}_${it.artist.lowercase()}" }
+                    .take(10)
+                    .toList()
+                val tracksResult = (allTracks.asSequence() + combinedRecentlyPlayed.asSequence())
+                    .filter {
+                        it.title.contains(q, ignoreCase = true) ||
+                            it.artist.contains(q, ignoreCase = true) ||
+                            it.album.contains(q, ignoreCase = true)
+                    }
+                    .distinctBy { it.ratingKey.ifBlank { it.id } }
+                    .take(20)
+                    .toList()
+                Triple(artistsResult, albumsResult, tracksResult)
+            }
         }
     }
-    val matchedAlbums = remember(universalQuery, allAlbums, effectiveRecentPlayedAlbums) {
-        if (universalQuery.isBlank()) {
-            emptyList()
-        } else {
-            (allAlbums.asSequence() + effectiveRecentPlayedAlbums.asSequence())
-                .filter {
-                    it.title.contains(universalQuery, ignoreCase = true) ||
-                        it.artist.contains(universalQuery, ignoreCase = true)
-                }
-                .distinctBy { "${it.title.lowercase()}_${it.artist.lowercase()}" }
-                .take(10)
-                .toList()
-        }
-    }
-    val matchedTracks = remember(universalQuery, allTracks, combinedRecentlyPlayed) {
-        if (universalQuery.isBlank()) {
-            emptyList()
-        } else {
-            (allTracks.asSequence() + combinedRecentlyPlayed.asSequence())
-                .filter {
-                    it.title.contains(universalQuery, ignoreCase = true) ||
-                        it.artist.contains(universalQuery, ignoreCase = true) ||
-                        it.album.contains(universalQuery, ignoreCase = true)
-                }
-                .distinctBy { it.ratingKey.ifBlank { it.id } }
-                .take(20)
-                .toList()
-        }
-    }
+    val matchedArtists = universalMatches.first
+    val matchedAlbums = universalMatches.second
+    val matchedTracks = universalMatches.third
 
     ZunePullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -291,10 +325,125 @@ fun MusicHomeScreen(
         item(key = "home_subtle_server_indicator") {
             SubtleServerConnectionIndicator(
                 config = serverConfig,
-                cachedMetadataCount = cachedMetadataCount.coerceAtLeast(combinedRecentlyPlayed.size),
+                cachedMetadataCount = if (isOfflineBrowseMode) {
+                    offlineReadyTracks.size
+                } else {
+                    maxOf(cachedMetadataCount, combinedRecentlyPlayed.size, allTracks.size)
+                },
                 isOfflineBrowseMode = isOfflineBrowseMode,
                 onToggleOfflineBrowse = onToggleOfflineBrowse
             )
+        }
+
+        // Source filter bar when both on-device and server libraries are active
+        if (hasMultipleLibrarySources && onSelectLibrarySourceFilter != null) {
+            item(key = "home_source_filter_bar") {
+                com.example.ui.components.LibrarySourceFilterBar(
+                    selectedFilter = librarySourceFilter,
+                    onSelectFilter = onSelectLibrarySourceFilter,
+                    visible = true
+                )
+            }
+        }
+
+        // Empty-state notice when the user enables Offline Mode with no offline-ready songs yet
+        if (isOfflineBrowseMode && allTracks.isEmpty() && allAlbums.isEmpty() && allArtists.isEmpty()) {
+            item(key = "home_offline_empty_state_card") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("home_offline_empty_state_card"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = ZuneSurfaceVariant
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.offline_mode_icon_cd_offline),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PlexGold,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.offline_mode_enabled_empty_toast),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .zuneTilt(scaleDown = 0.94f, onClick = onToggleOfflineBrowse)
+                                .testTag("home_offline_empty_go_online_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = ZuneSurfaceHighlight
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.offline_mode_icon_cd_online),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PlexGold,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Whisper-quiet Plex connect row ONLY when no server has ever been configured and no cached library exists
+        if (!isRestoringSession &&
+            !isOfflineBrowseMode &&
+            !serverConfig.hasSavedSession &&
+            allTracks.isEmpty() &&
+            allAlbums.isEmpty() &&
+            allArtists.isEmpty() &&
+            cachedMetadataCount == 0
+        ) {
+            item(key = "home_subtle_connect_row") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onNavigateSection(PivotSection.SETTINGS) }
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .testTag("home_connect_server_button"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(PlexGold)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.home_connect_plex_subtle),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PlexGold,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = stringResource(R.string.home_connect_plex_subtle),
+                        tint = ZuneTextTertiary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
 
         // Clear empty-state notice when connected to a Plex server that has no Music libraries
@@ -411,6 +560,34 @@ fun MusicHomeScreen(
                 )
             }
         } else {
+            // Compact Home Quickplay DJ & Predictive Zero-Wait Command Deck
+            if (allTracks.isNotEmpty() || effectiveQuickMixes.isNotEmpty() || smartPlaylists.isNotEmpty() || combinedRecentlyPlayed.isNotEmpty()) {
+                item(key = "home_quickplay_command_deck") {
+                    com.example.ui.components.HomeQuickplayCommandDeck(
+                        predictiveState = predictiveCacheState,
+                        activeDjMode = activeDjMode,
+                        isGuestDjEnabled = isGuestDjEnabled,
+                        onOpenPredictiveSheet = { showPredictiveSheet = true },
+                        onToggleWarmAll = {
+                            if (predictiveCacheState.isWarming) {
+                                onCancelPredictiveWarming?.invoke()
+                            } else {
+                                onWarmAllTopMixes?.invoke()
+                            }
+                        },
+                        onSelectDjMode = { mode -> onSelectDjMode?.invoke(mode) },
+                        onLaunchSmartShuffle = {
+                            val pool = allTracks.ifEmpty { combinedRecentlyPlayed }
+                            if (pool.isNotEmpty()) {
+                                val shuffled = pool.shuffled()
+                                onPlayTrack(shuffled.first(), shuffled)
+                            }
+                        },
+                        onOpenSonicAdventure = onOpenSonicAdventure
+                    )
+                }
+            }
+
             // 0. Living "MADE FOR NOW" Auto-Updating Smart Playlists Carousel with Generative Art
             if (smartPlaylists.isNotEmpty() || isRefreshingSmartPlaylists) {
                 item(key = "home_smart_playlists_carousel") {
@@ -498,11 +675,10 @@ fun MusicHomeScreen(
 
                     if (combinedRecentlyPlayed.isNotEmpty()) {
                         Text(
-                            text = "ROOM OFFLINE METADATA CACHE • ${combinedRecentlyPlayed.size} SONGS • ${effectiveRecentPlayedAlbums.size} ALBUMS • ${effectiveRecentPlayedArtists.size} ARTISTS",
+                            text = "${combinedRecentlyPlayed.size} songs • ${effectiveRecentPlayedAlbums.size} albums",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isOfflineBrowseMode) ZuneAmber else ZuneTextTertiary,
-                            letterSpacing = 1.2.sp,
-                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
                             modifier = Modifier
                                 .zuneParallaxLayer(depthFactor = 0.65f)
                                 .padding(horizontal = 20.dp, vertical = 2.dp)
@@ -538,7 +714,7 @@ fun MusicHomeScreen(
                         if (effectiveRecentPlayedAlbums.isNotEmpty() || effectiveRecentPlayedArtists.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "RECENTLY PLAYED ALBUMS & ARTISTS (OFFLINE BROWSABLE)",
+                                text = "RECENT ALBUMS & ARTISTS",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ZuneTextTertiary,
                                 letterSpacing = 1.2.sp,
@@ -700,26 +876,19 @@ fun MusicHomeScreen(
                             }
                         }
                     } else {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = ZuneSurfaceVariant
-                        ) {
-                            Text(
-                                text = "Tracks you play on Plexamp or Zune are automatically cached in Room SQLite so you can browse your recently played songs, albums, and artists offline.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ZuneTextSecondary,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.home_recently_played_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextTertiary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
 
-            // 2. Zune "RECENTLY ADDED" Hub (New Albums & Fresh Tracks)
-            item(key = "home_recently_added") {
+            // 2. Zune "RECENTLY ADDED" Hub (New Albums & Fresh Tracks — shown once library has items)
+            if (effectiveNewAlbums.isNotEmpty() || effectiveNewTracks.isNotEmpty()) {
+                item(key = "home_recently_added") {
                 val recentAddedAlbumsState = rememberLazyListState()
                 val freshTracksState = rememberLazyListState()
                 Column(modifier = Modifier.padding(top = 20.dp)) {
@@ -857,6 +1026,7 @@ fun MusicHomeScreen(
                     }
                 }
             }
+            }
 
             // 3. Radio Stations (Instant Plexamp-Style Radio Mixes)
             item(key = "home_sonic_mixes") {
@@ -903,8 +1073,12 @@ fun MusicHomeScreen(
                             items(effectiveQuickMixes, key = { it.id }) { mix ->
                                 QuickMixCard(
                                     mix = mix,
+                                    readiness = predictiveCacheState.readinessByMixId[mix.id],
+                                    onWarmMix = onWarmRadioMix?.let { callback -> { callback(mix) } },
                                     onPlay = {
-                                        if (mix.tracks.isNotEmpty()) {
+                                        if (onPlayRadioMix != null) {
+                                            onPlayRadioMix(mix)
+                                        } else if (mix.tracks.isNotEmpty()) {
                                             onPlayTrack(mix.tracks.first(), mix.tracks)
                                         }
                                     }
@@ -912,20 +1086,12 @@ fun MusicHomeScreen(
                             }
                         }
                     } else {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = ZuneSurfaceVariant
-                        ) {
-                            Text(
-                                text = stringResource(R.string.radio_stations_empty_message),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ZuneTextSecondary,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.radio_stations_empty_message),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextTertiary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -1005,8 +1171,12 @@ fun MusicHomeScreen(
                                                     "MIX" -> {
                                                         val rawId = pin.itemId.removePrefix("mix:")
                                                         val match = effectiveQuickMixes.firstOrNull { it.id == rawId } ?: effectiveQuickMixes.firstOrNull()
-                                                        if (match != null && match.tracks.isNotEmpty()) {
-                                                            onPlayTrack(match.tracks.first(), match.tracks)
+                                                        if (match != null) {
+                                                            if (onPlayRadioMix != null) {
+                                                                onPlayRadioMix(match)
+                                                            } else if (match.tracks.isNotEmpty()) {
+                                                                onPlayTrack(match.tracks.first(), match.tracks)
+                                                            }
                                                         }
                                                     }
                                                     "PLAYLIST" -> {
@@ -1027,20 +1197,12 @@ fun MusicHomeScreen(
                             }
                         }
                     } else {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = ZuneSurfaceVariant
-                        ) {
-                            Text(
-                                text = "Pin your favorite albums, artists, or mixes for instant access on Quickplay.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ZuneTextSecondary,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.home_pins_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuneTextTertiary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -1136,6 +1298,25 @@ fun MusicHomeScreen(
                 onSaveSmartPlaylist(it)
             },
             onRefresh = onRefreshSmartPlaylists
+        )
+    }
+
+    if (showPredictiveSheet) {
+        com.example.ui.components.PredictiveCacheControlSheet(
+            predictiveState = predictiveCacheState,
+            queueRunway = queueRunway,
+            radioMixes = effectiveQuickMixes,
+            playbackSettings = playbackSettings,
+            onDismiss = { showPredictiveSheet = false },
+            onUpdateSettings = { updated -> onUpdatePlaybackSettings?.invoke(updated) },
+            onWarmAllTopMixes = { onWarmAllTopMixes?.invoke() },
+            onCancelWarming = { onCancelPredictiveWarming?.invoke() },
+            onWarmMix = { mix -> onWarmRadioMix?.invoke(mix) },
+            onPrefetchQueueLyrics = { onPrefetchQueueLyrics?.invoke() },
+            onJumpToQueueIndex = { index ->
+                onJumpToQueueIndex?.invoke(index)
+                showPredictiveSheet = false
+            }
         )
     }
 }
@@ -1701,9 +1882,9 @@ fun SubtleServerConnectionIndicator(
     isOfflineBrowseMode: Boolean = false,
     onToggleOfflineBrowse: () -> Unit = {}
 ) {
-    // Only display a whisper-quiet Zune status line when connected or when browsing offline cache;
+    // Only display a whisper-quiet Zune status line when connected, saved offline, or browsing cache;
     // never show a "connect to plex" banner on the Music tab.
-    if (!config.isConnected && !isOfflineBrowseMode && cachedMetadataCount == 0) {
+    if (!config.hasSavedSession && !isOfflineBrowseMode && cachedMetadataCount == 0) {
         return
     }
 
@@ -1728,6 +1909,7 @@ fun SubtleServerConnectionIndicator(
                             isOfflineBrowseMode -> ZuneAmber.copy(alpha = 0.85f)
                             config.isConnected && !config.hasMusicLibraries -> PlexGold.copy(alpha = 0.9f)
                             config.isConnected -> ZuneGreen.copy(alpha = 0.85f)
+                            config.hasSavedSession -> ZuneAmber.copy(alpha = 0.85f)
                             else -> ZuneTextTertiary.copy(alpha = 0.6f)
                         }
                     )
@@ -1735,7 +1917,9 @@ fun SubtleServerConnectionIndicator(
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = when {
-                    isOfflineBrowseMode -> "offline cache • $cachedMetadataCount songs"
+                    isOfflineBrowseMode -> {
+                        "offline mode • $cachedMetadataCount offline-ready songs"
+                    }
                     config.isConnected && !config.hasMusicLibraries -> {
                         val serverLabel = config.serverName.ifBlank { "plex" }.lowercase()
                         "connected • $serverLabel • no music library"
@@ -1745,36 +1929,19 @@ fun SubtleServerConnectionIndicator(
                         val libLabel = config.selectedSectionNames.takeIf { it.isNotBlank() }?.let { " • ${it.lowercase()}" }.orEmpty()
                         "connected • $serverLabel$libLabel"
                     }
+                    config.hasSavedSession -> {
+                        val serverLabel = config.serverName.ifBlank { "plex" }.lowercase()
+                        "cached • $serverLabel • $cachedMetadataCount songs"
+                    }
                     else -> "cached • $cachedMetadataCount songs"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = ZuneTextTertiary,
+                color = if (isOfflineBrowseMode) ZuneAmber else ZuneTextTertiary,
                 fontSize = 10.sp,
                 letterSpacing = 0.6.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-
-        if (cachedMetadataCount > 0 || isOfflineBrowseMode || config.isConnected) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                modifier = Modifier
-                    .zuneTilt(scaleDown = 0.94f, onClick = onToggleOfflineBrowse)
-                    .testTag("toggle_offline_browse_button"),
-                shape = RoundedCornerShape(8.dp),
-                color = if (isOfflineBrowseMode) ZuneAmber.copy(alpha = 0.18f) else Color.Transparent
-            ) {
-                Text(
-                    text = if (isOfflineBrowseMode) "offline on" else "offline cache",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isOfflineBrowseMode) ZuneAmber else ZuneTextTertiary.copy(alpha = 0.75f),
-                    fontWeight = if (isOfflineBrowseMode) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.6.sp,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
         }
     }
 }
@@ -1993,7 +2160,9 @@ private fun DuneArrakisFieldDeckHudCard(
 @Composable
 fun QuickMixCard(
     mix: QuickMix,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    readiness: com.example.model.MixCacheReadiness? = null,
+    onWarmMix: (() -> Unit)? = null
 ) {
     val isDuneSkin = ZuneThemeColorController.activeSkinMode == AppSkinMode.DUNE_ARRAKIS
     val cardShape = if (isDuneSkin) {
@@ -2001,6 +2170,7 @@ fun QuickMixCard(
     } else {
         RoundedCornerShape(16.dp)
     }
+    val accentInstant = if (isDuneSkin) DunePoisonBlue else ZuneCyan
     Card(
         modifier = Modifier
             .width(220.dp)
@@ -2041,7 +2211,7 @@ fun QuickMixCard(
                         }
                     )
                 )
-                .padding(14.dp)
+                .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 14.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
@@ -2052,38 +2222,115 @@ fun QuickMixCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
-                    Text(
-                        text = if (isDuneSkin) "SPICE MELANGE FLOW" else stringResource(R.string.radio_stations_card_badge),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
-                        color = if (isDuneSkin) DunePoisonBlue else ZuneWhite.copy(alpha = 0.8f),
-                        letterSpacing = 1.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    val playIconShape = if (isDuneSkin) CutCornerShape(8.dp) else CircleShape
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(playIconShape)
-                            .background(
-                                if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.25f) else ZuneWhite.copy(alpha = 0.25f)
-                            )
-                            .then(
-                                if (isDuneSkin) {
-                                    Modifier.border(1.dp, DunePoisonBlue, playIconShape)
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .padding(top = 4.dp, end = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = stringResource(R.string.radio_stations_play_cd),
-                            tint = if (isDuneSkin) DunePoisonBlue else ZuneWhite,
-                            modifier = Modifier.size(20.dp)
+                        Text(
+                            text = if (isDuneSkin) "SPICE MELANGE FLOW" else stringResource(R.string.radio_stations_card_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = if (isDuneSkin) DuneTelemetryFontFamily else null,
+                            color = if (isDuneSkin) DunePoisonBlue else ZuneWhite.copy(alpha = 0.8f),
+                            letterSpacing = 1.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+
+                        if (readiness != null && (readiness.isWarming || readiness.allLocal || readiness.leadTrackReady)) {
+                            val badgeLabel = when {
+                                readiness.isWarming -> stringResource(R.string.radio_station_warming_badge)
+                                readiness.allLocal -> stringResource(R.string.radio_station_local_badge)
+                                else -> stringResource(R.string.radio_station_ready_badge, readiness.readyCount)
+                            }
+                            val badgeColor = when {
+                                readiness.isWarming -> PlexGold
+                                readiness.allLocal -> ZuneGreen
+                                else -> accentInstant
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = ZuneDarkBackground.copy(alpha = 0.55f),
+                                modifier = Modifier.testTag("quick_mix_ready_badge_${mix.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (readiness.allLocal) Icons.Default.CheckCircle else Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        tint = badgeColor,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeColor,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onWarmMix != null && readiness?.allLocal != true) {
+                            IconButton(
+                                onClick = onWarmMix,
+                                modifier = Modifier.testTag("quick_mix_warm_${mix.id}")
+                            ) {
+                                if (readiness?.isWarming == true) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = PlexGold
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (readiness?.leadTrackReady == true && (readiness.readyCount >= 3)) {
+                                            Icons.Default.CheckCircle
+                                        } else {
+                                            Icons.Default.Bolt
+                                        },
+                                        contentDescription = stringResource(R.string.radio_station_warm_cd, mix.title),
+                                        tint = if (readiness?.leadTrackReady == true) accentInstant else ZuneWhite.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        val playIconShape = if (isDuneSkin) CutCornerShape(8.dp) else CircleShape
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(playIconShape)
+                                .background(
+                                    if (isDuneSkin) DunePoisonBlue.copy(alpha = 0.25f) else ZuneWhite.copy(alpha = 0.25f)
+                                )
+                                .then(
+                                    if (isDuneSkin) {
+                                        Modifier.border(1.dp, DunePoisonBlue, playIconShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = stringResource(R.string.radio_stations_play_cd),
+                                tint = if (isDuneSkin) DunePoisonBlue else ZuneWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 

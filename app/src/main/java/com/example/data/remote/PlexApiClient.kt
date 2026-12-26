@@ -6,8 +6,11 @@ import android.util.JsonToken
 import com.example.model.Album
 import com.example.model.Artist
 import com.example.model.Track
+import java.io.IOException
 import java.io.Reader
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -16,11 +19,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -410,6 +417,9 @@ open class PlexApiClient {
         )
     }
 
+    @Volatile
+    var lastTrackScanWasPartial: Boolean = false
+
     open suspend fun getArtists(
         serverUrl: String,
         token: String,
@@ -421,13 +431,15 @@ open class PlexApiClient {
         val allArtists = LinkedHashMap<String, Artist>()
         try {
             var start = 0
+            var activePageSize = pageSize.coerceAtLeast(50)
             while (true) {
-                val url = "$cleanUrl/library/sections/$sectionId/all?type=8&excludeFields=summary&X-Plex-Container-Start=$start&X-Plex-Container-Size=$pageSize"
+                currentCoroutineContext().ensureActive()
+                val url = "$cleanUrl/library/sections/$sectionId/all?type=8&excludeFields=summary&X-Plex-Container-Start=$start&X-Plex-Container-Size=$activePageSize"
                 val request = Request.Builder()
                     .url(url)
                     .header("X-Plex-Token", cleanToken)
                     .header("X-Plex-Container-Start", start.toString())
-                    .header("X-Plex-Container-Size", pageSize.toString())
+                    .header("X-Plex-Container-Size", activePageSize.toString())
                     .header("Accept", "application/json")
                     .header("X-Plex-Client-Identifier", clientIdentifier)
                     .build()
@@ -438,6 +450,7 @@ open class PlexApiClient {
                 var requestSucceeded = false
 
                 for (attempt in 1..3) {
+                    currentCoroutineContext().ensureActive()
                     try {
                         client.newCall(request).execute().use { response ->
                             if (response.isSuccessful) {
@@ -454,11 +467,18 @@ open class PlexApiClient {
                             }
                         }
                         if (requestSucceeded) break
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         if (attempt < 3) {
                             delay(500L * attempt)
                         }
                     }
+                }
+
+                if (!requestSucceeded && activePageSize > 150) {
+                    activePageSize = 150
+                    continue
                 }
 
                 val newlyAdded = allArtists.size - sizeBefore
@@ -467,6 +487,8 @@ open class PlexApiClient {
                 if (explicitTotalSize > 0 && start >= explicitTotalSize) break
             }
             allArtists.values.toList()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             allArtists.values.toList()
         }
@@ -484,18 +506,20 @@ open class PlexApiClient {
         val allAlbums = LinkedHashMap<String, Album>()
         try {
             var start = 0
+            var activePageSize = pageSize.coerceAtLeast(50)
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val url = if (artistRatingKey != null) {
-                    "$cleanUrl/library/metadata/$artistRatingKey/children?excludeFields=summary&X-Plex-Container-Start=$start&X-Plex-Container-Size=$pageSize"
+                    "$cleanUrl/library/metadata/$artistRatingKey/children?excludeFields=summary&X-Plex-Container-Start=$start&X-Plex-Container-Size=$activePageSize"
                 } else {
-                    "$cleanUrl/library/sections/$sectionId/all?type=9&excludeFields=summary&X-Plex-Container-Start=$start&X-Plex-Container-Size=$pageSize"
+                    "$cleanUrl/library/sections/$sectionId/all?type=9&excludeFields=summary&X-Plex-Container-Start=$start&X-Plex-Container-Size=$activePageSize"
                 }
 
                 val request = Request.Builder()
                     .url(url)
                     .header("X-Plex-Token", cleanToken)
                     .header("X-Plex-Container-Start", start.toString())
-                    .header("X-Plex-Container-Size", pageSize.toString())
+                    .header("X-Plex-Container-Size", activePageSize.toString())
                     .header("Accept", "application/json")
                     .header("X-Plex-Client-Identifier", clientIdentifier)
                     .build()
@@ -506,6 +530,7 @@ open class PlexApiClient {
                 var requestSucceeded = false
 
                 for (attempt in 1..3) {
+                    currentCoroutineContext().ensureActive()
                     try {
                         client.newCall(request).execute().use { response ->
                             if (response.isSuccessful) {
@@ -522,11 +547,18 @@ open class PlexApiClient {
                             }
                         }
                         if (requestSucceeded) break
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         if (attempt < 3) {
                             delay(500L * attempt)
                         }
                     }
+                }
+
+                if (!requestSucceeded && activePageSize > 150) {
+                    activePageSize = 150
+                    continue
                 }
 
                 val newlyAdded = allAlbums.size - sizeBefore
@@ -1565,6 +1597,41 @@ open class PlexApiClient {
     )
 
     /**
+     * Executes an OkHttp [Request] asynchronously so coroutine cancellation or `withTimeoutOrNull`
+     * immediately aborts the underlying HTTP socket instead of blocking a worker thread.
+     */
+    private suspend fun executeCallCancellable(
+        httpClient: OkHttpClient,
+        request: Request
+    ): Response = suspendCancellableCoroutine { cont ->
+        val call = httpClient.newCall(request)
+        cont.invokeOnCancellation {
+            try {
+                call.cancel()
+            } catch (_: Throwable) {
+            }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response)
+                } else {
+                    try {
+                        response.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        })
+    }
+
+    /**
      * Fetches a single paginated slice of tracks directly from Plex Media Server using
      * `X-Plex-Container-Start` and `X-Plex-Container-Size`, matching Plexamp's library browser.
      */
@@ -1594,7 +1661,7 @@ open class PlexApiClient {
                 .header("X-Plex-Client-Identifier", clientIdentifier)
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            executeCallCancellable(probeClient, request).use { response ->
                 if (!response.isSuccessful) {
                     return@use PlexPagedTracksResult(emptyList(), 0, false)
                 }
@@ -1609,17 +1676,18 @@ open class PlexApiClient {
                     hasMore = hasMore
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             PlexPagedTracksResult(emptyList(), 0, false)
         }
     }
 
     /**
-     * Searches tracks across the Plex Media Server using Plexamp's native endpoints:
+     * Searches tracks across the Plex Media Server using Plexamp's fast, cancellable endpoints:
      * - Page 0 combines `/hubs/search` (cross-field relevance search across title, artist, album)
-     *   with paginated `/library/sections/{sectionId}/all?type=10` queries on title, artist, and album.
-     * - Subsequent pages (`start > 0`) stream additional pages via `X-Plex-Container-Start` / `Size`
-     *   so every matching song in the library is reachable while scrolling.
+     *   with paginated `/library/sections/{sectionId}/all?type=10&title=...`.
+     * - Subsequent pages (`start > 0`) stream additional pages via `X-Plex-Container-Start` / `Size`.
      */
     open suspend fun searchTracksOnServer(
         serverUrl: String,
@@ -1653,11 +1721,13 @@ open class PlexApiClient {
                             .header("X-Plex-Client-Identifier", clientIdentifier)
                             .build()
                         try {
-                            probeClient.newCall(request).execute().use { response ->
+                            executeCallCancellable(probeClient, request).use { response ->
                                 if (!response.isSuccessful) return@use emptyList<Track>()
                                 val charStream = response.body?.charStream() ?: return@use emptyList<Track>()
                                 parseHubSearchTracks(charStream, cleanUrl, cleanToken)
                             }
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (_: Throwable) {
                             emptyList()
                         }
@@ -1675,32 +1745,8 @@ open class PlexApiClient {
                     }
                 } else null
 
-                val artistJob: kotlinx.coroutines.Deferred<PlexPagedTracksResult>? = if (cleanSection.isNotBlank()) {
-                    async(Dispatchers.IO) {
-                        fetchFilteredTracksPage(
-                            cleanUrl, cleanToken, cleanSection,
-                            filterParam = "artist.title=$encodedQuery",
-                            start = safeStart,
-                            pageSize = safeSize
-                        )
-                    }
-                } else null
-
-                val albumJob: kotlinx.coroutines.Deferred<PlexPagedTracksResult>? = if (cleanSection.isNotBlank()) {
-                    async(Dispatchers.IO) {
-                        fetchFilteredTracksPage(
-                            cleanUrl, cleanToken, cleanSection,
-                            filterParam = "album.title=$encodedQuery",
-                            start = safeStart,
-                            pageSize = safeSize
-                        )
-                    }
-                } else null
-
                 val hubTracks = hubJob?.await().orEmpty()
                 val titlePage = titleJob?.await() ?: PlexPagedTracksResult(emptyList(), 0, false)
-                val artistPage = artistJob?.await() ?: PlexPagedTracksResult(emptyList(), 0, false)
-                val albumPage = albumJob?.await() ?: PlexPagedTracksResult(emptyList(), 0, false)
 
                 val merged = LinkedHashMap<String, Track>()
                 fun addAllUnique(list: List<Track>) {
@@ -1711,19 +1757,15 @@ open class PlexApiClient {
                         }
                     }
                 }
-                // Preserve Plex /hubs/search top relevance first on page 0, then full section matches
+                // Preserve Plex /hubs/search top relevance first on page 0, then section title matches
                 addAllUnique(hubTracks)
                 addAllUnique(titlePage.items)
-                addAllUnique(artistPage.items)
-                addAllUnique(albumPage.items)
 
                 val items = merged.values.toList()
-                val hasMore = titlePage.hasMore || artistPage.hasMore || albumPage.hasMore
+                val hasMore = titlePage.hasMore
                 val estimatedTotal = maxOf(
                     safeStart + items.size,
-                    titlePage.totalSize,
-                    artistPage.totalSize,
-                    albumPage.totalSize
+                    titlePage.totalSize
                 )
                 PlexPagedTracksResult(
                     items = items,
@@ -1731,12 +1773,14 @@ open class PlexApiClient {
                     hasMore = hasMore
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             PlexPagedTracksResult(emptyList(), 0, false)
         }
     }
 
-    private fun fetchFilteredTracksPage(
+    private suspend fun fetchFilteredTracksPage(
         cleanUrl: String,
         cleanToken: String,
         cleanSection: String,
@@ -1754,7 +1798,7 @@ open class PlexApiClient {
             .header("X-Plex-Client-Identifier", clientIdentifier)
             .build()
         return try {
-            probeClient.newCall(request).execute().use { response ->
+            executeCallCancellable(probeClient, request).use { response ->
                 if (!response.isSuccessful) return@use PlexPagedTracksResult(emptyList(), 0, false)
                 val charStream = response.body?.charStream()
                     ?: return@use PlexPagedTracksResult(emptyList(), 0, false)
@@ -1763,6 +1807,8 @@ open class PlexApiClient {
                 val hasMore = parsed.items.isNotEmpty() && (start + parsed.items.size) < total
                 PlexPagedTracksResult(parsed.items, total, hasMore)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             PlexPagedTracksResult(emptyList(), 0, false)
         }
@@ -1831,6 +1877,267 @@ open class PlexApiClient {
             reader.endObject()
         }
         return items
+    }
+
+    data class PlexLibrarySearchResult(
+        val tracks: List<Track> = emptyList(),
+        val albums: List<Album> = emptyList(),
+        val artists: List<Artist> = emptyList()
+    )
+
+    /**
+     * Queries Plex `/hubs/search` across the entire server library and extracts matching
+     * tracks, albums, and artists in a single fast streaming pass.
+     */
+    open suspend fun searchLibraryHubsOnServer(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        query: String,
+        limit: Int = 80
+    ): PlexLibrarySearchResult = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val cleanQuery = query.trim()
+        val safeLimit = limit.coerceIn(10, 150)
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanQuery.isBlank()) {
+            return@withContext PlexLibrarySearchResult()
+        }
+        val encodedQuery = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+        val sectionSuffix = if (cleanSection.isNotBlank()) "&sectionId=$cleanSection" else ""
+        val hubUrl = "$cleanUrl/hubs/search?query=$encodedQuery&limit=$safeLimit$sectionSuffix&excludeFields=summary,lyrics"
+        val request = Request.Builder()
+            .url(hubUrl)
+            .header("X-Plex-Token", cleanToken)
+            .header("Accept", "application/json")
+            .header("X-Plex-Client-Identifier", clientIdentifier)
+            .build()
+        try {
+            executeCallCancellable(probeClient, request).use { response ->
+                if (!response.isSuccessful) return@use PlexLibrarySearchResult()
+                val charStream = response.body?.charStream() ?: return@use PlexLibrarySearchResult()
+                parseHubSearchAll(charStream, cleanUrl, cleanToken)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            PlexLibrarySearchResult()
+        }
+    }
+
+    /**
+     * Searches albums directly on Plex Media Server across the entire library using `/hubs/search`
+     * combined with section `type=9&title=` matching.
+     */
+    open suspend fun searchAlbumsOnServer(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        query: String,
+        limit: Int = 80
+    ): List<Album> = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val cleanQuery = query.trim()
+        val safeLimit = limit.coerceIn(10, 150)
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanQuery.isBlank()) {
+            return@withContext emptyList()
+        }
+        val encodedQuery = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+        try {
+            coroutineScope {
+                val hubDeferred = async(Dispatchers.IO) {
+                    searchLibraryHubsOnServer(cleanUrl, cleanToken, cleanSection, cleanQuery, safeLimit).albums
+                }
+                val sectionDeferred = if (cleanSection.isNotBlank()) {
+                    async<List<Album>>(Dispatchers.IO) {
+                        val url = "$cleanUrl/library/sections/$cleanSection/all?type=9&title=$encodedQuery&excludeFields=summary&X-Plex-Container-Start=0&X-Plex-Container-Size=$safeLimit"
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("X-Plex-Token", cleanToken)
+                            .header("Accept", "application/json")
+                            .header("X-Plex-Client-Identifier", clientIdentifier)
+                            .build()
+                        try {
+                            executeCallCancellable(probeClient, req).use { resp ->
+                                if (!resp.isSuccessful) return@use emptyList<Album>()
+                                val stream = resp.body?.charStream() ?: return@use emptyList<Album>()
+                                parseAlbumsStreaming(stream, cleanUrl, cleanToken).items
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                } else null
+
+                val merged = LinkedHashMap<String, Album>()
+                for (alb in hubDeferred.await()) {
+                    val key = alb.ratingKey.ifBlank { alb.id }
+                    if (key.isNotBlank()) merged.putIfAbsent(key, alb)
+                }
+                for (alb in sectionDeferred?.await().orEmpty()) {
+                    val key = alb.ratingKey.ifBlank { alb.id }
+                    if (key.isNotBlank()) merged.putIfAbsent(key, alb)
+                }
+                merged.values.toList()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Searches artists directly on Plex Media Server across the entire library using `/hubs/search`
+     * combined with section `type=8&title=` matching.
+     */
+    open suspend fun searchArtistsOnServer(
+        serverUrl: String,
+        token: String,
+        sectionId: String,
+        query: String,
+        limit: Int = 80
+    ): List<Artist> = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanToken = token.trim()
+        val cleanSection = sectionId.trim()
+        val cleanQuery = query.trim()
+        val safeLimit = limit.coerceIn(10, 150)
+        if (cleanUrl.isBlank() || cleanToken.isBlank() || cleanQuery.isBlank()) {
+            return@withContext emptyList()
+        }
+        val encodedQuery = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+        try {
+            coroutineScope {
+                val hubDeferred = async(Dispatchers.IO) {
+                    searchLibraryHubsOnServer(cleanUrl, cleanToken, cleanSection, cleanQuery, safeLimit).artists
+                }
+                val sectionDeferred = if (cleanSection.isNotBlank()) {
+                    async<List<Artist>>(Dispatchers.IO) {
+                        val url = "$cleanUrl/library/sections/$cleanSection/all?type=8&title=$encodedQuery&excludeFields=summary&X-Plex-Container-Start=0&X-Plex-Container-Size=$safeLimit"
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("X-Plex-Token", cleanToken)
+                            .header("Accept", "application/json")
+                            .header("X-Plex-Client-Identifier", clientIdentifier)
+                            .build()
+                        try {
+                            executeCallCancellable(probeClient, req).use { resp ->
+                                if (!resp.isSuccessful) return@use emptyList<Artist>()
+                                val stream = resp.body?.charStream() ?: return@use emptyList<Artist>()
+                                parseArtistsStreaming(stream, cleanUrl, cleanToken).items
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                } else null
+
+                val merged = LinkedHashMap<String, Artist>()
+                for (art in hubDeferred.await()) {
+                    val key = art.ratingKey.ifBlank { art.id }
+                    if (key.isNotBlank()) merged.putIfAbsent(key, art)
+                }
+                for (art in sectionDeferred?.await().orEmpty()) {
+                    val key = art.ratingKey.ifBlank { art.id }
+                    if (key.isNotBlank()) merged.putIfAbsent(key, art)
+                }
+                merged.values.toList()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun parseHubSearchAll(
+        charStream: Reader,
+        cleanUrl: String,
+        cleanToken: String
+    ): PlexLibrarySearchResult {
+        val tracks = ArrayList<Track>()
+        val albums = ArrayList<Album>()
+        val artists = ArrayList<Artist>()
+        var trackIndexCounter = 0
+        JsonReader(charStream).use { reader ->
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) return PlexLibrarySearchResult()
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val rootName = reader.nextName()
+                if (rootName == "MediaContainer" && reader.peek() == JsonToken.BEGIN_OBJECT) {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "Hub" && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                    var hubType = ""
+                                    val hubTracks = ArrayList<Track>()
+                                    val hubAlbums = ArrayList<Album>()
+                                    val hubArtists = ArrayList<Artist>()
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        when (reader.nextName()) {
+                                            "type" -> hubType = nextStringSafe(reader)
+                                            "Metadata" -> {
+                                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                                    reader.beginArray()
+                                                    while (reader.hasNext()) {
+                                                        when {
+                                                            hubType.equals("track", ignoreCase = true) -> {
+                                                                trackIndexCounter++
+                                                                parseSingleTrack(reader, cleanUrl, cleanToken, trackIndexCounter)?.let { hubTracks.add(it) }
+                                                            }
+                                                            hubType.equals("album", ignoreCase = true) -> {
+                                                                parseSingleAlbum(reader, cleanUrl, cleanToken)?.let { hubAlbums.add(it) }
+                                                            }
+                                                            hubType.equals("artist", ignoreCase = true) -> {
+                                                                parseSingleArtist(reader, cleanUrl, cleanToken)?.let { hubArtists.add(it) }
+                                                            }
+                                                            else -> reader.skipValue()
+                                                        }
+                                                    }
+                                                    reader.endArray()
+                                                } else {
+                                                    reader.skipValue()
+                                                }
+                                            }
+                                            else -> reader.skipValue()
+                                        }
+                                    }
+                                    reader.endObject()
+                                    if (hubTracks.isNotEmpty()) tracks.addAll(hubTracks)
+                                    if (hubAlbums.isNotEmpty()) albums.addAll(hubAlbums)
+                                    if (hubArtists.isNotEmpty()) artists.addAll(hubArtists)
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                } else {
+                    reader.skipValue()
+                }
+            }
+            reader.endObject()
+        }
+        return PlexLibrarySearchResult(
+            tracks = tracks.distinctBy { it.ratingKey.ifBlank { it.id } },
+            albums = albums.distinctBy { it.ratingKey.ifBlank { it.id } },
+            artists = artists.distinctBy { it.ratingKey.ifBlank { it.id } }
+        )
     }
 
     /**
@@ -2019,10 +2326,10 @@ open class PlexApiClient {
         val cleanUrl = normalizeServerUrl(serverUrl)
         val cleanToken = token.trim()
         val allTracks = LinkedHashMap<String, Track>()
+        lastTrackScanWasPartial = false
         try {
             var start = 0
             var knownTotalSize = -1
-
             var activePageSize = pageSize.coerceAtLeast(50)
 
             while (true) {
@@ -2086,7 +2393,11 @@ open class PlexApiClient {
                     continue
                 }
 
-                if (!requestSucceeded || batchItems.isEmpty()) break
+                if (!requestSucceeded) {
+                    lastTrackScanWasPartial = true
+                    break
+                }
+                if (batchItems.isEmpty()) break
 
                 if (batchTotalSize > knownTotalSize) {
                     knownTotalSize = batchTotalSize
@@ -2134,10 +2445,16 @@ open class PlexApiClient {
                 if (knownTotalSize > 0 && start >= knownTotalSize) break
             }
 
+            if (albumRatingKey == null && knownTotalSize > 0 && allTracks.size < (knownTotalSize * 98) / 100) {
+                lastTrackScanWasPartial = true
+            }
+
             allTracks.values.toList()
         } catch (ce: CancellationException) {
+            lastTrackScanWasPartial = true
             throw ce
         } catch (t: Throwable) {
+            lastTrackScanWasPartial = true
             allTracks.values.toList()
         }
     }

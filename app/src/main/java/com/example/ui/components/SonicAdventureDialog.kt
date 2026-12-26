@@ -223,7 +223,11 @@ fun SonicAdventureBuilderDialog(
 
     val isExternalPicker = pickerState != null && onSearchQueryChange != null
     LaunchedEffect(isExternalPicker) {
-        if (isExternalPicker) {
+        if (isExternalPicker &&
+            pickerState!!.tracks.isEmpty() &&
+            !pickerState.isLoading &&
+            pickerState.query.isBlank()
+        ) {
             onOpenPicker?.invoke()
         }
     }
@@ -665,7 +669,7 @@ fun SonicAdventureBuilderDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val statusText = when {
-                        isLoadingInitial && activeQuery.isNotBlank() ->
+                        isLoadingInitial && candidateTracks.isEmpty() && activeQuery.isNotBlank() ->
                             stringResource(R.string.sonic_adventure_searching)
                         activeQuery.isNotBlank() ->
                             "Showing ${candidateTracks.size} of $totalMatchesCount matches"

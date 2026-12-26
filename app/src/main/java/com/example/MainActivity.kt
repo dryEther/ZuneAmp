@@ -3,8 +3,10 @@ package com.example
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -50,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.Album
 import com.example.model.Artist
+import com.example.model.LibrarySourceFilter
 import com.example.model.PivotSection
 import com.example.model.PlaybackSettings
 import com.example.model.Track
@@ -136,16 +139,46 @@ private fun applyOptimizedCompositionStrategyRecursively(view: View) {
     }
 }
 
+private data class WidgetLaunchRequest(
+    val launchMode: String,
+    val autoPlay: Boolean,
+    val nonce: Long
+)
+
 class MainActivity : ComponentActivity() {
     companion object {
         @Volatile
         private var hasPlayedLaunchIntro: Boolean = false
     }
 
+    private var pendingWidgetLaunchRequest by mutableStateOf<WidgetLaunchRequest?>(null)
+
+    private fun captureWidgetLaunchIntent(intent: android.content.Intent?) {
+        val mode = intent?.getStringExtra(com.example.widget.ZuneWidgetStateStore.EXTRA_WIDGET_LAUNCH_MODE)
+            ?.takeIf { it.isNotBlank() }
+            ?: return
+        val autoPlay = intent.getBooleanExtra(
+            com.example.widget.ZuneWidgetStateStore.EXTRA_WIDGET_AUTO_PLAY,
+            false
+        )
+        pendingWidgetLaunchRequest = WidgetLaunchRequest(
+            launchMode = mode,
+            autoPlay = autoPlay,
+            nonce = System.nanoTime()
+        )
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureWidgetLaunchIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(applicationContext)
         com.example.data.local.PlexServerStorage.getOrCreatePersistentDeviceName(applicationContext)
+        captureWidgetLaunchIntent(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 splashScreen.setOnExitAnimationListener { splashView ->
@@ -155,12 +188,14 @@ class MainActivity : ComponentActivity() {
         }
         setComposeUiCompositionStrategy(ComposeUiCompositionStrategy.Optimized)
         enableEdgeToEdge()
-        val shouldPlayIntro = !hasPlayedLaunchIntro
+        val shouldPlayIntro = !hasPlayedLaunchIntro && pendingWidgetLaunchRequest == null
         setContent {
             MyApplicationTheme {
                 ZuneApp(
                     showLaunchIntro = shouldPlayIntro,
-                    onLaunchIntroFinished = { hasPlayedLaunchIntro = true }
+                    onLaunchIntroFinished = { hasPlayedLaunchIntro = true },
+                    widgetLaunchRequest = pendingWidgetLaunchRequest,
+                    onConsumeWidgetLaunchRequest = { pendingWidgetLaunchRequest = null }
                 )
             }
         }
@@ -178,11 +213,21 @@ private data class RootPlaybackSummary(
 )
 
 @Composable
-fun ZuneApp(
+private fun ZuneApp(
     viewModel: ZuneViewModel = viewModel(),
     showLaunchIntro: Boolean = false,
-    onLaunchIntroFinished: () -> Unit = {}
+    onLaunchIntroFinished: () -> Unit = {},
+    widgetLaunchRequest: WidgetLaunchRequest? = null,
+    onConsumeWidgetLaunchRequest: () -> Unit = {}
 ) {
+    LaunchedEffect(widgetLaunchRequest?.nonce) {
+        val request = widgetLaunchRequest ?: return@LaunchedEffect
+        viewModel.handleWidgetLaunchRequest(
+            launchMode = request.launchMode,
+            autoPlay = request.autoPlay
+        )
+        onConsumeWidgetLaunchRequest()
+    }
     val rootPlaybackFlow = remember(viewModel) {
         viewModel.playbackState
             .map {
@@ -241,6 +286,10 @@ fun ZuneApp(
     val playHistory by viewModel.playHistoryFlow.collectAsStateWithLifecycle()
     val pinnedItems by viewModel.pinnedItemsFlow.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val albumSearchQuery by viewModel.albumSearchQuery.collectAsStateWithLifecycle()
+    val artistSearchQuery by viewModel.artistSearchQuery.collectAsStateWithLifecycle()
+    val isSearchingRemoteLibrary by viewModel.isSearchingRemoteLibrary.collectAsStateWithLifecycle()
+    val isRestoringSession by viewModel.isRestoringSession.collectAsStateWithLifecycle()
     val selectedArtist by viewModel.selectedArtist.collectAsStateWithLifecycle()
     val selectedAlbum by viewModel.selectedAlbum.collectAsStateWithLifecycle()
     val isNowPlayingExpanded by viewModel.isNowPlayingExpanded.collectAsStateWithLifecycle()
@@ -265,6 +314,8 @@ fun ZuneApp(
     val currentArtistBackdropUrl by viewModel.currentArtistBackdropUrl.collectAsStateWithLifecycle()
     val storageMetrics by viewModel.storageMetrics.collectAsStateWithLifecycle()
     val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+    val offlineReadyTracks by viewModel.offlineReadyTracks.collectAsStateWithLifecycle()
+    val offlinePlayableTrackKeys by viewModel.offlinePlayableTrackKeys.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val isPrefetchingLyrics by viewModel.isPrefetchingLyrics.collectAsStateWithLifecycle()
     val lyricsPrefetchStatusMessage by viewModel.lyricsPrefetchStatusMessage.collectAsStateWithLifecycle()
@@ -275,7 +326,24 @@ fun ZuneApp(
     val queueActionFeedback by viewModel.queueActionFeedback.collectAsStateWithLifecycle()
     val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsStateWithLifecycle()
     val isHealingServerRoute by viewModel.isHealingServerRoute.collectAsStateWithLifecycle()
+    val localMusicFolders by viewModel.localMusicFolders.collectAsStateWithLifecycle()
+    val localSonicIndexStatus by viewModel.localSonicIndexStatus.collectAsStateWithLifecycle()
+    val librarySourceFilter by viewModel.librarySourceFilter.collectAsStateWithLifecycle()
+    val hasMultipleLibrarySources by viewModel.hasMultipleLibrarySources.collectAsStateWithLifecycle()
+    val jellyfinAccounts by viewModel.jellyfinAccounts.collectAsStateWithLifecycle()
+    val jellyfinSyncState by viewModel.jellyfinSyncState.collectAsStateWithLifecycle()
+    val jellyfinQuickConnectState by viewModel.jellyfinQuickConnectState.collectAsStateWithLifecycle()
+    val predictiveCacheState by viewModel.predictiveCacheState.collectAsStateWithLifecycle()
+    val queueRunway by viewModel.queueRunway.collectAsStateWithLifecycle()
+    val localFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.addLocalMusicFolder(treeUri)
+        }
+    }
     var showPlaybackSettings by remember { mutableStateOf(false) }
+    var showHomeSonicAdventure by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
         initialPage = PivotSection.entries.indexOf(currentSection).coerceAtLeast(0),
@@ -305,11 +373,14 @@ fun ZuneApp(
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-    // Synchronize and validate server connection on app resume (Plexamp instant start experience)
+    // Synchronize and validate server connection on app resume, and checkpoint warm-start
+    // library state on background suspension so restarts restore immediately without reconnecting.
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppResume()
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> viewModel.onAppResume()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -399,12 +470,57 @@ fun ZuneApp(
         BackHandler { viewModel.selectArtist(null) }
     }
 
-    val effectiveAllTracks = remember(wholeLibraryIndex, tracks) {
-        if (wholeLibraryIndex.size >= tracks.size && wholeLibraryIndex.isNotEmpty()) {
-            wholeLibraryIndex
-        } else {
+    val effectiveAllTracks = remember(wholeLibraryIndex, tracks, librarySourceFilter, searchQuery, isOfflineBrowseMode) {
+        if (isOfflineBrowseMode || searchQuery.isNotBlank()) {
             tracks
+        } else {
+            when (librarySourceFilter) {
+                LibrarySourceFilter.ALL -> {
+                    if (wholeLibraryIndex.size > tracks.size && wholeLibraryIndex.isNotEmpty()) {
+                        wholeLibraryIndex
+                    } else {
+                        tracks
+                    }
+                }
+                LibrarySourceFilter.DEVICE -> tracks
+                LibrarySourceFilter.SERVER -> {
+                    val wholeServer = wholeLibraryIndex.filterNot { it.isLocalDevice }
+                    if (wholeServer.size > tracks.size && wholeServer.isNotEmpty()) {
+                        wholeServer
+                    } else {
+                        tracks
+                    }
+                }
+            }
         }
+    }
+
+    val effectiveFavoriteTracks = remember(favoriteTracks, isOfflineBrowseMode, offlinePlayableTrackKeys) {
+        if (!isOfflineBrowseMode) favoriteTracks
+        else favoriteTracks.filter {
+            it.ratingKey in offlinePlayableTrackKeys ||
+                it.streamUrl.startsWith("content://", ignoreCase = true) ||
+                it.streamUrl.startsWith("file://", ignoreCase = true)
+        }
+    }
+
+    val effectivePlayHistory = remember(playHistory, isOfflineBrowseMode, offlinePlayableTrackKeys) {
+        if (!isOfflineBrowseMode) playHistory
+        else playHistory.filter {
+            it.ratingKey in offlinePlayableTrackKeys ||
+                it.streamUrl.startsWith("content://", ignoreCase = true) ||
+                it.streamUrl.startsWith("file://", ignoreCase = true)
+        }
+    }
+
+    val effectiveCachedRecentAlbums = remember(cachedRecentlyPlayedAlbums, isOfflineBrowseMode, offlineReadyTracks) {
+        if (!isOfflineBrowseMode) cachedRecentlyPlayedAlbums
+        else com.example.data.player.OfflineCatalogFilter.filterAlbums(cachedRecentlyPlayedAlbums, offlineReadyTracks)
+    }
+
+    val effectiveCachedRecentArtists = remember(cachedRecentlyPlayedArtists, isOfflineBrowseMode, offlineReadyTracks) {
+        if (!isOfflineBrowseMode) cachedRecentlyPlayedArtists
+        else com.example.data.player.OfflineCatalogFilter.filterArtists(cachedRecentlyPlayedArtists, offlineReadyTracks)
     }
 
     var introVisible by remember { mutableStateOf(showLaunchIntro) }
@@ -544,6 +660,9 @@ fun ZuneApp(
                     playbackSettings = playbackSettings,
                     onOpenPlaybackSettings = { showPlaybackSettings = true },
                     onToggleSkinMode = { viewModel.toggleSkinMode() },
+                    isOfflineMode = isOfflineBrowseMode,
+                    offlineTrackCount = offlineReadyTracks.size,
+                    onToggleOfflineMode = { viewModel.toggleOfflineBrowseMode() },
                     headerModifier = Modifier.statusBarsPadding()
                 ) { section ->
                     when (section) {
@@ -556,15 +675,16 @@ fun ZuneApp(
                                 allAlbums = albums,
                                 allArtists = artists,
                                 playlists = playlists,
-                                favoriteTracks = favoriteTracks,
+                                favoriteTracks = effectiveFavoriteTracks,
                                 recentlyAddedAlbums = recentlyAddedAlbums,
                                 recentlyAddedTracks = recentlyAddedTracks,
                                 recentlyPlayedTracks = recentlyPlayedTracks,
-                                history = playHistory,
+                                history = effectivePlayHistory,
                                 cachedMetadataCount = cachedMetadataCount,
                                 isOfflineBrowseMode = isOfflineBrowseMode,
-                                cachedRecentlyPlayedAlbums = cachedRecentlyPlayedAlbums,
-                                cachedRecentlyPlayedArtists = cachedRecentlyPlayedArtists,
+                                isRestoringSession = isRestoringSession || isIndexing,
+                                cachedRecentlyPlayedAlbums = effectiveCachedRecentAlbums,
+                                cachedRecentlyPlayedArtists = effectiveCachedRecentArtists,
                                 onToggleOfflineBrowse = { viewModel.toggleOfflineBrowseMode() },
                                 onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
                                 onPlayNext = { viewModel.enqueuePlayNext(it) },
@@ -597,7 +717,41 @@ fun ZuneApp(
                                 smartPlaylists = smartPlaylists,
                                 isRefreshingSmartPlaylists = isRefreshingSmartPlaylists,
                                 onRefreshSmartPlaylists = { viewModel.refreshSmartPlaylists(forceRefresh = true) },
-                                onSaveSmartPlaylist = { viewModel.saveSmartPlaylistAsPermanent(it) }
+                                onSaveSmartPlaylist = { viewModel.saveSmartPlaylistAsPermanent(it) },
+                                librarySourceFilter = librarySourceFilter,
+                                hasMultipleLibrarySources = hasMultipleLibrarySources,
+                                onSelectLibrarySourceFilter = { viewModel.setLibrarySourceFilter(it) },
+                                onAddLocalMusicFolder = { localFolderPickerLauncher.launch(null) },
+                                predictiveCacheState = predictiveCacheState,
+                                queueRunway = queueRunway,
+                                playbackSettings = playbackSettings,
+                                onUpdatePlaybackSettings = { viewModel.updatePlaybackSettings(it) },
+                                onWarmRadioMix = { mix ->
+                                    viewModel.warmRadioMixNow(mix.id, mix.title, mix.tracks)
+                                },
+                                onPlayRadioMix = { mix ->
+                                    viewModel.playRadioMix(mix)
+                                },
+                                onWarmAllTopMixes = {
+                                    viewModel.warmAllTopHomeMixesNow(forceOnCellular = true)
+                                },
+                                onCancelPredictiveWarming = {
+                                    viewModel.cancelPredictiveWarming()
+                                },
+                                onPrefetchQueueLyrics = {
+                                    viewModel.prefetchUpcomingQueueLyricsNow()
+                                },
+                                onJumpToQueueIndex = { index ->
+                                    viewModel.playTrackAtQueueIndex(index)
+                                },
+                                onOpenSonicAdventure = {
+                                    viewModel.openSonicAdventurePicker()
+                                    showHomeSonicAdventure = true
+                                },
+                                offlineReadyTracks = offlineReadyTracks,
+                                onWarmOfflineQuickPlay = {
+                                    viewModel.warmOfflineQuickPlayNow()
+                                }
                             )
                         }
                         PivotSection.RECENTLY_ADDED -> {
@@ -623,29 +777,36 @@ fun ZuneApp(
                                 artists = artists,
                                 albums = albums,
                                 tracks = effectiveAllTracks,
+                                searchQuery = artistSearchQuery,
+                                onSearchQueryChange = { viewModel.setArtistSearchQuery(it) },
+                                isSearchingRemoteLibrary = isSearchingRemoteLibrary,
                                 onArtistSelected = { viewModel.selectArtist(it) },
                                 onStartArtistRadio = { artist ->
-                                    val artistTracks = effectiveAllTracks.filter {
-                                        it.artist.contains(artist.name, ignoreCase = true)
-                                    }.shuffled().ifEmpty { effectiveAllTracks.shuffled().take(20) }
-                                    if (artistTracks.isNotEmpty()) {
-                                        viewModel.playTrack(artistTracks.first(), artistTracks)
-                                    }
+                                    viewModel.startArtistRadio(artist)
                                 },
                                 isRefreshing = isRefreshingPage,
-                                onRefresh = { viewModel.refreshPageContent(PivotSection.ARTISTS) }
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.ARTISTS) },
+                                librarySourceFilter = librarySourceFilter,
+                                hasMultipleLibrarySources = hasMultipleLibrarySources,
+                                onSelectLibrarySourceFilter = { viewModel.setLibrarySourceFilter(it) }
                             )
                         }
                         PivotSection.ALBUMS -> {
                             AlbumsScreen(
                                 albums = albums,
                                 recentlyAddedAlbums = recentlyAddedAlbums,
+                                searchQuery = albumSearchQuery,
+                                onSearchQueryChange = { viewModel.setAlbumSearchQuery(it) },
+                                isSearchingRemoteLibrary = isSearchingRemoteLibrary,
                                 onAlbumSelected = { viewModel.selectAlbum(it) },
                                 onArtistSelected = { alb ->
                                     viewModel.navigateToArtistByName(alb.artist, alb.thumbUrl)
                                 },
                                 isRefreshing = isRefreshingPage,
-                                onRefresh = { viewModel.refreshPageContent(PivotSection.ALBUMS) }
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.ALBUMS) },
+                                librarySourceFilter = librarySourceFilter,
+                                hasMultipleLibrarySources = hasMultipleLibrarySources,
+                                onSelectLibrarySourceFilter = { viewModel.setLibrarySourceFilter(it) }
                             )
                         }
                         PivotSection.SONGS -> {
@@ -653,7 +814,10 @@ fun ZuneApp(
                                 tracks = effectiveAllTracks,
                                 recentlyAddedTracks = recentlyAddedTracks,
                                 recentlyPlayedTracks = recentlyPlayedTracks,
+                                offlineReadyTracks = offlineReadyTracks,
+                                offlinePlayableTrackKeys = offlinePlayableTrackKeys,
                                 searchQuery = searchQuery,
+                                isSearchingRemoteLibrary = isSearchingRemoteLibrary,
                                 currentTrackId = rootPlayback.currentTrack?.id,
                                 isPlaying = rootPlayback.isPlaying,
                                 isIndexing = isIndexing,
@@ -695,13 +859,16 @@ fun ZuneApp(
                                     viewModel.createCustomPlaylist(title, "", listOf(trk))
                                 },
                                 isRefreshing = isRefreshingPage,
-                                onRefresh = { viewModel.refreshPageContent(PivotSection.SONGS) }
+                                onRefresh = { viewModel.refreshPageContent(PivotSection.SONGS) },
+                                librarySourceFilter = librarySourceFilter,
+                                hasMultipleLibrarySources = hasMultipleLibrarySources,
+                                onSelectLibrarySourceFilter = { viewModel.setLibrarySourceFilter(it) }
                             )
                         }
                         PivotSection.PLAYLISTS -> {
                             PlaylistsScreen(
                                 playlists = playlists,
-                                favoriteTracks = favoriteTracks,
+                                favoriteTracks = effectiveFavoriteTracks,
                                 allTracks = effectiveAllTracks,
                                 onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
                                 onPlayNext = { viewModel.enqueuePlayNext(it) },
@@ -851,7 +1018,24 @@ fun ZuneApp(
                                 onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() },
                                 plexDeviceName = plexDeviceName,
                                 onUpdatePlexDeviceName = { viewModel.updatePlexDeviceName(it) },
-                                onRegeneratePlexDeviceName = { viewModel.regeneratePlexDeviceName() }
+                                onRegeneratePlexDeviceName = { viewModel.regeneratePlexDeviceName() },
+                                localMusicFolders = localMusicFolders,
+                                localSonicIndexStatus = localSonicIndexStatus,
+                                onAddLocalMusicFolder = { localFolderPickerLauncher.launch(null) },
+                                onRescanLocalMusicFolders = { viewModel.rescanLocalMusicFolders() },
+                                onRemoveLocalMusicFolder = { viewModel.removeLocalMusicFolder(it) },
+                                onStartLocalSonicAnalysis = { viewModel.startLocalSonicAnalysis() },
+                                onPauseLocalSonicAnalysis = { viewModel.pauseLocalSonicAnalysis() },
+                                jellyfinAccounts = jellyfinAccounts,
+                                jellyfinSyncState = jellyfinSyncState,
+                                jellyfinQuickConnectState = jellyfinQuickConnectState,
+                                onStartJellyfinQuickConnect = { viewModel.startJellyfinQuickConnect(it) },
+                                onCancelJellyfinQuickConnect = { viewModel.cancelJellyfinQuickConnect() },
+                                onConnectJellyfinWithPassword = { url, user, pass, onDone ->
+                                    viewModel.connectJellyfinWithPassword(url, user, pass, onDone)
+                                },
+                                onSyncJellyfinAccount = { viewModel.syncJellyfinAccount(it) },
+                                onRemoveJellyfinAccount = { viewModel.removeJellyfinAccount(it) }
                             )
                         }
                     }
@@ -862,6 +1046,12 @@ fun ZuneApp(
                 adaptiveLayout.useTwoPaneListDetail &&
                     !isNowPlayingExpanded &&
                     (selectedAlbum != null || selectedArtist != null)
+
+            val showPersistentSidePane = adaptiveLayout.shouldShowPersistentNowPlayingPane(
+                isNowPlayingExpanded = isNowPlayingExpanded,
+                isTwoPaneListDetailVisible = showTwoPaneListDetail,
+                settingEnabled = playbackSettings.tabletPersistentNowPlayingPaneEnabled
+            )
 
             Row(modifier = Modifier.fillMaxSize()) {
                 if (adaptiveLayout.useNavigationRail && !isNowPlayingExpanded) {
@@ -980,9 +1170,9 @@ fun ZuneApp(
                         )
                     }
 
-                    // Docked Mini Player with fluid slide-in and slide-out transitions (isolated in its own RecomposeScope)
-                    val isMiniPlayerVisible = rootPlayback.currentTrack != null && !isNowPlayingExpanded
-                    if (isMiniPlayerVisible || rootPlayback.currentTrack != null) {
+                    // Docked Mini Player with fluid slide-in and slide-out transitions (hidden when tablet persistent side pane is active)
+                    val isMiniPlayerVisible = rootPlayback.currentTrack != null && !isNowPlayingExpanded && !showPersistentSidePane
+                    if (isMiniPlayerVisible || (rootPlayback.currentTrack != null && !showPersistentSidePane)) {
                         IsolatedZuneMiniPlayer(
                             viewModel = viewModel,
                             visible = isMiniPlayerVisible,
@@ -1027,6 +1217,31 @@ fun ZuneApp(
                         }
                     }
                 }
+
+                if (showPersistentSidePane) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(ZuneWhite.copy(alpha = 0.08f))
+                    )
+                    IsolatedTabletNowPlayingSidePane(
+                        viewModel = viewModel,
+                        playbackSettings = playbackSettings,
+                        isUsbDacConnected = usbDacSnapshot.isUsbDacConnected,
+                        hasLibraryTracks = effectiveAllTracks.isNotEmpty(),
+                        onShuffleLibrary = {
+                            if (effectiveAllTracks.isNotEmpty()) {
+                                val shuffled = effectiveAllTracks.shuffled()
+                                viewModel.playTrack(shuffled.first(), shuffled)
+                            }
+                        },
+                        modifier = Modifier
+                            .width(adaptiveLayout.persistentSidePaneWidthDp.dp)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    )
+                }
             }
 
             if (showPlaybackSettings) {
@@ -1048,6 +1263,32 @@ fun ZuneApp(
                     onDeleteDeviceAudioProfile = { viewModel.deleteSavedDeviceAudioProfile(it) },
                     onClearAllDeviceAudioProfiles = { viewModel.clearAllSavedDeviceAudioProfiles() },
                     onDismiss = { showPlaybackSettings = false }
+                )
+            }
+
+            if (showHomeSonicAdventure) {
+                com.example.ui.components.SonicAdventureBuilderDialog(
+                    allTracks = effectiveAllTracks,
+                    initialAnchor = rootPlayback.currentTrack,
+                    isBuilding = isBuildingSonicAdventure,
+                    resultBundle = sonicAdventureResult,
+                    skinMode = playbackSettings.activeSkinMode,
+                    onBuildAdventure = { anchors -> viewModel.buildSonicAdventure(anchors) },
+                    onClearResult = { viewModel.clearSonicAdventureResult() },
+                    onPlayTrack = { trk, queue -> viewModel.playTrack(trk, queue) },
+                    onPlayNext = { viewModel.enqueuePlayNext(it) },
+                    onAddToQueue = { viewModel.addToQueue(it) },
+                    onSaveAsPlaylist = { viewModel.saveSmartPlaylistAsPermanent(it) },
+                    onDismiss = {
+                        viewModel.clearSonicAdventureResult()
+                        showHomeSonicAdventure = false
+                    },
+                    pickerState = sonicAdventurePickerState,
+                    onOpenPicker = { viewModel.openSonicAdventurePicker() },
+                    onSearchQueryChange = { viewModel.onSonicAdventureSearchQueryChanged(it) },
+                    onLoadMoreCandidates = { viewModel.loadMoreSonicAdventureCandidates() },
+                    sonicCapabilityState = sonicCapabilityState,
+                    onRecheckSonicAnalysis = { viewModel.recheckServerSonicAnalysis() }
                 )
             }
 
@@ -1076,6 +1317,42 @@ fun ZuneApp(
     }
     }
     }
+}
+
+@Composable
+private fun IsolatedTabletNowPlayingSidePane(
+    viewModel: ZuneViewModel,
+    playbackSettings: PlaybackSettings,
+    isUsbDacConnected: Boolean,
+    hasLibraryTracks: Boolean,
+    onShuffleLibrary: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    com.example.ui.components.TabletNowPlayingSidePane(
+        playbackState = playbackState,
+        playbackSettings = playbackSettings,
+        isUsbDacConnected = isUsbDacConnected,
+        hasLibraryTracks = hasLibraryTracks,
+        onTogglePlayPause = { viewModel.togglePlayPause() },
+        onSkipPrevious = { viewModel.playPrevious() },
+        onSkipNext = { viewModel.playNext() },
+        onSeekTo = { viewModel.seekTo(it) },
+        onToggleFavorite = {
+            playbackState.currentTrack?.let { viewModel.toggleFavorite(it) }
+        },
+        onToggleShuffle = { viewModel.toggleShuffle() },
+        onSkipToQueueIndex = { viewModel.playTrackAtQueueIndex(it) },
+        onExpandNowPlaying = { viewModel.setNowPlayingExpanded(true) },
+        onLaunchCarMode = {
+            viewModel.handleWidgetLaunchRequest(
+                launchMode = com.example.widget.ZuneWidgetStateStore.LAUNCH_MODE_CAR_MODE,
+                autoPlay = false
+            )
+        },
+        onShuffleLibrary = onShuffleLibrary,
+        modifier = modifier
+    )
 }
 
 @Composable

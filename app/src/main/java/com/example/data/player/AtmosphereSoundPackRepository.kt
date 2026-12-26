@@ -684,6 +684,7 @@ class AtmosphereSoundPackRepository(
         val (refTap1Ms, refTap2Ms, refTap3Ms, refTap4Ms) = when (atmosphere) {
             AtmosphereType.RAINING -> listOf(19f, 37f, 67f, 113f)               // Canopy & patio surround
             AtmosphereType.BEACH_SIDE -> listOf(29f, 61f, 109f, 173f)           // Open coastal horizon
+            AtmosphereType.MIDNIGHT_VINYL -> listOf(13f, 27f, 49f, 83f)         // Warm late-night listening lounge
             AtmosphereType.FIREPLACE -> listOf(11f, 23f, 41f, 71f)              // Cozy stone hearth alcove
             AtmosphereType.NIGHT_FOREST -> listOf(47f, 97f, 167f, 283f)         // Deep pine clearing & tree-line
             AtmosphereType.CORIOLIS_SPICE_STORM -> listOf(31f, 73f, 139f, 229f) // Shield-Wall canyon & open erg
@@ -700,6 +701,7 @@ class AtmosphereSoundPackRepository(
         val refWetGain = when (atmosphere) {
             AtmosphereType.RAINING -> 0.25f
             AtmosphereType.BEACH_SIDE -> 0.23f
+            AtmosphereType.MIDNIGHT_VINYL -> 0.18f
             AtmosphereType.FIREPLACE -> 0.26f
             AtmosphereType.NIGHT_FOREST -> 0.31f
             AtmosphereType.CORIOLIS_SPICE_STORM -> 0.27f
@@ -711,6 +713,7 @@ class AtmosphereSoundPackRepository(
         val refFeedback = when (atmosphere) {
             AtmosphereType.RAINING -> 0.26f
             AtmosphereType.BEACH_SIDE -> 0.24f
+            AtmosphereType.MIDNIGHT_VINYL -> 0.16f
             AtmosphereType.FIREPLACE -> 0.22f
             AtmosphereType.NIGHT_FOREST -> 0.30f
             AtmosphereType.CORIOLIS_SPICE_STORM -> 0.27f
@@ -722,6 +725,7 @@ class AtmosphereSoundPackRepository(
         val refDampAlpha = when (atmosphere) {
             AtmosphereType.RAINING -> 0.38f
             AtmosphereType.BEACH_SIDE -> 0.30f
+            AtmosphereType.MIDNIGHT_VINYL -> 0.52f
             AtmosphereType.FIREPLACE -> 0.46f
             AtmosphereType.NIGHT_FOREST -> 0.34f
             AtmosphereType.CORIOLIS_SPICE_STORM -> 0.33f
@@ -1562,6 +1566,15 @@ class AtmosphereSoundPackRepository(
                             }
                         }
                     }
+                }
+
+                AtmosphereType.MIDNIGHT_VINYL -> {
+                    // Live generative engine handles Midnight Vinyl; gentle warm room bed fallback
+                    lpL1 += 0.025f * (pinkL - lpL1)
+                    lpR1 += 0.025f * (pinkR - lpR1)
+                    val sway = 0.85f + 0.15f * sin(tSec * 2f * PI.toFloat() * 0.555f)
+                    outL += lpL1 * 0.24f * sway
+                    outR += lpR1 * 0.24f * sway
                 }
 
                 AtmosphereType.NONE -> {

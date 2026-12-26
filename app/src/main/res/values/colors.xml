@@ -8,4 +8,7 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="launch_obsidian_bg">#FF0B0E15</color>
+    <color name="ic_launcher_bg_start">#FF1C1829</color>
+    <color name="ic_launcher_bg_mid">#FF11131E</color>
+    <color name="ic_launcher_bg_end">#FF211120</color>
 </resources>

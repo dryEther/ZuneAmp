@@ -153,6 +153,38 @@ class PlexLibrarySyncWorker(
                     enrichMissingArtworkFromInternet(dao, maxArtists = 10, maxAlbums = 12, maxTracks = 12)
                 }
                 com.example.data.local.OfflineCacheBackupManager(applicationContext).saveSnapshot(dao)
+                val activeServer = dao.getServerById(outcome.serverId) ?: dao.getActiveServer()
+                if (activeServer != null) {
+                    val warmTracks = dao.getTracksDeltaForServer(activeServer.id, 400, 0).map { it.toModel() }
+                    val warmAlbums = dao.getAlbumsDeltaForServer(activeServer.id, 200, 0).map { it.toModel() }
+                    val warmArtists = dao.getArtistsDeltaForServer(activeServer.id, 160, 0).map { it.toModel() }
+                    val warmRecentAlbums = dao.getRecentlyAddedAlbumsForServer(activeServer.id, 60).map { it.toModel() }
+                    val warmRecentTracks = dao.getRecentlyAddedTracksForServer(activeServer.id, 60).map { it.toModel() }
+                    val warmRecentPlayed = dao.getCachedRecentlyPlayedMetadataForServer(activeServer.id, 60).map { it.toModel() }
+                    val totalAlbums = dao.getAlbumsCountForServer(activeServer.id).coerceAtLeast(warmAlbums.size)
+                    val totalArtists = dao.getArtistsCountForServer(activeServer.id).coerceAtLeast(warmArtists.size)
+                    com.example.data.local.SmartLibraryWarmStartCache(applicationContext).saveSnapshot(
+                        server = com.example.data.local.SmartLibraryWarmStartCache.ServerMetaSnapshot(
+                            serverId = activeServer.id,
+                            serverName = activeServer.name,
+                            serverUrl = activeServer.serverUrl,
+                            selectedSectionIds = activeServer.selectedSectionIds,
+                            availableSectionsJson = activeServer.availableSectionsJson,
+                            lastSyncedAt = activeServer.lastSyncedAt,
+                            backgroundSyncEnabled = activeServer.backgroundSyncEnabled,
+                            hasMusicLibraries = activeServer.selectedSectionIds.isNotBlank() || warmTracks.isNotEmpty()
+                        ),
+                        totalIndexedTracks = outcome.indexedCount.coerceAtLeast(warmTracks.size),
+                        totalIndexedAlbums = totalAlbums,
+                        totalIndexedArtists = totalArtists,
+                        tracks = warmTracks,
+                        albums = warmAlbums,
+                        artists = warmArtists,
+                        recentlyAddedAlbums = warmRecentAlbums,
+                        recentlyAddedTracks = warmRecentTracks,
+                        recentlyPlayedTracks = warmRecentPlayed
+                    )
+                }
                 LyricsPrefetchScheduler.enqueueFavoriteAlbumsLyricsPrefetch(applicationContext)
             }
 
@@ -203,7 +235,8 @@ class PlexLibrarySyncWorker(
         val deltaNewTracksCount: Int = 0,
         val usedFastDeltaPath: Boolean = false,
         val hasMusicLibraries: Boolean = true,
-        val completedAt: Long = 0L
+        val completedAt: Long = 0L,
+        val isPartialSync: Boolean = false
     )
 
     companion object {
@@ -620,10 +653,12 @@ class PlexLibrarySyncWorker(
                 // =========================================================================
                 // PHASE 0: FAST INCREMENTAL DELTA SYNC (Newest Music First via addedAt:desc)
                 // =========================================================================
+                val hasCompletedFullSyncBefore =
+                    (dao.getServerById(serverId)?.lastSyncedAt ?: fallbackServer?.lastSyncedAt ?: 0L) > 0L
                 var deltaNewTracksTotal = 0
-                var allSectionsSatisfiedByDelta = !clearPreviousIndex && existingTracksCount > 0
+                var allSectionsSatisfiedByDelta = !clearPreviousIndex && existingTracksCount > 0 && hasCompletedFullSyncBefore
 
-                if (!clearPreviousIndex && existingTracksCount > 0) {
+                if (!clearPreviousIndex && existingTracksCount > 0 && hasCompletedFullSyncBefore) {
                     for (sec in sectionsToScan) {
                         val existingSectionKeys = dao.getTrackRatingKeysForSection(serverId, sec).toHashSet()
                         val maxTrackAddedAt = dao.getMaxTrackAddedAtForSection(serverId, sec)
@@ -922,9 +957,12 @@ class PlexLibrarySyncWorker(
                 val seenTrackKeys = HashSet<String>()
                 var totalIndexedTracks = 0
                 var estimatedTotal = 0
+                var anySectionIncomplete = false
+                var reportedExpectedTotalAcrossSections = 0
 
                 suspend fun indexSectionTracks(sec: String) {
                     val baseOffset = totalIndexedTracks
+                    var sectionReportedTotal = 0
                     val secTracks = plexClient.getTracks(
                         serverUrl = serverUrl,
                         token = token,
@@ -932,6 +970,9 @@ class PlexLibrarySyncWorker(
                         pageSize = 500,
                         onBatchStep = { newBatch, _, sectionTotal ->
                             clearOldTracksOnceIfNeeded()
+                            if (sectionTotal > sectionReportedTotal) {
+                                sectionReportedTotal = sectionTotal
+                            }
                             val enrichedBatch = newBatch.map { trk ->
                                 val habit = habitsByKey[trk.ratingKey]
                                 enrichTrackArtwork(
@@ -969,6 +1010,16 @@ class PlexLibrarySyncWorker(
                             )
                         }
                     )
+
+                    if (sectionReportedTotal > 0) {
+                        reportedExpectedTotalAcrossSections += sectionReportedTotal
+                    }
+                    val sectionCountInRoom = dao.getTrackCountForSection(serverId, sec)
+                    if (plexClient.lastTrackScanWasPartial ||
+                        (sectionReportedTotal > 0 && sectionCountInRoom < (sectionReportedTotal * 98) / 100)
+                    ) {
+                        anySectionIncomplete = true
+                    }
 
                     // Fallback: if section returned 0 tracks via type=10 despite having albums, scan album children
                     if (secTracks.isEmpty() && accumulatedAlbums.isNotEmpty()) {
@@ -1091,8 +1142,13 @@ class PlexLibrarySyncWorker(
                         serverId = serverId
                     )
                 }
-                dao.updateServerLastSynced(serverId, completedAt)
-                serverStorage.updateLastSynced(serverId, completedAt)
+
+                // Only stamp lastSyncedAt when the full scan finished without truncated pages;
+                // leaving lastSyncedAt = 0L on partial scans ensures the next resume or pull-to-refresh
+                // automatically finishes indexing the remaining tracks without wiping already-cached rows.
+                val persistedLastSyncedAt = if (anySectionIncomplete) 0L else completedAt
+                dao.updateServerLastSynced(serverId, persistedLastSyncedAt)
+                serverStorage.updateLastSynced(serverId, persistedLastSyncedAt)
 
                 val finalTrackCount = dao.getTrackCountForServer(serverId)
                     .coerceAtLeast(totalIndexedTracks)
@@ -1103,6 +1159,11 @@ class PlexLibrarySyncWorker(
                 val finalArtistCount = dao.getArtistsCountForServer(serverId)
                     .coerceAtLeast(accumulatedArtists.size)
                     .coerceAtLeast(dao.getTotalIndexedArtistsCount())
+                val finalEstimatedTotal = maxOf(
+                    finalTrackCount,
+                    estimatedTotal,
+                    reportedExpectedTotalAcrossSections
+                )
 
                 val serverLabel = (dao.getServerById(serverId)?.name ?: fallbackServer?.name)
                     ?.takeIf { it.isNotBlank() && !it.equals("Plex Library", ignoreCase = true) }
@@ -1110,24 +1171,28 @@ class PlexLibrarySyncWorker(
                         .takeIf { it.isNotBlank() && !it.equals("Plex Library", ignoreCase = true) }
                     ?: "your Plex server"
 
-                val summaryMessage = if (finalTrackCount == 0 && finalAlbumCount == 0 && finalArtistCount == 0) {
-                    "No music found in your Music library on $serverLabel (0 songs)"
-                } else {
-                    "Sync complete: $finalTrackCount songs, $finalAlbumCount albums, $finalArtistCount artists cached in Room"
+                val summaryMessage = when {
+                    anySectionIncomplete ->
+                        "Partially indexed $finalTrackCount / $finalEstimatedTotal songs — pull to refresh to finish"
+                    finalTrackCount == 0 && finalAlbumCount == 0 && finalArtistCount == 0 ->
+                        "No music found in your Music library on $serverLabel (0 songs)"
+                    else ->
+                        "Sync complete: $finalTrackCount songs, $finalAlbumCount albums, $finalArtistCount artists cached in Room"
                 }
 
                 SyncOutcome(
-                    success = true,
+                    success = !anySectionIncomplete,
                     statusMessage = summaryMessage,
                     serverId = serverId,
                     indexedCount = finalTrackCount,
-                    estimatedTotal = finalTrackCount,
+                    estimatedTotal = finalEstimatedTotal,
                     artistsCount = finalArtistCount,
                     albumsCount = finalAlbumCount,
                     deltaNewTracksCount = deltaNewTracksTotal,
                     usedFastDeltaPath = false,
                     hasMusicLibraries = true,
-                    completedAt = completedAt
+                    completedAt = persistedLastSyncedAt,
+                    isPartialSync = anySectionIncomplete
                 )
             }
         }

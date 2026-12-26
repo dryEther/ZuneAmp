@@ -110,7 +110,7 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.androidx.profileinstaller)
-  debugImplementation(libs.leakcanary.watcher.android)
+  // debugImplementation(libs.leakcanary.watcher.android)
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
@@ -146,7 +146,7 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
-  debugImplementation(libs.leakcanary.android)
+  // debugImplementation(libs.leakcanary.android)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }

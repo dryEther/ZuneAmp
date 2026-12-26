@@ -722,42 +722,66 @@ class ZuneStorageManager(
     // =========================================================================
 
     private fun loadDownloadedRegistry() {
-        scope.launch {
-            try {
-                val regFile = File(getActiveStorageRoot(), REGISTRY_FILE_NAME)
-                if (!regFile.exists()) return@launch
-
+        try {
+            val regFile = File(getActiveStorageRoot(), REGISTRY_FILE_NAME)
+            val map = linkedMapOf<String, DownloadedTrackInfo>()
+            if (regFile.exists()) {
                 val jsonStr = regFile.readText()
                 val root = JSONObject(jsonStr)
-                val arr = root.optJSONArray("downloads") ?: return@launch
-                val map = mutableMapOf<String, DownloadedTrackInfo>()
-
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val key = obj.optString("ratingKey")
-                    val path = obj.optString("filePath")
-                    val file = File(path)
-                    // Validate that file still exists on disk
-                    if (key.isNotEmpty() && file.exists() && file.length() >= 32L * 1024L) {
+                val arr = root.optJSONArray("downloads")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val key = obj.optString("ratingKey")
+                        if (key.isEmpty()) continue
+                        val storedFile = obj.optString("filePath").takeIf { it.isNotBlank() }?.let { File(it) }
+                        val fallbackFile = getOfflineDownloadFile(key)
+                        val validFile = when {
+                            storedFile != null && storedFile.exists() && storedFile.length() >= 16L * 1024L -> storedFile
+                            fallbackFile.exists() && fallbackFile.length() >= 16L * 1024L -> fallbackFile
+                            else -> null
+                        }
+                        if (validFile != null) {
+                            map[key] = DownloadedTrackInfo(
+                                ratingKey = key,
+                                title = obj.optString("title"),
+                                artist = obj.optString("artist"),
+                                album = obj.optString("album"),
+                                thumbUrl = obj.optString("thumbUrl"),
+                                durationMs = obj.optLong("durationMs"),
+                                fileSizeBytes = validFile.length(),
+                                format = obj.optString("format", "MP3"),
+                                downloadedAt = obj.optLong("downloadedAt", System.currentTimeMillis()),
+                                filePath = validFile.absolutePath
+                            )
+                        }
+                    }
+                }
+            }
+            // Recover any orphaned permanent download audio files present in downloads dir
+            getDownloadsDir().listFiles()?.forEach { file ->
+                if (file.isFile && file.length() >= 16L * 1024L && file.name.startsWith("dl_") && file.name.endsWith(".audio")) {
+                    val key = file.name.removePrefix("dl_").removeSuffix(".audio")
+                    if (key.isNotBlank() && !map.containsKey(key)) {
                         map[key] = DownloadedTrackInfo(
                             ratingKey = key,
-                            title = obj.optString("title"),
-                            artist = obj.optString("artist"),
-                            album = obj.optString("album"),
-                            thumbUrl = obj.optString("thumbUrl"),
-                            durationMs = obj.optLong("durationMs"),
+                            title = "Saved Track $key",
+                            artist = "",
+                            album = "",
+                            thumbUrl = "",
+                            durationMs = 0L,
                             fileSizeBytes = file.length(),
-                            format = obj.optString("format", "MP3"),
-                            downloadedAt = obj.optLong("downloadedAt", System.currentTimeMillis()),
+                            format = "AUDIO",
+                            downloadedAt = file.lastModified(),
                             filePath = file.absolutePath
                         )
                     }
                 }
-                _downloadedTracks.value = map
-                _storageMetrics.update { it.copy(downloadedTrackCount = map.size) }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to load offline downloads registry", e)
             }
+            _downloadedTracks.value = map
+            _storageMetrics.update { it.copy(downloadedTrackCount = map.size) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load offline downloads registry", e)
         }
     }
 

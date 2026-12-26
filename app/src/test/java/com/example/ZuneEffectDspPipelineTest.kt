@@ -596,4 +596,135 @@ class ZuneEffectDspPipelineTest {
         }
         return buffer.array()
     }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun zuneEffect_realTimeThroughputAndHotMasterDistortionStayCleanAndFast(): Unit {
+        val sr = 48_000
+        val controller = ParametricEqDspController()
+        controller.update(
+            config = ParametricEqConfig(enabled = false),
+            bypassedByBitPerfect = false,
+            zuneEffectLevel = 2,
+            outputProfile = com.example.data.player.AudioOutputAcousticProfile.HEADPHONES_OR_DAC
+        )
+        val zune = controller.createZuneEffectAudioProcessor()
+        zune.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+        zune.flush()
+
+        val blockFrames = 1024
+        val inputChunk = ByteBuffer.allocateDirect(blockFrames * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until blockFrames) {
+            val t = i.toDouble() / sr
+            // Hot -0.5 dBFS multi-tone stereo master (bass + mid + presence + air)
+            val l = (0.34 * sin(2.0 * PI * 65.0 * t) +
+                0.28 * sin(2.0 * PI * 440.0 * t) +
+                0.18 * sin(2.0 * PI * 2800.0 * t) +
+                0.12 * sin(2.0 * PI * 9500.0 * t)).coerceIn(-0.95, 0.95)
+            val r = (0.34 * sin(2.0 * PI * 65.0 * t) +
+                0.26 * sin(2.0 * PI * 520.0 * t) +
+                0.18 * sin(2.0 * PI * 3100.0 * t) +
+                0.12 * sin(2.0 * PI * 10200.0 * t)).coerceIn(-0.95, 0.95)
+            inputChunk.putShort((l * 32767.0).toInt().toShort())
+            inputChunk.putShort((r * 32767.0).toInt().toShort())
+        }
+        inputChunk.flip()
+
+        // Warm up JIT slightly
+        repeat(8) {
+            inputChunk.rewind()
+            zune.queueInput(inputChunk)
+            val out = zune.output
+            out.position(out.limit())
+        }
+
+        // Benchmark 2.0 full seconds of 48 kHz stereo PCM16 (~94 blocks of 1024 frames)
+        val totalBlocks = 94
+        var maxPeak = 0.0
+        var consecutiveFullScaleCount = 0
+        var maxConsecutiveFullScale = 0
+        val startNs = System.nanoTime()
+        repeat(totalBlocks) {
+            inputChunk.rewind()
+            zune.queueInput(inputChunk)
+            val out = zune.output
+            while (out.hasRemaining()) {
+                val s = out.short.toInt()
+                val norm = abs(s.toDouble()) / 32768.0
+                if (norm > maxPeak) maxPeak = norm
+                if (abs(s) >= 32765) {
+                    consecutiveFullScaleCount++
+                    if (consecutiveFullScaleCount > maxConsecutiveFullScale) {
+                        maxConsecutiveFullScale = consecutiveFullScaleCount
+                    }
+                } else {
+                    consecutiveFullScaleCount = 0
+                }
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        assertTrue(
+            "2.0s of 48kHz stereo Zune Effect+ must process far faster than real-time to prevent AudioTrack underruns (took ${"%.1f".format(elapsedMs)} ms)",
+            elapsedMs < 300.0
+        )
+        assertTrue(
+            "Hot stereo master must stay cleanly below hard clipping (maxPeak=$maxPeak)",
+            maxPeak <= 0.99
+        )
+        assertEquals(
+            "Must never produce flat-top hard-clipping runs (maxConsecutiveFullScale=$maxConsecutiveFullScale)",
+            0,
+            maxConsecutiveFullScale
+        )
+
+        // Verify pure 1 kHz stereo sine THD on Zune Effect + stays ultra-clean (< 1%)
+        zune.flush()
+        val captured = DoubleArray(sr / 2)
+        var capPos = 0
+        var sampleIdx = 0L
+        repeat(72) { block ->
+            val buf = ByteBuffer.allocateDirect(blockFrames * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until blockFrames) {
+                val t = (sampleIdx++).toDouble() / sr
+                val v = 0.72 * sin(2.0 * PI * 1000.0 * t)
+                val s = (v * 32767.0).toInt().toShort()
+                buf.putShort(s)
+                buf.putShort(s)
+            }
+            buf.flip()
+            zune.queueInput(buf)
+            val out = zune.output
+            for (i in 0 until blockFrames) {
+                val l = out.short.toDouble() / 32768.0
+                out.short // consume R
+                if (block >= 32 && capPos < captured.size) {
+                    captured[capPos++] = l
+                }
+            }
+        }
+        fun dftMag1k(freqHz: Double): Double {
+            var re = 0.0
+            var im = 0.0
+            val step = 2.0 * PI * freqHz / sr
+            for (k in 0 until capPos) {
+                val angle = step * k
+                re += captured[k] * kotlin.math.cos(angle)
+                im -= captured[k] * sin(angle)
+            }
+            return sqrt(re * re + im * im)
+        }
+        val f1 = dftMag1k(1000.0)
+        val harm = sqrt(
+            dftMag1k(2000.0).let { it * it } +
+                dftMag1k(3000.0).let { it * it } +
+                dftMag1k(4000.0).let { it * it } +
+                dftMag1k(5000.0).let { it * it }
+        )
+        val thd = if (f1 > 1e-6) harm / f1 else 1.0
+        assertTrue(
+            "1 kHz stereo tone through Zune Effect+ must have ultra-low THD (got ${"%.3f".format(thd * 100)}%)",
+            thd < 0.01
+        )
+        zune.reset()
+    }
 }

@@ -452,7 +452,8 @@ class AdaptiveAbrLadderController(
         alwaysTranscodeOnMobileData: Boolean,
         mobileDataMaxBitrateKbps: Int,
         adaptiveStreamingEnabled: Boolean,
-        bitPerfectActive: Boolean
+        bitPerfectActive: Boolean,
+        desiredLookaheadTracks: Int = 0
     ): List<QueuePrefetchDirective> {
         if (!snapshot.isConnected || upcomingTracks.isEmpty()) return emptyList()
 
@@ -465,7 +466,7 @@ class AdaptiveAbrLadderController(
             bitPerfectActive = bitPerfectActive
         )
 
-        // Survival mode: weak signal, high jitter, low throughput, or repeated stalls -> buffer 3 to 5 tracks at 64-96 kbps
+        // Survival mode: weak signal, high jitter, low throughput, or repeated stalls -> buffer 3 to 5 (or configured) tracks at 64-96 kbps
         if (snapshot.isSurvivalModeActive && !bitPerfectActive) {
             val survivalTier = minTier(
                 if (snapshot.sustainedThroughputKbps < 260 || snapshot.signalLevel <= 1 || snapshot.recentRebufferCount >= 2) {
@@ -475,7 +476,12 @@ class AdaptiveAbrLadderController(
                 },
                 cap
             )
-            val lookaheadCount = snapshot.recommendedLookaheadTracks.coerceIn(3, 5)
+            val baseSurvivalCount = snapshot.recommendedLookaheadTracks.coerceIn(3, 5)
+            val lookaheadCount = if (desiredLookaheadTracks > 0) {
+                maxOf(baseSurvivalCount, desiredLookaheadTracks).coerceIn(3, 10)
+            } else {
+                baseSurvivalCount
+            }
             for ((idx, track) in upcomingTracks.take(lookaheadCount).withIndex()) {
                 val key = track.ratingKey.ifBlank { track.id }
                 if (key.isBlank() || key in offlineKeys) continue
@@ -499,7 +505,17 @@ class AdaptiveAbrLadderController(
 
         // Healthy / Recovering network:
         // Determine optimal target tier for upcoming tracks (and promote any survival-cached tracks)
-        val steadyLookahead = snapshot.recommendedLookaheadTracks.coerceIn(2, 4)
+        val baseSteadyLookahead = snapshot.recommendedLookaheadTracks.coerceIn(2, 4)
+        val steadyLookahead = if (desiredLookaheadTracks > 0) {
+            desiredLookaheadTracks.coerceIn(2, 10)
+        } else {
+            baseSteadyLookahead
+        }
+        val steadyAllowedNonPromoCount = if (desiredLookaheadTracks > 0) {
+            desiredLookaheadTracks.coerceIn(2, 10)
+        } else {
+            2
+        }
         for ((idx, track) in upcomingTracks.take(steadyLookahead).withIndex()) {
             val key = track.ratingKey.ifBlank { track.id }
             if (key.isBlank() || key in offlineKeys) continue
@@ -525,8 +541,8 @@ class AdaptiveAbrLadderController(
             if (targetTier.isOriginal && existingTier == null && hasDirectPrefix) continue
 
             val isPromotion = existingTier != null && targetTier.isHigherThan(existingTier)
-            // On steady networks without promotion need, keep lookahead tight (+1 deep, +2 skip cushion)
-            if (idx >= 2 && !isPromotion && !snapshot.isSignalMostlyWeak) {
+            // Keep steady-network lookahead within configured predictive runway
+            if (idx >= steadyAllowedNonPromoCount && !isPromotion && !snapshot.isSignalMostlyWeak) {
                 continue
             }
 

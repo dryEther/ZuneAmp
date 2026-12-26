@@ -52,9 +52,10 @@ enum class AtmosphereType(
 ) {
     NONE("none", "none", "pure music playback", "Off", 0f, "Crisp Focus", linkedSkin = null, iconEmoji = "🎵"),
 
-    // ZuneAmp Classic Live Generative Nature Atmospheres (curated for seamless music blending)
+    // ZuneAmp Classic Live Generative Nature & Analog Atmospheres (curated for seamless music blending)
     RAINING("raining", "raining", "living rainstorm with dynamic swells & random lightning", "Rain", 14f, "Rain Mist Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌧️"),
     BEACH_SIDE("beach", "beach side", "living ocean surf with wave sets, foam & sea breeze", "Beach", 10f, "Tidal Haze Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "🌊"),
+    MIDNIGHT_VINYL("midnight_vinyl", "midnight vinyl", "late-night turntable room tone, soft platter hum & needle warmth", "Vinyl", 11f, "Amber Bokeh Blur", linkedSkin = AppSkinMode.ZUNE_CLASSIC, iconEmoji = "💿"),
     // Legacy enum entries retained only for serialization backward-compatibility; excluded from Classic UI
     FIREPLACE("fireplace", "fireplace", "legacy hearth", "Fire", 8.5f, "Hearth Bokeh Blur", linkedSkin = null, iconEmoji = "🔥"),
     NIGHT_FOREST("forest", "night forest", "legacy forest", "Forest", 12f, "Canopy Mist Blur", linkedSkin = null, iconEmoji = "🌲"),
@@ -113,13 +114,15 @@ enum class AtmosphereType(
             AppSkinMode.DUNE_ARRAKIS -> when (this) {
                 RAINING -> CORIOLIS_SPICE_STORM
                 BEACH_SIDE -> SIETCH_WATER_CAVERN
+                MIDNIGHT_VINYL -> THUMPER_SHAI_HULUD
                 FIREPLACE -> THUMPER_SHAI_HULUD
                 NIGHT_FOREST -> ORNITHOPTER_COCKPIT
                 else -> this
             }
             AppSkinMode.ZUNE_CLASSIC -> when (this) {
-                CORIOLIS_SPICE_STORM, THUMPER_SHAI_HULUD -> RAINING
+                CORIOLIS_SPICE_STORM -> RAINING
                 SIETCH_WATER_CAVERN, ORNITHOPTER_COCKPIT -> BEACH_SIDE
+                THUMPER_SHAI_HULUD -> MIDNIGHT_VINYL
                 FIREPLACE, NIGHT_FOREST -> NONE
                 else -> this
             }
@@ -127,7 +130,7 @@ enum class AtmosphereType(
     }
 
     val usesLiveGenerativeEngine: Boolean
-        get() = this == RAINING || this == BEACH_SIDE
+        get() = this == RAINING || this == BEACH_SIDE || this == MIDNIGHT_VINYL
 
     companion object {
         /**
@@ -219,6 +222,32 @@ enum class AtmosphereTransitionVariant(
         title = "Seventh-Wave Deep Swell & Mist",
         visualSummary = "Deep rolling coastal surge with rising sea-mist droplets",
         audioSummary = "Deep low-frequency ocean swell cresting into stereo surf"
+    ),
+
+    // MIDNIGHT_VINYL variations
+    VINYL_NEEDLE_DROP(
+        id = "vinyl_needle_drop",
+        atmosphere = AtmosphereType.MIDNIGHT_VINYL,
+        variantIndex = 0,
+        title = "Stylus Needle Drop & Lead-In Warmth",
+        visualSummary = "Warm amber turntable bokeh pulse with drifting dust motes",
+        audioSummary = "Soft stylus touchdown into 33 1/3 RPM lead-in groove"
+    ),
+    VINYL_SIDE_B_FLIP(
+        id = "vinyl_side_b_flip",
+        atmosphere = AtmosphereType.MIDNIGHT_VINYL,
+        variantIndex = 1,
+        title = "Side B Platter Spin & Tube Bloom",
+        visualSummary = "Golden vinyl groove halo expanding across the obsidian backdrop",
+        audioSummary = "Gentle platter resonance swell with warm room-tone bloom"
+    ),
+    VINYL_LATE_GROOVE_WARMTH(
+        id = "vinyl_late_groove_warmth",
+        atmosphere = AtmosphereType.MIDNIGHT_VINYL,
+        variantIndex = 2,
+        title = "Late-Night Inner Groove Shimmer",
+        visualSummary = "Soft candle-gold dust drift with subtle analog halo glow",
+        audioSummary = "Intimate vintage pressing dust ticks & cozy phono warmth"
     ),
 
     // FIREPLACE variations
@@ -389,6 +418,11 @@ enum class AtmosphereTransitionVariant(
                 BEACH_CRESTING_BREAKER_SURGE,
                 BEACH_BIOLUMINESCENT_TIDE_WASH,
                 BEACH_SEVENTH_WAVE_UNDERTOW
+            )
+            AtmosphereType.MIDNIGHT_VINYL -> listOf(
+                VINYL_NEEDLE_DROP,
+                VINYL_SIDE_B_FLIP,
+                VINYL_LATE_GROOVE_WARMTH
             )
             AtmosphereType.FIREPLACE -> listOf(
                 FIRE_LOG_COLLAPSE_SPARK_SHOWER,
@@ -641,6 +675,103 @@ data class OpenAiProviderConfig(
     }
 }
 
+/**
+ * Curated tuning presets for the **Vinyl Warmth & Crackle** special audio filter.
+ * Users can tap any preset directly or dial Warmth and Crackle continuously (`0%..100%`).
+ */
+enum class VinylFilterPreset(
+    val id: String,
+    val label: String,
+    val warmth: Float,
+    val crackle: Float,
+    val description: String
+) {
+    WARM(
+        id = "warm",
+        label = "WARM",
+        warmth = 0.45f,
+        crackle = 0.20f,
+        description = "Audiophile tube phono stage with delicate lead-in micro-ticks"
+    ),
+    MIDNIGHT(
+        id = "midnight",
+        label = "MIDNIGHT",
+        warmth = 0.68f,
+        crackle = 0.45f,
+        description = "Cozy late-night pressing — rich low-mid analog bloom & organic groove dust"
+    ),
+    VINTAGE(
+        id = "vintage",
+        label = "VINTAGE",
+        warmth = 0.88f,
+        crackle = 0.74f,
+        description = "Well-loved 1970s crate LP with silky cartridge roll-off & nostalgic crackle"
+    );
+
+    companion object {
+        fun fromId(id: String): VinylFilterPreset? =
+            entries.find { it.id.equals(id, ignoreCase = true) }
+    }
+}
+
+/**
+ * Configuration for the real-time **Vinyl Warmth & Crackle** special PCM DSP filter.
+ * Strictly mutually exclusive with The Zune Effect, 8-Band Graphical PEQ, and Bit-Perfect Audio.
+ */
+@Immutable
+data class VinylFilterConfig(
+    val enabled: Boolean = false,
+    val warmth: Float = VinylFilterPreset.MIDNIGHT.warmth,   // 0.0f..1.0f analog warmth, tube bloom & cartridge roll-off
+    val crackle: Float = VinylFilterPreset.MIDNIGHT.crackle  // 0.0f..1.0f dust pops, micro-ticks & 33 1/3 RPM groove floor
+) {
+    fun normalized(): VinylFilterConfig = copy(
+        warmth = warmth.coerceIn(0f, 1f),
+        crackle = crackle.coerceIn(0f, 1f)
+    )
+
+    fun matchedPreset(): VinylFilterPreset? {
+        if (!enabled) return null
+        return VinylFilterPreset.entries.find { preset ->
+            kotlin.math.abs(warmth - preset.warmth) <= 0.03f &&
+                kotlin.math.abs(crackle - preset.crackle) <= 0.03f
+        }
+    }
+
+    fun statusBadgeLabel(): String = when {
+        !enabled -> "OFF"
+        else -> matchedPreset()?.label ?: "CUSTOM"
+    }
+
+    fun serialize(): String {
+        val norm = normalized()
+        val wPct = (norm.warmth * 1000f).toInt()
+        val cPct = (norm.crackle * 1000f).toInt()
+        return "${if (norm.enabled) 1 else 0}|$wPct|$cPct"
+    }
+
+    companion object {
+        fun fromPreset(preset: VinylFilterPreset): VinylFilterConfig = VinylFilterConfig(
+            enabled = true,
+            warmth = preset.warmth,
+            crackle = preset.crackle
+        )
+
+        fun deserialize(raw: String?): VinylFilterConfig {
+            if (raw.isNullOrBlank()) return VinylFilterConfig()
+            val parts = raw.split('|')
+            if (parts.size < 3) return VinylFilterConfig()
+            val enabled = parts[0] == "1"
+            val warmth = (parts[1].toIntOrNull() ?: 680) / 1000f
+            val crackle = (parts[2].toIntOrNull() ?: 450) / 1000f
+            return VinylFilterConfig(
+                enabled = enabled,
+                warmth = warmth.coerceIn(0f, 1f),
+                crackle = crackle.coerceIn(0f, 1f)
+            )
+        }
+    }
+}
+
 @Immutable
 data class PlaybackSettings(
     val crossfadeEnabled: Boolean = true,
@@ -657,6 +788,10 @@ data class PlaybackSettings(
     val notificationPlayerEnabled: Boolean = true,
     val lockScreenInfoEnabled: Boolean = true,
     val keepScreenOnNowPlaying: Boolean = false,
+    val keepScreenOnDockMode: Boolean = true,
+    val tabletPersistentNowPlayingPaneEnabled: Boolean = true,
+    val widgetShowAudioModeBadge: Boolean = true,
+    val widgetShowCarModeAction: Boolean = true,
     val watchControlEnabled: Boolean = true,
     val bitPerfectStreamingEnabled: Boolean = false,
     val adaptiveAudioStreamingEnabled: Boolean = true,
@@ -671,15 +806,23 @@ data class PlaybackSettings(
     val installedSkinPackIds: Set<String> = emptySet(),
     val parametricEq: ParametricEqConfig = ParametricEqConfig(),
     val zuneEffectLevel: Int = 0, // 0 = Off, 1 = Zune Effect, 2 = Zune Effect +
+    val vinylFilter: VinylFilterConfig = VinylFilterConfig(),
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
-    val autoEqPerDeviceEnabled: Boolean = false
+    val autoEqPerDeviceEnabled: Boolean = false,
+    val predictiveRadioCacheEnabled: Boolean = true,
+    val predictiveCacheWifiOnly: Boolean = true,
+    val predictiveQueueLookaheadTracks: Int = 6, // 3, 6, or 10 upcoming queue tracks
+    val predictiveLyricsPrefetchEnabled: Boolean = true
 ) {
     val zuneEffectEnabled: Boolean
         get() = zuneEffectLevel > 0
 
+    val vinylFilterEnabled: Boolean
+        get() = vinylFilter.enabled
+
     /**
      * Cycles The Zune Effect mode `0 (Off) -> 1 (Zune Effect) -> 2 (Zune Effect +) -> 0 (Off)`
-     * and enforces strict 3-way mutual exclusion with Graphical PEQ and Bit-Perfect Audio.
+     * and enforces strict 4-way mutual exclusion with Vinyl Warmth, Graphical PEQ, and Bit-Perfect.
      */
     fun cycleZuneEffectLevel(disableAutoBitPerfect: Boolean = false): PlaybackSettings {
         val nextLevel = when (zuneEffectLevel) {
@@ -691,9 +834,56 @@ data class PlaybackSettings(
     }
 
     /**
-     * Sets [zuneEffectLevel] (`0..2`) and automatically disables [parametricEq] and
-     * [bitPerfectStreamingEnabled] whenever `level > 0` so PEQ, The Zune Effect, and Bit-Perfect
-     * are strictly mutually exclusive.
+     * Double-tap action on the Now Playing **Zune Effect** button:
+     * shifts directly between **The Zune Effect** and **Vinyl Warmth & Crackle**.
+     * - If Vinyl Effects are currently active, shifts back to Zune Effect (Level 1).
+     * - Otherwise shifts into Vinyl Effects (preserving the user's fine-tuned Warmth & Crackle
+     *   slider values from Settings, defaulting to the Midnight Vinyl preset).
+     */
+    fun toggleSpecialFilterFamily(disableAutoBitPerfect: Boolean = false): PlaybackSettings {
+        return if (vinylFilter.enabled) {
+            withZuneEffectLevel(1, disableAutoBitPerfect = disableAutoBitPerfect)
+        } else {
+            val restored = vinylFilter.normalized()
+            val targetConfig = if (restored.warmth <= 0.001f && restored.crackle <= 0.001f) {
+                VinylFilterConfig.fromPreset(VinylFilterPreset.MIDNIGHT)
+            } else {
+                restored.copy(enabled = true)
+            }
+            withVinylFilter(targetConfig, disableAutoBitPerfect = disableAutoBitPerfect)
+        }
+    }
+
+    /**
+     * Single-tap action on the unified Now Playing **Zune Effect / Vinyl Effect** button:
+     * - When Vinyl Effects are active, cycles `WARM -> MIDNIGHT -> VINTAGE -> OFF` (or turns
+     *   custom slider settings `OFF` while preserving the custom warmth/crackle sliders).
+     * - Otherwise cycles The Zune Effect (`OFF -> ZUNE EFFECT -> ZUNE EFFECT + -> OFF`).
+     */
+    fun cycleActiveSpecialFilter(disableAutoBitPerfect: Boolean = false): PlaybackSettings {
+        if (!vinylFilter.enabled) {
+            return cycleZuneEffectLevel(disableAutoBitPerfect = disableAutoBitPerfect)
+        }
+        return when (vinylFilter.matchedPreset()) {
+            VinylFilterPreset.WARM -> withVinylFilter(
+                VinylFilterConfig.fromPreset(VinylFilterPreset.MIDNIGHT),
+                disableAutoBitPerfect = disableAutoBitPerfect
+            )
+            VinylFilterPreset.MIDNIGHT -> withVinylFilter(
+                VinylFilterConfig.fromPreset(VinylFilterPreset.VINTAGE),
+                disableAutoBitPerfect = disableAutoBitPerfect
+            )
+            VinylFilterPreset.VINTAGE, null -> withVinylFilter(
+                vinylFilter.copy(enabled = false),
+                disableAutoBitPerfect = disableAutoBitPerfect
+            )
+        }
+    }
+
+    /**
+     * Sets [zuneEffectLevel] (`0..2`) and automatically disables [vinylFilter], [parametricEq],
+     * and [bitPerfectStreamingEnabled] whenever `level > 0` so all special DSP modes remain
+     * strictly mutually exclusive.
      */
     fun withZuneEffectLevel(
         level: Int,
@@ -703,6 +893,11 @@ data class PlaybackSettings(
         val enabling = clamped > 0
         return copy(
             zuneEffectLevel = clamped,
+            vinylFilter = if (enabling && vinylFilter.enabled) {
+                vinylFilter.copy(enabled = false)
+            } else {
+                vinylFilter
+            },
             parametricEq = if (enabling && parametricEq.enabled) {
                 parametricEq.copy(enabled = false)
             } else {
@@ -714,9 +909,32 @@ data class PlaybackSettings(
     }
 
     /**
-     * Updates [parametricEq] and automatically disables [zuneEffectLevel] and
-     * [bitPerfectStreamingEnabled] whenever [updatedPeq] is enabled so PEQ, The Zune Effect,
-     * and Bit-Perfect are strictly mutually exclusive.
+     * Updates [vinylFilter] and automatically disables [zuneEffectLevel], [parametricEq], and
+     * [bitPerfectStreamingEnabled] whenever `updatedVinyl.enabled` is `true` so Vinyl Warmth &
+     * Crackle operates as an exclusive special audio filter just like The Zune Effect.
+     */
+    fun withVinylFilter(
+        updatedVinyl: VinylFilterConfig,
+        disableAutoBitPerfect: Boolean = false
+    ): PlaybackSettings {
+        val normalized = updatedVinyl.normalized()
+        val enabling = normalized.enabled
+        return copy(
+            vinylFilter = normalized,
+            zuneEffectLevel = if (enabling) 0 else zuneEffectLevel,
+            parametricEq = if (enabling && parametricEq.enabled) {
+                parametricEq.copy(enabled = false)
+            } else {
+                parametricEq
+            },
+            bitPerfectStreamingEnabled = if (enabling) false else bitPerfectStreamingEnabled,
+            usbDacAutoBitPerfect = if (enabling && disableAutoBitPerfect) false else usbDacAutoBitPerfect
+        )
+    }
+
+    /**
+     * Updates [parametricEq] and automatically disables [zuneEffectLevel], [vinylFilter], and
+     * [bitPerfectStreamingEnabled] whenever [updatedPeq] is enabled.
      */
     fun withParametricEq(
         updatedPeq: ParametricEqConfig,
@@ -726,15 +944,19 @@ data class PlaybackSettings(
         return copy(
             parametricEq = updatedPeq,
             zuneEffectLevel = if (enabling) 0 else zuneEffectLevel,
+            vinylFilter = if (enabling && vinylFilter.enabled) {
+                vinylFilter.copy(enabled = false)
+            } else {
+                vinylFilter
+            },
             bitPerfectStreamingEnabled = if (enabling) false else bitPerfectStreamingEnabled,
             usbDacAutoBitPerfect = if (enabling && disableAutoBitPerfect) false else usbDacAutoBitPerfect
         )
     }
 
     /**
-     * Toggles Bit-Perfect Streaming and automatically disables [parametricEq] and
-     * [zuneEffectLevel] whenever [enabled] is `true` so PEQ, The Zune Effect, and Bit-Perfect
-     * are strictly mutually exclusive.
+     * Toggles Bit-Perfect Streaming and automatically disables [parametricEq], [zuneEffectLevel],
+     * and [vinylFilter] whenever [enabled] is `true`.
      */
     fun withBitPerfectStreaming(
         enabled: Boolean,
@@ -744,6 +966,11 @@ data class PlaybackSettings(
             bitPerfectStreamingEnabled = enabled,
             usbDacAutoBitPerfect = if (!enabled && disableAutoBitPerfectWhenOff) false else usbDacAutoBitPerfect,
             zuneEffectLevel = if (enabled) 0 else zuneEffectLevel,
+            vinylFilter = if (enabled && vinylFilter.enabled) {
+                vinylFilter.copy(enabled = false)
+            } else {
+                vinylFilter
+            },
             parametricEq = if (enabled && parametricEq.enabled) {
                 parametricEq.copy(enabled = false)
             } else {
@@ -884,7 +1111,7 @@ data class PlaybackSettings(
                 val transitionSurge = if (isTransitioning && dynamicEffectsEnabled) 5.0f * xfadeScale else 0f
                 (base + swell + transitionSurge) * scale
             }
-            AtmosphereType.FIREPLACE, AtmosphereType.THUMPER_SHAI_HULUD -> {
+            AtmosphereType.MIDNIGHT_VINYL, AtmosphereType.FIREPLACE, AtmosphereType.THUMPER_SHAI_HULUD -> {
                 val base = selectedAtmosphere.baseBackdropBlurDp * volumeFactor
                 val shimmer = clampedPhase * 2.0f
                 val transitionSurge = if (isTransitioning && dynamicEffectsEnabled) 4.5f * xfadeScale else 0f

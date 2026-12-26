@@ -380,14 +380,15 @@ fun Modifier.zuneKineticScrollContainer(
                     val dx = abs(activeChange.position.x - startX)
                     val dy = abs(activeChange.position.y - startY)
                     if (!decided && (dx > 6f || dy > 6f)) {
-                        if (dx > dy * 1.12f) {
+                        val lockThreshold = viewConfiguration.touchSlop * 0.8f
+                        if (dx > dy * 1.2f && dx > lockThreshold) {
                             isHorizontalSwipeDominant = true
-                            if (dx > viewConfiguration.touchSlop * 0.8f) {
-                                decided = true
-                            }
-                        } else if (dy > dx * 1.15f && dy > viewConfiguration.touchSlop * 0.8f) {
+                            decided = true
+                        } else if (dy > dx * 1.1f && dy > lockThreshold) {
                             isHorizontalSwipeDominant = false
                             decided = true
+                        } else if (dy >= dx) {
+                            isHorizontalSwipeDominant = false
                         }
                     }
                 }

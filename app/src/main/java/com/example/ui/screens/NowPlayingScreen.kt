@@ -939,6 +939,7 @@ class ZuneBackdropLightingSurfaceView(context: Context) : View(context) {
                 val tintColor = when (selectedAtmosphere) {
                     AtmosphereType.RAINING -> AndroidColor.argb(51, 0x38, 0xBD, 0xF8)
                     AtmosphereType.BEACH_SIDE -> AndroidColor.argb(46, 0x06, 0xB6, 0xD4)
+                    AtmosphereType.MIDNIGHT_VINYL -> AndroidColor.argb(52, 0xF5, 0x9E, 0x0B)
                     AtmosphereType.FIREPLACE -> AndroidColor.argb(56, 0xF9, 0x73, 0x16)
                     AtmosphereType.NIGHT_FOREST -> AndroidColor.argb(46, 0x10, 0xB9, 0x81)
                     AtmosphereType.CORIOLIS_SPICE_STORM -> AndroidColor.argb(58, 0xE0, 0x5A, 0x1B)
@@ -1552,19 +1553,39 @@ fun NowPlayingScreen(
             .testTag("now_playing_root_container")
     ) {
         val isDockLayout = isHorizontalDockViewport(maxWidth, maxHeight)
-        val shouldKeepScreenOn = playbackSettings.keepScreenOnNowPlaying ||
-            isCarModeActive ||
-            isVideoModeActive ||
-            (isDockLayout && playbackState.isPlaying)
+        val shouldKeepScreenOn = com.example.ui.components.DockDisplayWakeLockPolicy.shouldKeepDisplayAwake(
+            keepScreenOnNowPlaying = playbackSettings.keepScreenOnNowPlaying,
+            keepScreenOnDockMode = playbackSettings.keepScreenOnDockMode,
+            isCarModeActive = isCarModeActive,
+            isDockLayout = isDockLayout,
+            isVideoModeActive = isVideoModeActive
+        )
 
-        // Keep display awake in Car Mode, active Dock Mode, Video / Immersive Video mode, or when enabled in Playback Settings
-        DisposableEffect(view, shouldKeepScreenOn) {
+        // Keep display awake in Car Mode, horizontal Dock Mode (when enabled), Video mode, or when Now Playing wake lock is enabled
+        val activityWindow = remember(context) {
+            var ctx = context
+            while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                ctx = ctx.baseContext
+            }
+            (ctx as? android.app.Activity)?.window
+        }
+        DisposableEffect(view, activityWindow, shouldKeepScreenOn) {
             val previousKeepScreenOn = runCatching { view.keepScreenOn }.getOrDefault(false)
+            val hadWindowFlag = runCatching {
+                ((activityWindow?.attributes?.flags ?: 0) and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+            }.getOrDefault(false)
             if (shouldKeepScreenOn) {
                 runCatching { view.keepScreenOn = true }
+                runCatching { activityWindow?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            } else {
+                runCatching { view.keepScreenOn = false }
+                runCatching { activityWindow?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
             onDispose {
                 runCatching { view.keepScreenOn = previousKeepScreenOn }
+                if (!hadWindowFlag) {
+                    runCatching { activityWindow?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                }
             }
         }
         // =========================================================================
@@ -2194,39 +2215,81 @@ fun NowPlayingScreen(
                                                 .padding(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            val isVinylVisualActive = playbackSettings.vinylFilter.enabled &&
+                                                !(playbackState.isBitPerfectActive ||
+                                                    playbackSettings.isEffectiveBitPerfect(playbackState.isUsbDacConnected))
                                             val thumbClip = if (isDuneBackdrop) CutCornerShape(8.dp) else RoundedCornerShape(10.dp)
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(54.dp)
-                                                    .clip(thumbClip)
-                                                    .background(ZuneDarkBackground)
-                                            ) {
-                                                com.example.ui.components.ZuneArtworkImage(
-                                                    primaryUrl = track.thumbUrl,
-                                                    contentDescription = track.album,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentScale = ContentScale.Crop,
-                                                    artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
-                                                    ratingKey = track.ratingKey.ifBlank { track.id },
-                                                    title = track.title,
-                                                    artistName = track.artist,
-                                                    albumTitle = track.album
+                                            if (isVinylVisualActive) {
+                                                com.example.ui.components.RotatingVinylRecordArtwork(
+                                                    isPlaying = playbackState.isPlaying,
+                                                    isDuneSkin = isDuneBackdrop,
+                                                    showTonearm = false,
+                                                    recordTestTag = "now_playing_backdrop_vinyl_record",
+                                                    modifier = Modifier.size(54.dp)
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .background(
-                                                                Brush.linearGradient(
-                                                                    listOf(ZunePink, ZuneOrange)
-                                                                )
-                                                            ),
-                                                        contentAlignment = Alignment.Center
+                                                    com.example.ui.components.ZuneArtworkImage(
+                                                        primaryUrl = track.thumbUrl,
+                                                        contentDescription = track.album,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop,
+                                                        artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
+                                                        ratingKey = track.ratingKey.ifBlank { track.id },
+                                                        title = track.title,
+                                                        artistName = track.artist,
+                                                        albumTitle = track.album
                                                     ) {
-                                                        Text(
-                                                            text = track.title.take(1).uppercase(),
-                                                            color = ZuneWhite,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(
+                                                                    Brush.linearGradient(
+                                                                        listOf(ZunePink, ZuneOrange)
+                                                                    )
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(
+                                                                text = track.title.take(1).uppercase(),
+                                                                color = ZuneWhite,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(54.dp)
+                                                        .clip(thumbClip)
+                                                        .background(ZuneDarkBackground)
+                                                ) {
+                                                    com.example.ui.components.ZuneArtworkImage(
+                                                        primaryUrl = track.thumbUrl,
+                                                        contentDescription = track.album,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop,
+                                                        artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
+                                                        ratingKey = track.ratingKey.ifBlank { track.id },
+                                                        title = track.title,
+                                                        artistName = track.artist,
+                                                        albumTitle = track.album
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(
+                                                                    Brush.linearGradient(
+                                                                        listOf(ZunePink, ZuneOrange)
+                                                                    )
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(
+                                                                text = track.title.take(1).uppercase(),
+                                                                color = ZuneWhite,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2235,10 +2298,18 @@ fun NowPlayingScreen(
 
                                             Column {
                                                 Text(
-                                                    text = if (isDuneBackdrop) "ORNITHOPTER // ALBUM VIEW" else "ALBUM VIEW",
+                                                    text = when {
+                                                        isVinylVisualActive -> androidx.compose.ui.res.stringResource(com.example.R.string.vinyl_record_backdrop_badge)
+                                                        isDuneBackdrop -> "ORNITHOPTER // ALBUM VIEW"
+                                                        else -> "ALBUM VIEW"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontFamily = if (isDuneBackdrop) DuneTelemetryFontFamily else null,
-                                                    color = if (isDuneBackdrop) DunePoisonBlue else ZunePinkGlow,
+                                                    color = when {
+                                                        isVinylVisualActive -> PlexGold
+                                                        isDuneBackdrop -> DunePoisonBlue
+                                                        else -> ZunePinkGlow
+                                                    },
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     letterSpacing = 1.sp
@@ -2471,91 +2542,154 @@ fun NowPlayingScreen(
                         }
 
                         ZuneNowPlayingMode.COVER -> {
-                            // Classic Square CD / Vinyl Jewel Case or Chamfered Imperial Ornithopter Avionics Reticle
+                            // Classic Square CD Jewel Case, Dune Reticle, OR Rotating Vinyl LP when Vinyl Effects are active
                             val isDuneCover = playbackSettings.activeSkinMode == com.example.model.AppSkinMode.DUNE_ARRAKIS
-                            val coverShape = if (isDuneCover) CutCornerShape(24.dp) else RoundedCornerShape(24.dp)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.85f)
-                                    .aspectRatio(1f)
-                                    .clip(coverShape)
-                                    .border(
-                                        width = if (isDuneCover) 2.dp else 1.5.dp,
-                                        brush = if (isDuneCover) {
-                                            Brush.linearGradient(listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone))
-                                        } else {
-                                            Brush.linearGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.20f),
-                                                    Color.White.copy(alpha = 0.20f)
-                                                )
-                                            )
-                                        },
-                                        shape = coverShape
-                                    )
-                                    .zuneTilt(scaleDown = 0.95f)
-                                    .background(ZuneSurfaceVariant)
-                            ) {
-                                com.example.ui.components.ZuneArtworkImage(
-                                    primaryUrl = track.thumbUrl,
-                                    contentDescription = track.album,
-                                    modifier = Modifier.matchParentSize(),
-                                    contentScale = ContentScale.Crop,
-                                    artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
-                                    ratingKey = track.ratingKey.ifBlank { track.id },
-                                    title = track.title,
-                                    artistName = track.artist,
-                                    albumTitle = track.album
+                            val isVinylCoverActive = playbackSettings.vinylFilter.enabled &&
+                                !(playbackState.isBitPerfectActive ||
+                                    playbackSettings.isEffectiveBitPerfect(playbackState.isUsbDacConnected))
+                            if (isVinylCoverActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.88f)
+                                        .aspectRatio(1f)
+                                        .zuneTilt(scaleDown = 0.96f),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .matchParentSize()
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(ZunePinkGlow, ZuneOrange)
+                                    com.example.ui.components.RotatingVinylRecordArtwork(
+                                        isPlaying = playbackState.isPlaying,
+                                        isDuneSkin = isDuneCover,
+                                        showTonearm = true,
+                                        recordTestTag = "now_playing_vinyl_record",
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        com.example.ui.components.ZuneArtworkImage(
+                                            primaryUrl = track.thumbUrl,
+                                            contentDescription = track.album,
+                                            modifier = Modifier.matchParentSize(),
+                                            contentScale = ContentScale.Crop,
+                                            artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
+                                            ratingKey = track.ratingKey.ifBlank { track.id },
+                                            title = track.title,
+                                            artistName = track.artist,
+                                            albumTitle = track.album
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .matchParentSize()
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(ZunePinkGlow, ZuneOrange)
+                                                        )
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = track.title.take(1).uppercase(),
+                                                    color = ZuneWhite,
+                                                    fontSize = 52.sp,
+                                                    fontWeight = FontWeight.Bold
                                                 )
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = track.title.take(1).uppercase(),
-                                            color = ZuneWhite,
-                                            fontSize = 68.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                            }
+                                        }
+                                    }
+
+                                    if (playbackState.isBuffering) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.55f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(color = PlexGold)
+                                        }
                                     }
                                 }
-
-                                if (isDuneCover) {
-                                    // Imperial Ornithopter Cockpit Targeting Reticle Overlay
-                                    Surface(
-                                        color = Color(0xFF140904).copy(alpha = 0.78f),
-                                        shape = CutCornerShape(bottomEnd = 10.dp),
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(12.dp)
-                                            .border(1.dp, DunePoisonBlue.copy(alpha = 0.7f), CutCornerShape(bottomEnd = 10.dp))
-                                    ) {
-                                        Text(
-                                            text = "HOLTZMAN LOCK // 22°N ARRAKIS",
-                                            fontFamily = DuneTelemetryFontFamily,
-                                            color = DunePoisonBlue,
-                                            fontSize = 8.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 1.1.sp,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            } else {
+                                val coverShape = if (isDuneCover) CutCornerShape(24.dp) else RoundedCornerShape(24.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.85f)
+                                        .aspectRatio(1f)
+                                        .clip(coverShape)
+                                        .border(
+                                            width = if (isDuneCover) 2.dp else 1.5.dp,
+                                            brush = if (isDuneCover) {
+                                                Brush.linearGradient(listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone))
+                                            } else {
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        Color.White.copy(alpha = 0.20f),
+                                                        Color.White.copy(alpha = 0.20f)
+                                                    )
+                                                )
+                                            },
+                                            shape = coverShape
                                         )
-                                    }
-                                }
-
-                                if (playbackState.isBuffering) {
-                                    Box(
-                                        modifier = Modifier
-                                            .matchParentSize()
-                                            .background(Color.Black.copy(alpha = 0.45f)),
-                                        contentAlignment = Alignment.Center
+                                        .zuneTilt(scaleDown = 0.95f)
+                                        .background(ZuneSurfaceVariant)
+                                ) {
+                                    com.example.ui.components.ZuneArtworkImage(
+                                        primaryUrl = track.thumbUrl,
+                                        contentDescription = track.album,
+                                        modifier = Modifier.matchParentSize(),
+                                        contentScale = ContentScale.Crop,
+                                        artworkType = com.example.ui.components.ZuneArtworkType.TRACK,
+                                        ratingKey = track.ratingKey.ifBlank { track.id },
+                                        title = track.title,
+                                        artistName = track.artist,
+                                        albumTitle = track.album
                                     ) {
-                                        CircularProgressIndicator(color = if (isDuneCover) DunePoisonBlue else ZunePink)
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(ZunePinkGlow, ZuneOrange)
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = track.title.take(1).uppercase(),
+                                                color = ZuneWhite,
+                                                fontSize = 68.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    if (isDuneCover) {
+                                        // Imperial Ornithopter Cockpit Targeting Reticle Overlay
+                                        Surface(
+                                            color = Color(0xFF140904).copy(alpha = 0.78f),
+                                            shape = CutCornerShape(bottomEnd = 10.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(12.dp)
+                                                .border(1.dp, DunePoisonBlue.copy(alpha = 0.7f), CutCornerShape(bottomEnd = 10.dp))
+                                        ) {
+                                            Text(
+                                                text = "HOLTZMAN LOCK // 22°N ARRAKIS",
+                                                fontFamily = DuneTelemetryFontFamily,
+                                                color = DunePoisonBlue,
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 1.1.sp,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (playbackState.isBuffering) {
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .background(Color.Black.copy(alpha = 0.45f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(color = if (isDuneCover) DunePoisonBlue else ZunePink)
+                                        }
                                     }
                                 }
                             }
@@ -3119,7 +3253,7 @@ fun NowPlayingScreen(
                     onOpenPeq = { showGraphicalPeq = true },
                     onCycleZuneEffect = {
                         onUpdatePlaybackSettings(
-                            playbackSettings.cycleZuneEffectLevel(
+                            playbackSettings.cycleActiveSpecialFilter(
                                 disableAutoBitPerfect = playbackState.isUsbDacConnected
                             )
                         )
@@ -3131,7 +3265,18 @@ fun NowPlayingScreen(
                                 disableAutoBitPerfectWhenOff = playbackState.isUsbDacConnected
                             )
                         )
-                    }
+                    },
+                    vinylFilter = playbackSettings.vinylFilter,
+                    onDoubleTapVinylShift = {
+                        val updated = playbackSettings.toggleSpecialFilterFamily(
+                            disableAutoBitPerfect = playbackState.isUsbDacConnected
+                        )
+                        onUpdatePlaybackSettings(updated)
+                        if (updated.vinylFilter.enabled && currentMode == ZuneNowPlayingMode.BACKDROP) {
+                            handleSelectMode(ZuneNowPlayingMode.COVER)
+                        }
+                    },
+                    onLongPressSpecialFilterSettings = { showPlaybackSettings = true }
                 )
             }
 

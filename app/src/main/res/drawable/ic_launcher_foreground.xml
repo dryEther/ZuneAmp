@@ -1,8 +1,73 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/zune_app_logo"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Top ribbon bar of the sculpted 3-facet Zune 'Z' vector badge (matches monochrome layer geometry 1:1) -->
+    <path android:pathData="M31,31 L60.4,31 L53.2,41.2 L31,41.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="60.4"
+                android:endY="41.2"
+                android:startX="31"
+                android:startY="31"
+                android:type="linear">
+                <item
+                    android:color="#FFFF0080"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFFF2470"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Primary sweeping diagonal Zune 'Z' ribbon (Zune Magenta -> Coral -> Sunset Orange) -->
+    <path android:pathData="M63.6,31 L77,31 L44.4,77 L31,77 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="44.4"
+                android:endY="77"
+                android:startX="77"
+                android:startY="31"
+                android:type="linear">
+                <item
+                    android:color="#FFFF1678"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFFF3D56"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FFFF6D00"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp subtle specular edge along the top-left fold of the diagonal ribbon -->
+    <path
+        android:fillColor="#2EFFFFFF"
+        android:pathData="M63.6,31 L66.1,31 L33.5,77 L31,77 Z" />
+
+    <!-- Bottom ribbon bar of the sculpted 3-facet Zune 'Z' vector badge (180-deg symmetric) -->
+    <path android:pathData="M54.8,66.8 L77,66.8 L77,77 L47.6,77 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="77"
+                android:endY="77"
+                android:startX="47.6"
+                android:startY="66.8"
+                android:type="linear">
+                <item
+                    android:color="#FFFF5628"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFFF7A00"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

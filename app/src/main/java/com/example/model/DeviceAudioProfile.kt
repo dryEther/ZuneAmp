@@ -22,6 +22,7 @@ data class DeviceAudioProfile(
     val deviceTypeLabel: String,
     val parametricEq: ParametricEqConfig = ParametricEqConfig(),
     val zuneEffectLevel: Int = 0,
+    val vinylFilter: VinylFilterConfig = VinylFilterConfig(),
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val bitPerfectEnabled: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis()
@@ -31,6 +32,7 @@ data class DeviceAudioProfile(
             bitPerfectEnabled -> "Bit-Perfect"
             zuneEffectLevel == 2 -> "Zune Effect +"
             zuneEffectLevel == 1 -> "Zune Effect"
+            vinylFilter.enabled -> "Vinyl (${vinylFilter.statusBadgeLabel()})"
             parametricEq.enabled -> {
                 val presetId = parametricEq.activePresetId.trim()
                 val preset = presetId
@@ -55,6 +57,7 @@ data class DeviceAudioProfile(
         put("deviceTypeLabel", deviceTypeLabel)
         put("parametricEq", parametricEq.serialize())
         put("zuneEffectLevel", zuneEffectLevel.coerceIn(0, 2))
+        put("vinylFilter", vinylFilter.serialize())
         put("replayGainMode", replayGainMode.id)
         put("bitPerfectEnabled", bitPerfectEnabled)
         put("updatedAtMs", updatedAtMs)
@@ -71,13 +74,19 @@ data class DeviceAudioProfile(
             val typeLabel = json.optString("deviceTypeLabel", "Audio Output").ifBlank { "Audio Output" }
             val rawPeq = ParametricEqConfig.deserialize(json.optString("parametricEq", ""))
             val zuneLevel = json.optInt("zuneEffectLevel", 0).coerceIn(0, 2)
+            val rawVinyl = VinylFilterConfig.deserialize(json.optString("vinylFilter", ""))
             val rgMode = ReplayGainMode.fromId(json.optString("replayGainMode", ReplayGainMode.TRACK.id))
             val bitPerfect = json.optBoolean("bitPerfectEnabled", false)
             val updatedAt = json.optLong("updatedAtMs", 0L)
 
             // Enforce mutual exclusion invariant on deserialization
-            val normalizedPeq = if (bitPerfect || zuneLevel > 0) rawPeq.copy(enabled = false) else rawPeq
             val normalizedZune = if (bitPerfect) 0 else zuneLevel
+            val normalizedVinyl = if (bitPerfect || normalizedZune > 0) rawVinyl.copy(enabled = false) else rawVinyl
+            val normalizedPeq = if (bitPerfect || normalizedZune > 0 || normalizedVinyl.enabled) {
+                rawPeq.copy(enabled = false)
+            } else {
+                rawPeq
+            }
 
             return DeviceAudioProfile(
                 deviceKey = key,
@@ -85,6 +94,7 @@ data class DeviceAudioProfile(
                 deviceTypeLabel = typeLabel,
                 parametricEq = normalizedPeq,
                 zuneEffectLevel = normalizedZune,
+                vinylFilter = normalizedVinyl,
                 replayGainMode = rgMode,
                 bitPerfectEnabled = bitPerfect,
                 updatedAtMs = updatedAt
@@ -172,6 +182,7 @@ data class DeviceAudioProfile(
             deviceTypeLabel = deviceTypeLabel.ifBlank { "Audio Output" },
             parametricEq = settings.parametricEq,
             zuneEffectLevel = settings.zuneEffectLevel.coerceIn(0, 2),
+            vinylFilter = settings.vinylFilter.normalized(),
             replayGainMode = settings.replayGainMode,
             bitPerfectEnabled = settings.bitPerfectStreamingEnabled,
             updatedAtMs = nowMs
@@ -179,7 +190,7 @@ data class DeviceAudioProfile(
 
         /**
          * Applies a saved [profile] onto [current] playback settings while strictly preserving
-         * mutual exclusivity between Bit-Perfect, The Zune Effect, and Parametric EQ.
+         * 4-way mutual exclusivity between Bit-Perfect, The Zune Effect, Vinyl Warmth, and PEQ.
          */
         fun applyToPlaybackSettings(
             current: PlaybackSettings,
@@ -190,34 +201,45 @@ data class DeviceAudioProfile(
                 profile.bitPerfectEnabled -> base.copy(
                     bitPerfectStreamingEnabled = true,
                     zuneEffectLevel = 0,
+                    vinylFilter = profile.vinylFilter.copy(enabled = false),
                     parametricEq = profile.parametricEq.copy(enabled = false)
                 )
                 profile.zuneEffectLevel > 0 -> base.copy(
                     bitPerfectStreamingEnabled = false,
                     zuneEffectLevel = profile.zuneEffectLevel.coerceIn(0, 2),
+                    vinylFilter = profile.vinylFilter.copy(enabled = false),
+                    parametricEq = profile.parametricEq.copy(enabled = false)
+                )
+                profile.vinylFilter.enabled -> base.copy(
+                    bitPerfectStreamingEnabled = false,
+                    zuneEffectLevel = 0,
+                    vinylFilter = profile.vinylFilter.normalized(),
                     parametricEq = profile.parametricEq.copy(enabled = false)
                 )
                 profile.parametricEq.enabled -> base.copy(
                     bitPerfectStreamingEnabled = false,
                     zuneEffectLevel = 0,
+                    vinylFilter = profile.vinylFilter.copy(enabled = false),
                     parametricEq = profile.parametricEq.copy(enabled = true)
                 )
                 else -> base.copy(
                     bitPerfectStreamingEnabled = false,
                     zuneEffectLevel = 0,
+                    vinylFilter = profile.vinylFilter.copy(enabled = false),
                     parametricEq = profile.parametricEq.copy(enabled = false)
                 )
             }
         }
 
         /**
-         * Returns true if any of the 4 per-device audio settings changed between [old] and [updated].
+         * Returns true if any per-device audio settings changed between [old] and [updated].
          */
         fun hasManagedAudioSettingsChanged(
             old: PlaybackSettings,
             updated: PlaybackSettings
         ): Boolean = old.parametricEq != updated.parametricEq ||
             old.zuneEffectLevel != updated.zuneEffectLevel ||
+            old.vinylFilter != updated.vinylFilter ||
             old.replayGainMode != updated.replayGainMode ||
             old.bitPerfectStreamingEnabled != updated.bitPerfectStreamingEnabled
     }

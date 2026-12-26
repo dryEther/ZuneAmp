@@ -110,6 +110,7 @@ import com.example.ui.animation.zuneSubScreenSlideTransition
 import com.example.ui.animation.zuneTilt
 import com.example.ui.animation.zuneTrackChangeSlideTransition
 import com.example.ui.components.NowPlayingAudioModeGroup
+import com.example.ui.components.RotatingVinylRecordArtwork
 import com.example.ui.components.ZuneArtworkImage
 import com.example.ui.components.ZuneArtworkType
 import com.example.ui.components.ZuneAudioBadge
@@ -425,11 +426,15 @@ internal fun NowPlayingDockLayout(
                             ZuneNowPlayingMode.BACKDROP,
                             ZuneNowPlayingMode.COVER,
                             ZuneNowPlayingMode.VIDEO -> {
+                                val isDockVinylActive = playbackSettings.vinylFilter.enabled &&
+                                    !(playbackState.isBitPerfectActive ||
+                                        playbackSettings.isEffectiveBitPerfect(playbackState.isUsbDacConnected))
                                 DockAlbumJewelCase(
                                     track = track,
                                     isPlaying = playbackState.isPlaying,
                                     isBuffering = playbackState.isBuffering,
                                     isDuneSkin = isDuneSkin,
+                                    isVinylActive = isDockVinylActive,
                                     dominantColor = animatedDominantColor,
                                     secondaryColor = animatedSecondaryColor,
                                     onTapArtwork = {
@@ -815,7 +820,7 @@ internal fun NowPlayingDockLayout(
                             onOpenPeq = onOpenGraphicalPeq,
                             onCycleZuneEffect = {
                                 onUpdatePlaybackSettings(
-                                    playbackSettings.cycleZuneEffectLevel(
+                                    playbackSettings.cycleActiveSpecialFilter(
                                         disableAutoBitPerfect = playbackState.isUsbDacConnected
                                     )
                                 )
@@ -828,6 +833,15 @@ internal fun NowPlayingDockLayout(
                                     )
                                 )
                             },
+                            vinylFilter = playbackSettings.vinylFilter,
+                            onDoubleTapVinylShift = {
+                                onUpdatePlaybackSettings(
+                                    playbackSettings.toggleSpecialFilterFamily(
+                                        disableAutoBitPerfect = playbackState.isUsbDacConnected
+                                    )
+                                )
+                            },
+                            onLongPressSpecialFilterSettings = onOpenPlaybackSettings,
                             buttonSize = 48.dp,
                             iconSize = 20.dp
                         )
@@ -1120,6 +1134,7 @@ private fun DockAlbumJewelCase(
     isPlaying: Boolean,
     isBuffering: Boolean,
     isDuneSkin: Boolean,
+    isVinylActive: Boolean = false,
     dominantColor: Color,
     secondaryColor: Color,
     onTapArtwork: () -> Unit
@@ -1148,7 +1163,7 @@ private fun DockAlbumJewelCase(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            dominantColor.copy(alpha = glowPulse),
+                            (if (isVinylActive) PlexGold else dominantColor).copy(alpha = glowPulse),
                             secondaryColor.copy(alpha = glowPulse * 0.45f),
                             Color.Transparent
                         ),
@@ -1161,64 +1176,121 @@ private fun DockAlbumJewelCase(
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight(0.92f)
-                .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                .clip(coverShape)
-                .border(
-                    width = 1.5.dp,
-                    brush = if (isDuneSkin) {
-                        Brush.linearGradient(listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone))
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.28f),
-                                dominantColor.copy(alpha = 0.42f),
-                                Color.White.copy(alpha = 0.14f)
-                            )
-                        )
-                    },
-                    shape = coverShape
-                )
-                .zuneTilt(scaleDown = 0.96f, onClick = onTapArtwork)
-                .background(ZuneSurfaceVariant)
-                .testTag("dock_album_artwork_card")
-        ) {
-            ZuneArtworkImage(
-                primaryUrl = track.thumbUrl,
-                contentDescription = track.album,
-                modifier = Modifier.matchParentSize(),
-                contentScale = ContentScale.Crop,
-                artworkType = ZuneArtworkType.TRACK,
-                ratingKey = track.ratingKey.ifBlank { track.id },
-                title = track.title,
-                artistName = track.artist,
-                albumTitle = track.album
+        if (isVinylActive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight(0.95f)
+                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                    .zuneTilt(scaleDown = 0.96f, onClick = onTapArtwork)
+                    .testTag("dock_album_artwork_card"),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(Brush.linearGradient(listOf(ZunePinkGlow, ZuneOrange))),
-                    contentAlignment = Alignment.Center
+                RotatingVinylRecordArtwork(
+                    isPlaying = isPlaying,
+                    isDuneSkin = isDuneSkin,
+                    showTonearm = true,
+                    recordTestTag = "dock_vinyl_record",
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    Text(
-                        text = track.title.take(1).uppercase(),
-                        color = ZuneWhite,
-                        fontSize = 54.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    ZuneArtworkImage(
+                        primaryUrl = track.thumbUrl,
+                        contentDescription = track.album,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                        artworkType = ZuneArtworkType.TRACK,
+                        ratingKey = track.ratingKey.ifBlank { track.id },
+                        title = track.title,
+                        artistName = track.artist,
+                        albumTitle = track.album
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(Brush.linearGradient(listOf(ZunePinkGlow, ZuneOrange))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = track.title.take(1).uppercase(),
+                                color = ZuneWhite,
+                                fontSize = 44.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (isBuffering) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = PlexGold)
+                    }
                 }
             }
-
-            if (isBuffering) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight(0.92f)
+                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                    .clip(coverShape)
+                    .border(
+                        width = 1.5.dp,
+                        brush = if (isDuneSkin) {
+                            Brush.linearGradient(listOf(DuneSpiceOrange, DunePoisonBlue, DuneErgSandstone))
+                        } else {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.28f),
+                                    dominantColor.copy(alpha = 0.42f),
+                                    Color.White.copy(alpha = 0.14f)
+                                )
+                            )
+                        },
+                        shape = coverShape
+                    )
+                    .zuneTilt(scaleDown = 0.96f, onClick = onTapArtwork)
+                    .background(ZuneSurfaceVariant)
+                    .testTag("dock_album_artwork_card")
+            ) {
+                ZuneArtworkImage(
+                    primaryUrl = track.thumbUrl,
+                    contentDescription = track.album,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop,
+                    artworkType = ZuneArtworkType.TRACK,
+                    ratingKey = track.ratingKey.ifBlank { track.id },
+                    title = track.title,
+                    artistName = track.artist,
+                    albumTitle = track.album
                 ) {
-                    CircularProgressIndicator(color = if (isDuneSkin) DunePoisonBlue else ZunePink)
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Brush.linearGradient(listOf(ZunePinkGlow, ZuneOrange))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = track.title.take(1).uppercase(),
+                            color = ZuneWhite,
+                            fontSize = 54.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (isBuffering) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = if (isDuneSkin) DunePoisonBlue else ZunePink)
+                    }
                 }
             }
         }

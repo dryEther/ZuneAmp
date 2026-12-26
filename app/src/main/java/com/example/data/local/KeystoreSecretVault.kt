@@ -34,11 +34,15 @@ object KeystoreSecretVault {
 
     data class DecryptedSecret(
         val value: String,
-        val needsMigration: Boolean
+        val needsMigration: Boolean,
+        val decryptFailed: Boolean = false
     )
 
     @Volatile
     private var jvmFallbackKey: SecretKey? = null
+
+    @Volatile
+    private var cachedKeystoreKey: SecretKey? = null
 
     /**
      * Returns true if [stored] is already encrypted by this vault.
@@ -58,21 +62,35 @@ object KeystoreSecretVault {
         if (trimmed.isEmpty()) return ""
         if (isEncrypted(trimmed)) return trimmed
 
-        val keystoreKey = getOrCreateKeystoreKey()
-        if (keystoreKey != null) {
-            return runCatching {
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                cipher.init(Cipher.ENCRYPT_MODE, keystoreKey)
-                val iv = cipher.iv
-                val ciphertext = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-                val combined = ByteArray(iv.size + ciphertext.size)
-                System.arraycopy(iv, 0, combined, 0, iv.size)
-                System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
-                PREFIX_KEYSTORE_V1 + Base64.encodeToString(combined, Base64.NO_WRAP)
-            }.getOrElse { err ->
-                Log.w(TAG, "Keystore encrypt failed, falling back to ephemeral cipher", err)
-                encryptWithFallbackKey(trimmed)
+        if (isAndroidKeystoreAvailable()) {
+            repeat(3) { attempt ->
+                val keystoreKey = getOrCreateKeystoreKey(forceReload = attempt > 0)
+                if (keystoreKey != null) {
+                    val encrypted = runCatching {
+                        val cipher = Cipher.getInstance(TRANSFORMATION)
+                        cipher.init(Cipher.ENCRYPT_MODE, keystoreKey)
+                        val iv = cipher.iv
+                        val ciphertext = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
+                        val combined = ByteArray(iv.size + ciphertext.size)
+                        System.arraycopy(iv, 0, combined, 0, iv.size)
+                        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+                        PREFIX_KEYSTORE_V1 + Base64.encodeToString(combined, Base64.NO_WRAP)
+                    }.onFailure { err ->
+                        cachedKeystoreKey = null
+                        Log.w(TAG, "Keystore encrypt attempt ${attempt + 1} failed", err)
+                    }.getOrNull()
+                    if (!encrypted.isNullOrEmpty()) {
+                        return encrypted
+                    }
+                }
+                if (attempt < 2) {
+                    runCatching { Thread.sleep(25L * (attempt + 1)) }
+                }
             }
+            // Never silently encrypt with an ephemeral in-memory key on real Android devices,
+            // because an ephemeral key would permanently lose the credential after process death.
+            Log.e(TAG, "Keystore encrypt failed after retries; refusing ephemeral fallback on Android")
+            return ""
         }
 
         // Only reached in local JVM/Robolectric test environments lacking AndroidKeyStore provider
@@ -85,23 +103,41 @@ object KeystoreSecretVault {
      */
     @Synchronized
     fun decrypt(stored: String?): DecryptedSecret {
-        if (stored.isNullOrBlank()) return DecryptedSecret("", needsMigration = false)
+        if (stored.isNullOrBlank()) return DecryptedSecret("", needsMigration = false, decryptFailed = false)
 
         return when {
             stored.startsWith(PREFIX_KEYSTORE_V1) -> {
                 val payload = stored.removePrefix(PREFIX_KEYSTORE_V1)
-                val key = getOrCreateKeystoreKey()
-                val decoded = if (key != null) decryptPayload(payload, key) else null
-                DecryptedSecret(decoded.orEmpty(), needsMigration = false)
+                var decoded: String? = null
+                repeat(3) { attempt ->
+                    val key = getOrCreateKeystoreKey(forceReload = attempt > 0)
+                    if (key != null) {
+                        decoded = decryptPayload(payload, key)
+                    }
+                    if (!decoded.isNullOrEmpty()) return@repeat
+                    cachedKeystoreKey = null
+                    if (attempt < 2) {
+                        runCatching { Thread.sleep(25L * (attempt + 1)) }
+                    }
+                }
+                DecryptedSecret(
+                    value = decoded.orEmpty(),
+                    needsMigration = false,
+                    decryptFailed = decoded.isNullOrEmpty()
+                )
             }
             stored.startsWith(PREFIX_FALLBACK_V1) -> {
                 val payload = stored.removePrefix(PREFIX_FALLBACK_V1)
                 val decoded = decryptPayload(payload, getOrCreateJvmFallbackKey())
-                DecryptedSecret(decoded.orEmpty(), needsMigration = false)
+                DecryptedSecret(
+                    value = decoded.orEmpty(),
+                    needsMigration = false,
+                    decryptFailed = decoded.isNullOrEmpty()
+                )
             }
             else -> {
                 // Legacy plaintext secret — return seamlessly and request transparent migration
-                DecryptedSecret(stored.trim(), needsMigration = true)
+                DecryptedSecret(stored.trim(), needsMigration = true, decryptFailed = false)
             }
         }
     }
@@ -136,11 +172,21 @@ object KeystoreSecretVault {
         }
     }
 
-    private fun getOrCreateKeystoreKey(): SecretKey? {
+    private fun isAndroidKeystoreAvailable(): Boolean {
+        return runCatching {
+            KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun getOrCreateKeystoreKey(forceReload: Boolean = false): SecretKey? {
+        if (!forceReload) {
+            cachedKeystoreKey?.let { return it }
+        }
         return runCatching {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER)
             keyStore.load(null)
-            (keyStore.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
+            val resolved = (keyStore.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
                 val keyGenerator = KeyGenerator.getInstance(
                     KeyProperties.KEY_ALGORITHM_AES,
                     ANDROID_KEYSTORE_PROVIDER
@@ -157,6 +203,10 @@ object KeystoreSecretVault {
                 keyGenerator.init(spec)
                 keyGenerator.generateKey()
             }
+            cachedKeystoreKey = resolved
+            resolved
+        }.onFailure {
+            cachedKeystoreKey = null
         }.getOrNull()
     }
 

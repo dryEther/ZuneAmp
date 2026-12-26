@@ -311,7 +311,7 @@ fun ZuneSmoothProgressBar(
                             val elapsedSinceAnchor = (nowMs - anchorRealtimeMs).coerceAtLeast(0L)
                             (anchorPositionMs + elapsedSinceAnchor).coerceIn(0L, safeDuration)
                         }
-                        if (abs(targetPos - interpolatedPositionMs) >= 45L) {
+                        if ((targetPos / 1000L) != (interpolatedPositionMs / 1000L) || abs(targetPos - interpolatedPositionMs) >= 1000L) {
                             interpolatedPositionMs = targetPos
                         }
                     }
@@ -332,7 +332,7 @@ fun ZuneSmoothProgressBar(
                         val elapsedSinceAnchor = (now - anchorRealtimeMs).coerceAtLeast(0L)
                         (anchorPositionMs + elapsedSinceAnchor).coerceIn(0L, safeDuration)
                     }
-                    if (abs(targetPos - interpolatedPositionMs) >= 350L) {
+                    if ((targetPos / 1000L) != (interpolatedPositionMs / 1000L) || abs(targetPos - interpolatedPositionMs) >= 950L) {
                         interpolatedPositionMs = targetPos
                     }
                 }
@@ -348,6 +348,11 @@ fun ZuneSmoothProgressBar(
                 isScrubbing -> scrubFraction.coerceIn(0f, 1f)
                 settledFraction >= 0f && (SystemClock.elapsedRealtime() - settledRealtimeMs) < 3500L -> {
                     settledFraction.coerceIn(0f, 1f)
+                }
+                currentIsPlaying && !isBuffering -> {
+                    val elapsedSinceAnchor = (SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L)
+                    val livePosMs = (anchorPositionMs + elapsedSinceAnchor).coerceIn(0L, safeDuration)
+                    (livePosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
                 }
                 else -> (interpolatedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
             }

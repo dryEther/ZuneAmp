@@ -231,7 +231,7 @@ class PlexRatingController(
             val token = active?.token.orEmpty()
             val serverId = active?.id.orEmpty()
 
-            if (serverUrl.isNotBlank() && token.isNotBlank() && targetKey.isNotBlank()) {
+            if (!track.isLocalDevice && !track.isJellyfin && serverUrl.isNotBlank() && token.isNotBlank() && targetKey.isNotBlank()) {
                 val synced = if (isNetworkAvailableFlow.value) {
                     plexClient.setItemRating(serverUrl, token, targetKey, normalized)
                 } else {
@@ -297,7 +297,7 @@ class PlexRatingController(
             val token = active?.token.orEmpty()
             val serverId = active?.id.orEmpty()
 
-            if (serverUrl.isNotBlank() && token.isNotBlank() && !key.startsWith("album_")) {
+            if (!album.isLocalDevice && !album.isJellyfin && serverUrl.isNotBlank() && token.isNotBlank() && !key.startsWith("album_")) {
                 val synced = if (isNetworkAvailableFlow.value) {
                     plexClient.setItemRating(serverUrl, token, key, normalized)
                 } else {
@@ -352,7 +352,7 @@ class PlexRatingController(
             val token = active?.token.orEmpty()
             val serverId = active?.id.orEmpty()
 
-            if (serverUrl.isNotBlank() && token.isNotBlank() && !key.startsWith("artist_")) {
+            if (!artist.isLocalDevice && !artist.isJellyfin && serverUrl.isNotBlank() && token.isNotBlank() && !key.startsWith("artist_")) {
                 val synced = if (isNetworkAvailableFlow.value) {
                     plexClient.setItemRating(serverUrl, token, key, normalized)
                 } else {

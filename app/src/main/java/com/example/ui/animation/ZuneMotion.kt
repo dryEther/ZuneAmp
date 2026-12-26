@@ -42,6 +42,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,9 +74,12 @@ import com.example.model.PivotSection
 import com.example.model.PlaybackSettings
 import com.example.model.Track
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.absoluteValue
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import kotlin.math.sin
 
 /**
  * Represents the hierarchical screen navigation destinations in the Zune UI beyond the horizontal Pivot.
@@ -922,11 +926,18 @@ fun computeZunePivotParallaxTransform(
 }
 
 /**
- * Provides the live signed page offset (`(pagerState.currentPage - page) + pagerState.currentPageOffsetFraction`)
- * to child composables inside each Pivot page so internal bands (search bar, filter pills, section headers,
- * hero cards, and media carousels) can render with staggered multi-depth parallax during a tab swipe.
+ * Legacy static CompositionLocal retained for compatibility. Prefer [LocalZunePivotPageOffsetProvider]
+ * so reading live pager offsets happens strictly inside `graphicsLayer` with zero recomposition.
  */
 val LocalZunePivotPageOffset = compositionLocalOf { 0f }
+
+/**
+ * Draw-phase lambda provider for the enclosing page's signed offset
+ * (`(pagerState.currentPage - page) + pagerState.currentPageOffsetFraction`).
+ * Because the lambda reference is stable across frames, child composables using [zuneParallaxLayer]
+ * NEVER recompose during horizontal swipes — only GPU RenderNode translations update at 60–120fps.
+ */
+val LocalZunePivotPageOffsetProvider = staticCompositionLocalOf<() -> Float> { { 0f } }
 
 /**
  * Provides the enclosing page index inside [ZuneSwipeablePivot] so registered horizontal content zones
@@ -953,15 +964,16 @@ fun computeIntraPageLayerParallaxPx(
 
 /**
  * Applies staggered intra-page horizontal parallax to a child section inside a Zune Pivot screen.
- * Reads [LocalZunePivotPageOffset] inside `graphicsLayer` so swiping between tabs updates GPU
- * RenderNode translations at 60/120fps without triggering composable recomposition.
+ * Invokes [LocalZunePivotPageOffsetProvider] strictly inside the `graphicsLayer` draw-phase lambda
+ * so swiping between tabs updates GPU RenderNode translations at 60/120fps with ZERO recomposition.
  */
 fun Modifier.zuneParallaxLayer(
     depthFactor: Float = 0.65f,
     maxParallaxDp: Float = 38f
 ): Modifier = composed {
-    val pageOffset = LocalZunePivotPageOffset.current
+    val offsetProvider = LocalZunePivotPageOffsetProvider.current
     this.graphicsLayer {
+        val pageOffset = offsetProvider()
         val maxPx = maxParallaxDp * density
         this.translationX = computeIntraPageLayerParallaxPx(
             pageOffset = pageOffset,
@@ -973,7 +985,7 @@ fun Modifier.zuneParallaxLayer(
 
 /**
  * Zune Pivot Page Parallax & Momentum Transform:
- * Applies 3D perspective turnstile yaw, depth scaling, luminance fade, and differential
+ * Applies subtle 3D perspective turnstile yaw, depth scaling, luminance fade, and differential
  * horizontal parallax to each page inside the Pivot pager as the user scrolls or flings between categories.
  */
 fun Modifier.zunePivotPageParallax(
@@ -1363,14 +1375,114 @@ fun Modifier.zuneHorizontalControl(
 )
 
 /**
- * Enables direct horizontal swipe/scrubbing on the panoramic Zune header (`music  new  artists...`)
- * with amplified 1.35x panoramic travel and Zune momentum spring snapping.
+ * Maps a continuous horizontal pointer displacement (`currentX - anchorX`) into a smooth,
+ * invertible continuous page delta across all [pageCount] tabs:
+ * - Short drags (`|norm| <= linearThreshold`) stay crisp 1:1 (or 1.45x on the header) so quick
+ *   single-tab flicks feel natural and predictable.
+ * - Longer continuous swipes smoothly accelerate via a C¹ quadratic curve so a single uninterrupted
+ *   drag across ~80% of the screen width (~72% on the header) travels cleanly through ALL tabs
+ *   (`music → ... → settings`) and reverses back along the exact same curve with zero drift.
+ */
+fun computeContinuousMultiTabPageOffset(
+    displacementPx: Float,
+    viewportWidthPx: Float,
+    pageCount: Int,
+    isHeaderScrub: Boolean = false
+): Float {
+    val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+    val maxTravelPages = (pageCount - 1).coerceAtLeast(1).toFloat()
+    // Finger moving LEFT (displacementPx < 0) advances forward (+) through tabs;
+    // Finger moving RIGHT (displacementPx > 0) glides backward (-) through tabs.
+    val norm = -displacementPx / safeWidth
+    val absNorm = norm.absoluteValue
+    if (absNorm < 0.0001f) return 0f
+
+    val linearThreshold = if (isHeaderScrub) 0.14f else 0.24f
+    val fullSpanThreshold = if (isHeaderScrub) 0.72f else 0.80f
+    val baseSlope = if (isHeaderScrub) 1.45f else 1.0f
+
+    val magnitudePages = if (absNorm <= linearThreshold) {
+        absNorm * baseSlope
+    } else {
+        val basePages = linearThreshold * baseSlope
+        val spanWidth = (fullSpanThreshold - linearThreshold).coerceAtLeast(0.1f)
+        val u = (absNorm - linearThreshold) / spanWidth
+        val linearContinuation = baseSlope * spanWidth
+        val remainingPages = (maxTravelPages - basePages).coerceAtLeast(linearContinuation)
+        // C¹-smooth quadratic ramp: matches baseSlope exactly at u = 0 and reaches maxTravelPages at u = 1
+        basePages + (linearContinuation * u) + ((remainingPages - linearContinuation) * u * u)
+    }
+
+    return norm.sign * magnitudePages.coerceAtMost(maxTravelPages)
+}
+
+/**
+ * Resolves the final landing page when a user lifts their finger after either a quick 1-tab flick
+ * or a continuous single-swipe multi-tab scrub across the Pivot header or main swipe area.
+ */
+fun resolveMultiTabScrubTargetPage(
+    startPage: Int,
+    currentContinuousPage: Float,
+    totalDxPx: Float,
+    effectiveDxPx: Float,
+    velocityXPxPerSec: Float,
+    viewportWidthPx: Float,
+    pageCount: Int,
+    isHeaderScrub: Boolean = false,
+    wasMultiTabScrubbing: Boolean = false
+): Int {
+    val safePageCount = pageCount.coerceAtLeast(1)
+    val maxIndex = safePageCount - 1
+    val clampedContinuous = currentContinuousPage.coerceIn(0f, maxIndex.toFloat())
+    val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+    val traveledPages = (clampedContinuous - startPage.toFloat()).absoluteValue
+
+    // If the user scrubbed continuously across tabs, land directly on the tab beneath their thumb
+    // (with only a subtle velocity nudge if still gliding quickly at release).
+    if (wasMultiTabScrubbing || traveledPages >= 0.78f) {
+        val velocityNudge = when {
+            velocityXPxPerSec <= -1600f -> 0.35f
+            velocityXPxPerSec >= 1600f -> -0.35f
+            else -> 0f
+        }
+        return (clampedContinuous + velocityNudge).roundToInt().coerceIn(0, maxIndex)
+    }
+
+    // Classic crisp 1-tab flick for short swipes
+    val distanceThreshold = if (isHeaderScrub) 0.09f else 0.12f
+    val effectiveThreshold = if (isHeaderScrub) 0.08f else 0.09f
+    val velocityThreshold = if (isHeaderScrub) 220f else 240f
+
+    val distanceTriggered = totalDxPx.absoluteValue >= safeWidth * distanceThreshold ||
+        effectiveDxPx.absoluteValue >= safeWidth * effectiveThreshold
+    val velocityTriggered = velocityXPxPerSec.absoluteValue >= velocityThreshold
+
+    val pageDelta = if (distanceTriggered || velocityTriggered) {
+        val sign = if (totalDxPx.absoluteValue >= safeWidth * 0.06f) {
+            if (totalDxPx < 0f) 1 else -1
+        } else {
+            if (velocityXPxPerSec < 0f) 1 else -1
+        }
+        sign
+    } else {
+        0
+    }
+
+    return (startPage + pageDelta).coerceIn(0, maxIndex)
+}
+
+/**
+ * Enables continuous single-swipe multi-tab scrubbing directly on the panoramic Zune header
+ * (`music  new  artists  albums  songs  playlists  settings`). Short drags flick 1 tab;
+ * a longer horizontal sweep across the header smoothly glides across all tabs and back in one go.
  */
 fun Modifier.zuneHeaderHorizontalDrag(
     pagerState: PagerState,
-    maxPagesPerFlick: Int = 2
+    maxPagesPerFlick: Int = 2,
+    onMultiTabScrubStateChanged: ((Boolean) -> Unit)? = null
 ): Modifier = composed {
     val coroutineScope = rememberCoroutineScope()
+    val latestOnScrubChanged by androidx.compose.runtime.rememberUpdatedState(onMultiTabScrubStateChanged)
 
     this.pointerInput(pagerState, maxPagesPerFlick) {
         var activeSettleJob: kotlinx.coroutines.Job? = null
@@ -1379,80 +1491,107 @@ fun Modifier.zuneHeaderHorizontalDrag(
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val startX = down.position.x
             val startY = down.position.y
+            var anchorX = startX
             var lastX = startX
-            val startPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                .roundToInt()
-                .coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
+            val maxIndex = (pagerState.pageCount - 1).coerceAtLeast(0)
+            var anchorContinuousPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, maxIndex.toFloat())
+            val startPage = anchorContinuousPage.roundToInt().coerceIn(0, maxIndex)
             var isDraggingHeader = false
+            var isMultiTabScrubbing = false
             val velocityTracker = VelocityTracker()
             velocityTracker.addPosition(down.uptimeMillis, down.position)
 
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val change = event.changes.firstOrNull { it.id == down.id }
-                    ?: event.changes.firstOrNull()
-                if (change == null || !change.pressed) {
-                    break
-                }
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                        ?: event.changes.firstOrNull()
+                    if (change == null || !change.pressed) {
+                        break
+                    }
 
-                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                val dx = change.position.x - startX
-                val dy = change.position.y - startY
-                val stepDx = change.position.x - lastX
-                lastX = change.position.x
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    val dx = change.position.x - startX
+                    val dy = change.position.y - startY
+                    lastX = change.position.x
 
-                if (!isDraggingHeader) {
-                    val axis = classifyZuneGestureAxis(
-                        dx = dx,
-                        dy = dy,
-                        touchSlopPx = viewConfiguration.touchSlop
-                    )
-                    if (axis == ZuneSwipeAxisLock.HORIZONTAL) {
-                        isDraggingHeader = true
-                        activeSettleJob?.cancel()
+                    if (!isDraggingHeader) {
+                        val axis = classifyZuneGestureAxis(
+                            dx = dx,
+                            dy = dy,
+                            touchSlopPx = viewConfiguration.touchSlop
+                        )
+                        if (axis == ZuneSwipeAxisLock.HORIZONTAL) {
+                            isDraggingHeader = true
+                            activeSettleJob?.cancel()
+                            anchorX = change.position.x
+                            anchorContinuousPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                .coerceIn(0f, maxIndex.toFloat())
+                        }
+                    }
+
+                    if (isDraggingHeader) {
+                        change.consume()
+                        val viewportWidth = size.width.coerceAtLeast(1).toFloat()
+                        val desiredOffset = computeContinuousMultiTabPageOffset(
+                            displacementPx = change.position.x - anchorX,
+                            viewportWidthPx = viewportWidth,
+                            pageCount = pagerState.pageCount,
+                            isHeaderScrub = true
+                        )
+                        val rawDesiredPage = anchorContinuousPage + desiredOffset
+                        val clampedDesiredPage = rawDesiredPage.coerceIn(0f, maxIndex.toFloat())
+                        val currentContinuous = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                        val deltaPx = (clampedDesiredPage - currentContinuous) * viewportWidth
+                        if (deltaPx.absoluteValue > 0.05f) {
+                            pagerState.dispatchRawDelta(deltaPx)
+                        }
+
+                        // Re-anchor smoothly at ends so reversing direction immediately moves back without dead-zone lag
+                        if (rawDesiredPage < -0.02f || rawDesiredPage > maxIndex.toFloat() + 0.02f) {
+                            anchorX = change.position.x
+                            anchorContinuousPage = clampedDesiredPage
+                        }
+
+                        val nowMultiScrub = (clampedDesiredPage - startPage.toFloat()).absoluteValue >= 0.65f ||
+                            (change.position.x - startX).absoluteValue >= viewportWidth * 0.20f
+                        if (nowMultiScrub != isMultiTabScrubbing) {
+                            isMultiTabScrubbing = nowMultiScrub
+                            latestOnScrubChanged?.invoke(isMultiTabScrubbing)
+                        }
                     }
                 }
-
-                if (isDraggingHeader) {
-                    change.consume()
-                    if (stepDx.absoluteValue > 0.05f) {
-                        pagerState.dispatchRawDelta(-stepDx * 1.35f)
-                    }
+            } finally {
+                if (isMultiTabScrubbing) {
+                    latestOnScrubChanged?.invoke(false)
                 }
             }
 
             if (isDraggingHeader) {
                 val totalDx = lastX - startX
+                val effectiveDx = lastX - anchorX
                 val vx = velocityTracker.calculateVelocity().x
                 val viewportWidth = size.width.coerceAtLeast(1).toFloat()
-                val pageCount = pagerState.pageCount.coerceAtLeast(1)
+                val currentContinuous = pagerState.currentPage + pagerState.currentPageOffsetFraction
 
-                val distanceTriggered = totalDx.absoluteValue >= viewportWidth * 0.09f
-                val velocityTriggered = vx.absoluteValue >= 220f
-
-                val pageDelta = when {
-                    distanceTriggered || velocityTriggered -> {
-                        val sign = when {
-                            totalDx.absoluteValue >= viewportWidth * 0.06f -> if (totalDx < 0f) 1 else -1
-                            else -> if (vx < 0f) 1 else -1
-                        }
-                        val span = if (vx.absoluteValue >= 2400f && maxPagesPerFlick > 1) {
-                            maxPagesPerFlick
-                        } else {
-                            1
-                        }
-                        sign * span
-                    }
-                    else -> 0
-                }
-
-                val targetPage = (startPage + pageDelta).coerceIn(0, pageCount - 1)
+                val targetPage = resolveMultiTabScrubTargetPage(
+                    startPage = startPage,
+                    currentContinuousPage = currentContinuous,
+                    totalDxPx = totalDx,
+                    effectiveDxPx = effectiveDx,
+                    velocityXPxPerSec = vx,
+                    viewportWidthPx = viewportWidth,
+                    pageCount = pagerState.pageCount,
+                    isHeaderScrub = true,
+                    wasMultiTabScrubbing = isMultiTabScrubbing
+                )
                 activeSettleJob?.cancel()
                 activeSettleJob = coroutineScope.launch {
                     pagerState.animateScrollToPage(
                         page = targetPage,
                         animationSpec = spring(
-                            dampingRatio = 0.86f,
+                            dampingRatio = 0.88f,
                             stiffness = Spring.StiffnessMedium
                         )
                     )
@@ -1466,21 +1605,20 @@ fun Modifier.zuneHeaderHorizontalDrag(
  * Intelligent directional gesture coordinator (`PointerEventPass.Initial`) for `HorizontalPager` tabs:
  * - Hit-tests touch-down against [LocalZuneHorizontalContentRegistry] and evaluates
  *   [resolveZuneHorizontalGestureIntent] on every pointer move.
- * - When the user swipes horizontally over a carousel, filter strip, or slider that can scroll in
- *   the swipe direction (`CONTENT_HORIZONTAL_SCROLL`), passes pointer events through untouched so
- *   the child horizontally scrolls its content without moving the Pivot tabs.
- * - When the user swipes horizontally over vertical lists, grids, headers, screen edges, or pulls
- *   intentionally past the boundary of an edge-resting carousel (`PIVOT_TAB_SWITCH`), intercepts
- *   in `PointerEventPass.Initial` and drives `pagerState` with real-time Zune parallax and spring physics.
+ * - Preserves child horizontal carousels, filter strips, and sliders cleanly.
+ * - Supports both crisp 1-tab flicks (short swipes < 24% screen width) AND continuous single-swipe
+ *   multi-tab scrubbing across all 7 tabs (`music` ↔ `settings`) and back in one uninterrupted drag.
  */
 fun Modifier.zuneDirectionalPagerInterceptor(
     pagerState: PagerState,
     maxPagesPerFlick: Int = 1,
-    onGestureIntentChanged: ((ZuneHorizontalGestureIntent) -> Unit)? = null
+    onGestureIntentChanged: ((ZuneHorizontalGestureIntent) -> Unit)? = null,
+    onMultiTabScrubStateChanged: ((Boolean) -> Unit)? = null
 ): Modifier = composed {
     val coroutineScope = rememberCoroutineScope()
     val contentRegistry = LocalZuneHorizontalContentRegistry.current
     var pagerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestOnScrubChanged by androidx.compose.runtime.rememberUpdatedState(onMultiTabScrubStateChanged)
 
     this
         .onGloballyPositioned { coords ->
@@ -1496,9 +1634,10 @@ fun Modifier.zuneDirectionalPagerInterceptor(
                 val startY = down.position.y
                 var pivotAnchorX = startX
                 var lastX = startX
-                val startPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                    .roundToInt()
-                    .coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
+                val maxIndex = (pagerState.pageCount - 1).coerceAtLeast(0)
+                var anchorContinuousPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                    .coerceIn(0f, maxIndex.toFloat())
+                val startPage = anchorContinuousPage.roundToInt().coerceIn(0, maxIndex)
 
                 val downRootPos = pagerCoordinates?.takeIf { it.isAttached }?.localToRoot(down.position)
                     ?: down.position
@@ -1508,72 +1647,103 @@ fun Modifier.zuneDirectionalPagerInterceptor(
 
                 var gestureIntent = ZuneHorizontalGestureIntent.UNDECIDED
                 var wasScrollingContent = false
+                var isMultiTabScrubbing = false
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(down.uptimeMillis, down.position)
 
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                        ?: event.changes.firstOrNull()
-                    if (change == null || !change.pressed) {
-                        break
-                    }
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                        if (change == null || !change.pressed) {
+                            break
+                        }
 
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    val dx = change.position.x - startX
-                    val dy = change.position.y - startY
-                    val stepDx = change.position.x - lastX
-                    lastX = change.position.x
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        lastX = change.position.x
 
-                    if (gestureIntent == ZuneHorizontalGestureIntent.UNDECIDED) {
-                        val touchedZone = contentRegistry?.findTouchedZone(down.id.value, startPage)
-                        if (touchedZone != null && touchedZone.id != hitZone?.id) {
-                            hitZone = touchedZone
-                            initialCanScrollBackward = touchedZone.canScrollBackward()
-                            initialCanScrollForward = touchedZone.canScrollForward()
-                        } else if (hitZone == null) {
-                            val liveHit = contentRegistry?.findZoneAt(downRootPos, startPage)
-                            if (liveHit != null) {
-                                hitZone = liveHit
-                                initialCanScrollBackward = liveHit.canScrollBackward()
-                                initialCanScrollForward = liveHit.canScrollForward()
+                        if (gestureIntent == ZuneHorizontalGestureIntent.UNDECIDED) {
+                            val touchedZone = contentRegistry?.findTouchedZone(down.id.value, startPage)
+                            if (touchedZone != null && touchedZone.id != hitZone?.id) {
+                                hitZone = touchedZone
+                                initialCanScrollBackward = touchedZone.canScrollBackward()
+                                initialCanScrollForward = touchedZone.canScrollForward()
+                            } else if (hitZone == null) {
+                                val liveHit = contentRegistry?.findZoneAt(downRootPos, startPage)
+                                if (liveHit != null) {
+                                    hitZone = liveHit
+                                    initialCanScrollBackward = liveHit.canScrollBackward()
+                                    initialCanScrollForward = liveHit.canScrollForward()
+                                }
+                            }
+                            val liveCanBackward = initialCanScrollBackward || (hitZone?.canScrollBackward?.invoke() == true)
+                            val liveCanForward = initialCanScrollForward || (hitZone?.canScrollForward?.invoke() == true)
+                            gestureIntent = resolveZuneHorizontalGestureIntent(
+                                dx = dx,
+                                dy = dy,
+                                touchSlopPx = viewConfiguration.touchSlop,
+                                startXInViewport = startX,
+                                viewportWidthPx = size.width.toFloat(),
+                                edgeBezelWidthPx = edgeBezelPx,
+                                hitZoneKind = hitZone?.kind,
+                                canContentScrollBackward = liveCanBackward,
+                                canContentScrollForward = liveCanForward,
+                                wasAlreadyScrollingContent = wasScrollingContent
+                            )
+                            if (gestureIntent != ZuneHorizontalGestureIntent.UNDECIDED) {
+                                onGestureIntentChanged?.invoke(gestureIntent)
+                            }
+                            if (gestureIntent == ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL) {
+                                wasScrollingContent = true
+                            } else if (gestureIntent == ZuneHorizontalGestureIntent.PIVOT_TAB_SWITCH) {
+                                activeSettleJob?.cancel()
+                                pivotAnchorX = change.position.x
+                                anchorContinuousPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                    .coerceIn(0f, maxIndex.toFloat())
                             }
                         }
-                        val liveCanBackward = initialCanScrollBackward || (hitZone?.canScrollBackward?.invoke() == true)
-                        val liveCanForward = initialCanScrollForward || (hitZone?.canScrollForward?.invoke() == true)
-                        gestureIntent = resolveZuneHorizontalGestureIntent(
-                            dx = dx,
-                            dy = dy,
-                            touchSlopPx = viewConfiguration.touchSlop,
-                            startXInViewport = startX,
-                            viewportWidthPx = size.width.toFloat(),
-                            edgeBezelWidthPx = edgeBezelPx,
-                            hitZoneKind = hitZone?.kind,
-                            canContentScrollBackward = liveCanBackward,
-                            canContentScrollForward = liveCanForward,
-                            wasAlreadyScrollingContent = wasScrollingContent
-                        )
-                        if (gestureIntent != ZuneHorizontalGestureIntent.UNDECIDED) {
-                            onGestureIntentChanged?.invoke(gestureIntent)
-                        }
-                        if (gestureIntent == ZuneHorizontalGestureIntent.CONTENT_HORIZONTAL_SCROLL) {
-                            wasScrollingContent = true
-                        } else if (gestureIntent == ZuneHorizontalGestureIntent.PIVOT_TAB_SWITCH) {
-                            activeSettleJob?.cancel()
-                            pivotAnchorX = change.position.x
+
+                        if (gestureIntent == ZuneHorizontalGestureIntent.PIVOT_TAB_SWITCH) {
+                            change.consume()
+                            val viewportWidth = size.width.coerceAtLeast(1).toFloat()
+                            val desiredOffset = computeContinuousMultiTabPageOffset(
+                                displacementPx = change.position.x - pivotAnchorX,
+                                viewportWidthPx = viewportWidth,
+                                pageCount = pagerState.pageCount,
+                                isHeaderScrub = false
+                            )
+                            val rawDesiredPage = anchorContinuousPage + desiredOffset
+                            val clampedDesiredPage = rawDesiredPage.coerceIn(0f, maxIndex.toFloat())
+                            val currentContinuous = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            val deltaPx = (clampedDesiredPage - currentContinuous) * viewportWidth
+                            if (deltaPx.absoluteValue > 0.05f) {
+                                pagerState.dispatchRawDelta(deltaPx)
+                            }
+
+                            // Re-anchor smoothly at ends so reversing direction immediately scrubs back
+                            if (rawDesiredPage < -0.02f || rawDesiredPage > maxIndex.toFloat() + 0.02f) {
+                                pivotAnchorX = change.position.x
+                                anchorContinuousPage = clampedDesiredPage
+                            }
+
+                            val nowMultiScrub = (clampedDesiredPage - startPage.toFloat()).absoluteValue >= 0.78f ||
+                                (change.position.x - pivotAnchorX).absoluteValue >= viewportWidth * 0.30f
+                            if (nowMultiScrub != isMultiTabScrubbing) {
+                                isMultiTabScrubbing = nowMultiScrub
+                                latestOnScrubChanged?.invoke(isMultiTabScrubbing)
+                            }
                         }
                     }
-
-                    if (gestureIntent == ZuneHorizontalGestureIntent.PIVOT_TAB_SWITCH) {
-                        change.consume()
-                        if (stepDx.absoluteValue > 0.05f) {
-                            pagerState.dispatchRawDelta(-stepDx)
-                        }
+                } finally {
+                    if (isMultiTabScrubbing) {
+                        latestOnScrubChanged?.invoke(false)
                     }
-                }
-
-                if (gestureIntent != ZuneHorizontalGestureIntent.UNDECIDED) {
-                    onGestureIntentChanged?.invoke(ZuneHorizontalGestureIntent.UNDECIDED)
+                    if (gestureIntent != ZuneHorizontalGestureIntent.UNDECIDED) {
+                        onGestureIntentChanged?.invoke(ZuneHorizontalGestureIntent.UNDECIDED)
+                    }
                 }
 
                 if (gestureIntent == ZuneHorizontalGestureIntent.PIVOT_TAB_SWITCH) {
@@ -1581,35 +1751,25 @@ fun Modifier.zuneDirectionalPagerInterceptor(
                     val totalDx = lastX - startX
                     val vx = velocityTracker.calculateVelocity().x
                     val viewportWidth = size.width.coerceAtLeast(1).toFloat()
-                    val pageCount = pagerState.pageCount.coerceAtLeast(1)
+                    val currentContinuous = pagerState.currentPage + pagerState.currentPageOffsetFraction
 
-                    val distanceTriggered = totalDx.absoluteValue >= viewportWidth * 0.12f ||
-                        effectiveDx.absoluteValue >= viewportWidth * 0.09f
-                    val velocityTriggered = vx.absoluteValue >= 240f
-
-                    val pageDelta = when {
-                        distanceTriggered || velocityTriggered -> {
-                            val sign = when {
-                                totalDx.absoluteValue >= viewportWidth * 0.08f -> if (totalDx < 0f) 1 else -1
-                                else -> if (vx < 0f) 1 else -1
-                            }
-                            val span = if (vx.absoluteValue >= 2800f && maxPagesPerFlick > 1) {
-                                maxPagesPerFlick
-                            } else {
-                                1
-                            }
-                            sign * span
-                        }
-                        else -> 0
-                    }
-
-                    val targetPage = (startPage + pageDelta).coerceIn(0, pageCount - 1)
+                    val targetPage = resolveMultiTabScrubTargetPage(
+                        startPage = startPage,
+                        currentContinuousPage = currentContinuous,
+                        totalDxPx = totalDx,
+                        effectiveDxPx = effectiveDx,
+                        velocityXPxPerSec = vx,
+                        viewportWidthPx = viewportWidth,
+                        pageCount = pagerState.pageCount,
+                        isHeaderScrub = false,
+                        wasMultiTabScrubbing = isMultiTabScrubbing
+                    )
                     activeSettleJob?.cancel()
                     activeSettleJob = coroutineScope.launch {
                         pagerState.animateScrollToPage(
                             page = targetPage,
                             animationSpec = spring(
-                                dampingRatio = 0.86f,
+                                dampingRatio = 0.88f,
                                 stiffness = Spring.StiffnessMedium
                             )
                         )

@@ -21,7 +21,18 @@ class MediaNotificationActionReceiver : BroadcastReceiver() {
                 SystemMediaSessionController.dispatchBecomingNoisy()
             }
             else -> {
-                SystemMediaSessionController.dispatchBroadcastAction(action)
+                val handled = SystemMediaSessionController.dispatchBroadcastAction(action)
+                if (!handled && context != null && (action == ACTION_PLAY_PAUSE || action == ACTION_PLAY)) {
+                    runCatching {
+                        context.startActivity(
+                            com.example.widget.ZuneWidgetStateStore.buildLaunchMainActivityIntent(
+                                context = context,
+                                launchMode = com.example.widget.ZuneWidgetStateStore.LAUNCH_MODE_NOW_PLAYING,
+                                autoPlay = true
+                            )
+                        )
+                    }
+                }
             }
         }
     }

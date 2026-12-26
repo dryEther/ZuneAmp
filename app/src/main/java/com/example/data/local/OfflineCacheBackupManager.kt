@@ -42,29 +42,36 @@ class OfflineCacheBackupManager(private val context: Context) {
                 val favorites = dao.getFavoriteTracks()
                 val habits = dao.getAllListeningHabits()
                 val pins = dao.getPinnedItems()
-                val albums = dao.getAllIndexedAlbumsDelta(limit = 1000, offset = 0)
-                val artists = dao.getAllIndexedArtistsDelta(limit = 1000, offset = 0)
-                val tracks = dao.getAllIndexedTracksDelta(limit = 2500, offset = 0)
+                val totalTracksCount = dao.getTotalIndexedTracksCount()
+                val totalAlbumsCount = dao.getTotalIndexedAlbumsCount()
+                val totalArtistsCount = dao.getTotalIndexedArtistsCount()
                 val playlists = dao.getAllCachedPlaylists().filterNot { it.isDeletedLocally }
                 val playlistTracks = playlists.flatMap { pl -> dao.getPlaylistTracks(pl.id) }
 
                 // Don't overwrite a non-empty backup with a completely empty database unless explicitly requested
-                if (!allowEmptyOverwrite && recentlyPlayed.isEmpty() && favorites.isEmpty() && tracks.isEmpty() && playlists.isEmpty() && backupFile.exists() && backupFile.length() > 256L) {
+                if (!allowEmptyOverwrite &&
+                    recentlyPlayed.isEmpty() &&
+                    favorites.isEmpty() &&
+                    totalTracksCount == 0 &&
+                    totalAlbumsCount == 0 &&
+                    totalArtistsCount == 0 &&
+                    playlists.isEmpty() &&
+                    backupFile.exists() &&
+                    backupFile.length() > 256L
+                ) {
                     return@runCatching
                 }
 
                 FileOutputStream(tempBackupFile).use { fos ->
-                    BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), 32 * 1024).use { bw ->
+                    BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), 64 * 1024).use { bw ->
                         JsonWriter(bw).use { writer ->
-                            writer.writeSnapshot(
+                            writer.writeSnapshotStreaming(
+                                dao = dao,
                                 servers = servers,
                                 recentlyPlayed = recentlyPlayed,
                                 favorites = favorites,
                                 habits = habits,
                                 pins = pins,
-                                albums = albums,
-                                artists = artists,
-                                tracks = tracks,
                                 playlists = playlists,
                                 playlistTracks = playlistTracks
                             )
@@ -112,12 +119,21 @@ class OfflineCacheBackupManager(private val context: Context) {
 
             val existingCacheCount = runCatching { dao.getCachedRecentlyPlayedCount() }.getOrDefault(0)
             val existingTrackCount = runCatching { dao.getTotalIndexedTracksCount() }.getOrDefault(0)
+            val existingAlbumCount = runCatching { dao.getTotalIndexedAlbumsCount() }.getOrDefault(0)
+            val existingArtistCount = runCatching { dao.getTotalIndexedArtistsCount() }.getOrDefault(0)
             val existingFavCount = runCatching { dao.getFavoriteRatingKeys().size }.getOrDefault(0)
             val existingHabitsCount = runCatching { dao.getAllListeningHabits().size }.getOrDefault(0)
             val existingPlaylistsCount = runCatching { dao.getAllCachedPlaylists().size }.getOrDefault(0)
+            val existingServersCount = runCatching { dao.getAllServers().size }.getOrDefault(0)
 
-            // If primary tables are already populated, just make sure orphaned serverIds are consolidated
-            if (existingCacheCount > 0 && existingTrackCount > 0 && existingPlaylistsCount > 0) {
+            // If all primary tables are already populated, just consolidate orphaned serverIds
+            if (existingServersCount > 0 &&
+                existingCacheCount > 0 &&
+                existingTrackCount > 0 &&
+                existingAlbumCount > 0 &&
+                existingArtistCount > 0 &&
+                existingPlaylistsCount > 0
+            ) {
                 if (!activeServerId.isNullOrBlank()) {
                     runCatching { dao.consolidateOrphanedLibraryToServer(activeServerId) }
                 }
@@ -127,7 +143,7 @@ class OfflineCacheBackupManager(private val context: Context) {
             var restoredAny = false
             runCatching {
                 FileInputStream(backupFile).use { fis ->
-                    BufferedReader(InputStreamReader(fis, Charsets.UTF_8), 32 * 1024).use { br ->
+                    BufferedReader(InputStreamReader(fis, Charsets.UTF_8), 64 * 1024).use { br ->
                         JsonReader(br).use { reader ->
                             restoredAny = reader.readAndRestoreSnapshot(
                                 dao = dao,
@@ -135,7 +151,9 @@ class OfflineCacheBackupManager(private val context: Context) {
                                 restoreCache = existingCacheCount == 0,
                                 restoreFavorites = existingFavCount == 0,
                                 restoreHabits = existingHabitsCount == 0,
-                                restoreCatalog = existingTrackCount == 0,
+                                restoreTracks = existingTrackCount == 0,
+                                restoreAlbums = existingAlbumCount == 0,
+                                restoreArtists = existingArtistCount == 0,
                                 restorePlaylists = existingPlaylistsCount == 0
                             )
                         }
@@ -149,15 +167,13 @@ class OfflineCacheBackupManager(private val context: Context) {
         }
     }
 
-    private fun JsonWriter.writeSnapshot(
+    private suspend fun JsonWriter.writeSnapshotStreaming(
+        dao: PlexDao,
         servers: List<PlexServerEntity>,
         recentlyPlayed: List<RecentlyPlayedMetadataCacheEntity>,
         favorites: List<FavoriteTrackEntity>,
         habits: List<TrackListeningHabitEntity>,
         pins: List<PinnedItemEntity>,
-        albums: List<IndexedAlbumEntity>,
-        artists: List<IndexedArtistEntity>,
-        tracks: List<IndexedTrackEntity>,
         playlists: List<CachedPlaylistEntity>,
         playlistTracks: List<CachedPlaylistTrackEntity>
     ) {
@@ -272,70 +288,91 @@ class OfflineCacheBackupManager(private val context: Context) {
 
         name("albums")
         beginArray()
-        for (a in albums) {
-            beginObject()
-            name("serverId").value(a.serverId)
-            name("ratingKey").value(a.ratingKey)
-            name("sectionId").value(a.sectionId)
-            name("title").value(a.title)
-            name("artist").value(a.artist)
-            name("year").value(a.year)
-            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(a.thumbUrl))
-            name("trackCount").value(a.trackCount)
-            name("genre").value(a.genre)
-            name("addedAt").value(a.addedAt)
-            name("lastViewedAt").value(a.lastViewedAt)
-            endObject()
+        var albumOffset = 0
+        while (albumOffset < MAX_BACKUP_ALBUMS) {
+            val page = dao.getAllIndexedAlbumsDelta(limit = STREAM_PAGE_SIZE, offset = albumOffset)
+            if (page.isEmpty()) break
+            for (a in page) {
+                beginObject()
+                name("serverId").value(a.serverId)
+                name("ratingKey").value(a.ratingKey)
+                name("sectionId").value(a.sectionId)
+                name("title").value(a.title)
+                name("artist").value(a.artist)
+                name("year").value(a.year)
+                name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(a.thumbUrl))
+                name("trackCount").value(a.trackCount)
+                name("genre").value(a.genre)
+                name("addedAt").value(a.addedAt)
+                name("lastViewedAt").value(a.lastViewedAt)
+                endObject()
+            }
+            if (page.size < STREAM_PAGE_SIZE) break
+            albumOffset += page.size
         }
         endArray()
 
         name("artists")
         beginArray()
-        for (ar in artists) {
-            beginObject()
-            name("serverId").value(ar.serverId)
-            name("ratingKey").value(ar.ratingKey)
-            name("sectionId").value(ar.sectionId)
-            name("name").value(ar.name)
-            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(ar.thumbUrl))
-            name("bio").value(ar.bio)
-            name("albumCount").value(ar.albumCount)
-            name("trackCount").value(ar.trackCount)
-            endObject()
+        var artistOffset = 0
+        while (artistOffset < MAX_BACKUP_ARTISTS) {
+            val page = dao.getAllIndexedArtistsDelta(limit = STREAM_PAGE_SIZE, offset = artistOffset)
+            if (page.isEmpty()) break
+            for (ar in page) {
+                beginObject()
+                name("serverId").value(ar.serverId)
+                name("ratingKey").value(ar.ratingKey)
+                name("sectionId").value(ar.sectionId)
+                name("name").value(ar.name)
+                name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(ar.thumbUrl))
+                name("bio").value(ar.bio)
+                name("albumCount").value(ar.albumCount)
+                name("trackCount").value(ar.trackCount)
+                endObject()
+            }
+            if (page.size < STREAM_PAGE_SIZE) break
+            artistOffset += page.size
         }
         endArray()
 
         name("tracks")
         beginArray()
-        for (t in tracks) {
-            beginObject()
-            name("serverId").value(t.serverId)
-            name("ratingKey").value(t.ratingKey)
-            name("sectionId").value(t.sectionId)
-            name("parentRatingKey").value(t.parentRatingKey)
-            name("title").value(t.title)
-            name("artist").value(t.artist)
-            name("album").value(t.album)
-            name("durationMs").value(t.durationMs)
-            name("streamUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.streamUrl))
-            name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.thumbUrl))
-            name("artistThumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.artistThumbUrl))
-            name("year").value(t.year)
-            name("genre").value(t.genre)
-            name("bitrate").value(t.bitrate)
-            name("format").value(t.format)
-            name("trackIndex").value(t.trackIndex)
-            name("addedAt").value(t.addedAt)
-            name("lastViewedAt").value(t.lastViewedAt)
-            name("viewCount").value(t.viewCount)
-            name("skipCount").value(t.skipCount)
-            name("lastSkippedAt").value(t.lastSkippedAt)
-            name("isFavorite").value(t.isFavorite)
-            name("lyrics").value(t.lyrics)
-            name("fileSizeBytes").value(t.fileSizeBytes)
-            name("filePath").value(t.filePath)
-            name("languageCode").value(t.languageCode)
-            endObject()
+        var trackOffset = 0
+        while (trackOffset < MAX_BACKUP_TRACKS) {
+            val page = dao.getAllIndexedTracksDelta(limit = STREAM_PAGE_SIZE, offset = trackOffset)
+            if (page.isEmpty()) break
+            for (t in page) {
+                beginObject()
+                name("serverId").value(t.serverId)
+                name("ratingKey").value(t.ratingKey)
+                name("sectionId").value(t.sectionId)
+                name("parentRatingKey").value(t.parentRatingKey)
+                name("title").value(t.title)
+                name("artist").value(t.artist)
+                name("album").value(t.album)
+                name("durationMs").value(t.durationMs)
+                name("streamUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.streamUrl))
+                name("thumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.thumbUrl))
+                name("artistThumbUrl").value(KeystoreSecretVault.stripPlexTokenFromUrl(t.artistThumbUrl))
+                name("year").value(t.year)
+                name("genre").value(t.genre)
+                name("bitrate").value(t.bitrate)
+                name("format").value(t.format)
+                name("trackIndex").value(t.trackIndex)
+                name("addedAt").value(t.addedAt)
+                name("lastViewedAt").value(t.lastViewedAt)
+                name("viewCount").value(t.viewCount)
+                name("skipCount").value(t.skipCount)
+                name("lastSkippedAt").value(t.lastSkippedAt)
+                name("isFavorite").value(t.isFavorite)
+                name("lyrics").value(t.lyrics)
+                name("fileSizeBytes").value(t.fileSizeBytes)
+                name("filePath").value(t.filePath)
+                name("languageCode").value(t.languageCode)
+                endObject()
+            }
+            if (page.size < STREAM_PAGE_SIZE) break
+            trackOffset += page.size
         }
         endArray()
 
@@ -405,7 +442,9 @@ class OfflineCacheBackupManager(private val context: Context) {
         restoreCache: Boolean,
         restoreFavorites: Boolean,
         restoreHabits: Boolean,
-        restoreCatalog: Boolean,
+        restoreTracks: Boolean,
+        restoreAlbums: Boolean,
+        restoreArtists: Boolean,
         restorePlaylists: Boolean
     ): Boolean {
         if (peek() != JsonToken.BEGIN_OBJECT) return false
@@ -424,7 +463,9 @@ class OfflineCacheBackupManager(private val context: Context) {
                             val s = readServerEntity()
                             if (s != null) {
                                 val resolvedToken = s.token.ifBlank { storedTokensById[s.id].orEmpty() }
-                                if (resolvedToken.isNotBlank()) {
+                                // Preserve saved server profile even if Keystore token decryption is temporarily
+                                // unavailable during cold wake so offline cached browsing works without reconnect prompts.
+                                if (resolvedToken.isNotBlank() || s.serverUrl.isNotBlank()) {
                                     dao.upsertServer(s.copy(token = resolvedToken))
                                     restoredAny = true
                                 }
@@ -516,7 +557,7 @@ class OfflineCacheBackupManager(private val context: Context) {
                     }
                 }
                 "albums" -> {
-                    if (restoreCatalog && peek() == JsonToken.BEGIN_ARRAY) {
+                    if (restoreAlbums && peek() == JsonToken.BEGIN_ARRAY) {
                         val batch = ArrayList<IndexedAlbumEntity>(250)
                         beginArray()
                         while (hasNext()) {
@@ -540,7 +581,7 @@ class OfflineCacheBackupManager(private val context: Context) {
                     }
                 }
                 "artists" -> {
-                    if (restoreCatalog && peek() == JsonToken.BEGIN_ARRAY) {
+                    if (restoreArtists && peek() == JsonToken.BEGIN_ARRAY) {
                         val batch = ArrayList<IndexedArtistEntity>(250)
                         beginArray()
                         while (hasNext()) {
@@ -564,7 +605,7 @@ class OfflineCacheBackupManager(private val context: Context) {
                     }
                 }
                 "tracks" -> {
-                    if (restoreCatalog && peek() == JsonToken.BEGIN_ARRAY) {
+                    if (restoreTracks && peek() == JsonToken.BEGIN_ARRAY) {
                         val batch = ArrayList<IndexedTrackEntity>(400)
                         beginArray()
                         while (hasNext()) {
@@ -1339,6 +1380,10 @@ class OfflineCacheBackupManager(private val context: Context) {
 
     companion object {
         private const val BACKUP_FILE_NAME = "zune_offline_cache_backup_v1.json"
+        private const val STREAM_PAGE_SIZE = 500
+        private const val MAX_BACKUP_TRACKS = 50_000
+        private const val MAX_BACKUP_ALBUMS = 15_000
+        private const val MAX_BACKUP_ARTISTS = 15_000
         private val fileMutex = Mutex()
     }
 }

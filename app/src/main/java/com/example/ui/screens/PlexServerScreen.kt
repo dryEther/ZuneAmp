@@ -160,6 +160,21 @@ fun PlexServerScreen(
     plexDeviceName: String = "",
     onUpdatePlexDeviceName: ((String) -> Unit)? = null,
     onRegeneratePlexDeviceName: (() -> Unit)? = null,
+    localMusicFolders: List<com.example.model.LocalMusicFolder> = emptyList(),
+    localSonicIndexStatus: com.example.model.LocalSonicIndexStatus = com.example.model.LocalSonicIndexStatus(),
+    onAddLocalMusicFolder: () -> Unit = {},
+    onRescanLocalMusicFolders: () -> Unit = {},
+    onRemoveLocalMusicFolder: (String) -> Unit = {},
+    onStartLocalSonicAnalysis: () -> Unit = {},
+    onPauseLocalSonicAnalysis: () -> Unit = {},
+    jellyfinAccounts: List<com.example.model.JellyfinAccount> = emptyList(),
+    jellyfinSyncState: com.example.model.JellyfinSyncState = com.example.model.JellyfinSyncState(),
+    jellyfinQuickConnectState: com.example.model.JellyfinQuickConnectState = com.example.model.JellyfinQuickConnectState(),
+    onStartJellyfinQuickConnect: (String) -> Unit = {},
+    onCancelJellyfinQuickConnect: () -> Unit = {},
+    onConnectJellyfinWithPassword: (String, String, String, (Boolean, String?) -> Unit) -> Unit = { _, _, _, _ -> },
+    onSyncJellyfinAccount: (String) -> Unit = {},
+    onRemoveJellyfinAccount: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -171,6 +186,8 @@ fun PlexServerScreen(
     var showAddServerSheet by remember(accounts.isEmpty()) { mutableStateOf(accounts.isEmpty()) }
     var showManualServerForm by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
+    var showJellyfinConnectDialog by remember { mutableStateOf(false) }
+    var jellyfinCountOnOpen by remember { mutableStateOf(0) }
 
     LaunchedEffect(requestedCategory) {
         if (requestedCategory != null) {
@@ -479,7 +496,50 @@ fun PlexServerScreen(
                         onCancelPinFlow = onCancelPinFlow,
                         plexDeviceName = plexDeviceName,
                         onUpdatePlexDeviceName = onUpdatePlexDeviceName,
-                        onRegeneratePlexDeviceName = onRegeneratePlexDeviceName
+                        onRegeneratePlexDeviceName = onRegeneratePlexDeviceName,
+                        onAddLocalMusicFolder = onAddLocalMusicFolder,
+                        onOpenJellyfinConnect = {
+                            jellyfinCountOnOpen = jellyfinAccounts.size
+                            showJellyfinConnectDialog = true
+                        }
+                    )
+                }
+            }
+
+            // Subtle Jellyfin card (positioned cleanly beneath Plex when Plex or Jellyfin is active)
+            if ((selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.SERVER) &&
+                (activeAccount != null || jellyfinAccounts.isNotEmpty())
+            ) {
+                item(key = "section_jellyfin_library") {
+                    com.example.ui.components.JellyfinCompactSettingsCard(
+                        accounts = jellyfinAccounts,
+                        syncState = jellyfinSyncState,
+                        onOpenConnectDialog = {
+                            jellyfinCountOnOpen = jellyfinAccounts.size
+                            showJellyfinConnectDialog = true
+                        },
+                        onSyncAccount = onSyncJellyfinAccount,
+                        onRemoveAccount = onRemoveJellyfinAccount,
+                        modifier = Modifier.testTag("subsection_jellyfin_library")
+                    )
+                }
+            }
+
+            // Compact Device Music folder manager (positioned cleanly beneath Plex & Jellyfin)
+            if (selectedCategory == SettingsCategory.ALL ||
+                selectedCategory == SettingsCategory.STORAGE ||
+                (selectedCategory == SettingsCategory.SERVER && (activeAccount != null || localMusicFolders.isNotEmpty()))
+            ) {
+                item(key = "section_local_device_library") {
+                    com.example.ui.components.LocalLibrarySettingsCard(
+                        folders = localMusicFolders,
+                        sonicStatus = localSonicIndexStatus,
+                        onAddFolder = onAddLocalMusicFolder,
+                        onRescanFolders = onRescanLocalMusicFolders,
+                        onRemoveFolder = onRemoveLocalMusicFolder,
+                        onStartSonicAnalysis = onStartLocalSonicAnalysis,
+                        onPauseSonicAnalysis = onPauseLocalSonicAnalysis,
+                        modifier = Modifier.testTag("subsection_local_device_library")
                     )
                 }
             }
@@ -558,6 +618,21 @@ fun PlexServerScreen(
                     }
                 }
             }
+        }
+
+        if (showJellyfinConnectDialog) {
+            com.example.ui.components.JellyfinConnectDialog(
+                quickConnectState = jellyfinQuickConnectState,
+                isConnecting = isConnecting,
+                initialAccountCount = jellyfinCountOnOpen,
+                currentAccountCount = jellyfinAccounts.size,
+                onStartQuickConnect = onStartJellyfinQuickConnect,
+                onCancelQuickConnect = onCancelJellyfinQuickConnect,
+                onSignInWithPassword = onConnectJellyfinWithPassword,
+                onDismiss = {
+                    showJellyfinConnectDialog = false
+                }
+            )
         }
     }
 }

@@ -114,6 +114,8 @@ private fun buildSongsCatalogSnapshot(
     tracks: List<Track>,
     recentlyAddedTracks: List<Track>,
     recentlyPlayedTracks: List<Track>,
+    offlineReadyTracks: List<Track>,
+    offlinePlayableKeys: Set<String>,
     searchQuery: String,
     filterMode: String,
     topItemsCount: Int
@@ -150,11 +152,18 @@ private fun buildSongsCatalogSnapshot(
     val active = if (searchQuery.isBlank()) {
         base
     } else {
+        val foldedQuery = java.text.Normalizer.normalize(searchQuery.trim(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .lowercase()
         base.filter {
             it.title.contains(searchQuery, ignoreCase = true) ||
                 it.artist.contains(searchQuery, ignoreCase = true) ||
                 it.album.contains(searchQuery, ignoreCase = true) ||
-                it.genre.contains(searchQuery, ignoreCase = true)
+                it.genre.contains(searchQuery, ignoreCase = true) ||
+                java.text.Normalizer.normalize("${it.title} ${it.artist} ${it.album}", java.text.Normalizer.Form.NFD)
+                    .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                    .lowercase()
+                    .contains(foldedQuery)
         }
     }
 
@@ -199,6 +208,7 @@ private data class SongsCatalogCacheKey(
     val lastId: String,
     val recentAddedSize: Int,
     val recentPlayedSize: Int,
+    val offlineReadySize: Int,
     val searchQuery: String,
     val filterMode: String,
     val topItemsCount: Int,
@@ -212,6 +222,8 @@ private fun resolveOrBuildSongsCatalogSnapshot(
     tracks: List<Track>,
     recentlyAddedTracks: List<Track>,
     recentlyPlayedTracks: List<Track>,
+    offlineReadyTracks: List<Track>,
+    offlinePlayableKeys: Set<String>,
     searchQuery: String,
     filterMode: String,
     topItemsCount: Int
@@ -225,6 +237,7 @@ private fun resolveOrBuildSongsCatalogSnapshot(
         lastId = tracks.lastOrNull()?.id.orEmpty(),
         recentAddedSize = recentlyAddedTracks.size,
         recentPlayedSize = recentlyPlayedTracks.size,
+        offlineReadySize = offlineReadyTracks.size,
         searchQuery = searchQuery,
         filterMode = filterMode,
         topItemsCount = topItemsCount,
@@ -237,6 +250,8 @@ private fun resolveOrBuildSongsCatalogSnapshot(
         tracks = tracks,
         recentlyAddedTracks = recentlyAddedTracks,
         recentlyPlayedTracks = recentlyPlayedTracks,
+        offlineReadyTracks = offlineReadyTracks,
+        offlinePlayableKeys = offlinePlayableKeys,
         searchQuery = searchQuery,
         filterMode = filterMode,
         topItemsCount = topItemsCount
@@ -250,7 +265,10 @@ fun SongsScreen(
     tracks: List<Track>,
     recentlyAddedTracks: List<Track> = emptyList(),
     recentlyPlayedTracks: List<Track> = emptyList(),
+    offlineReadyTracks: List<Track> = emptyList(),
+    offlinePlayableTrackKeys: Set<String> = emptySet(),
     searchQuery: String,
+    isSearchingRemoteLibrary: Boolean = false,
     currentTrackId: String?,
     isPlaying: Boolean,
     isIndexing: Boolean = false,
@@ -280,6 +298,9 @@ fun SongsScreen(
     onCreatePlaylistWithTrack: ((String, Track) -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    librarySourceFilter: com.example.model.LibrarySourceFilter = com.example.model.LibrarySourceFilter.ALL,
+    hasMultipleLibrarySources: Boolean = false,
+    onSelectLibrarySourceFilter: ((com.example.model.LibrarySourceFilter) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var filterMode by rememberSaveable { mutableStateOf("az") } // "az", "smart_shuffle", "top_rated", "recent_added", "recent_played", "favorites"
@@ -309,13 +330,25 @@ fun SongsScreen(
     val topRatedStamp = if (filterMode == "top_rated") {
         tracks.sumOf { (it.userRating * 2f).toInt() }
     } else 0
-    val fullCacheKey = remember(tracks.size, tracks.firstOrNull()?.id, tracks.lastOrNull()?.id, recentlyAddedTracks.size, recentlyPlayedTracks.size, searchQuery, filterMode, topItemsCount, topRatedStamp) {
+    val fullCacheKey = remember(
+        tracks.size,
+        tracks.firstOrNull()?.id,
+        tracks.lastOrNull()?.id,
+        recentlyAddedTracks.size,
+        recentlyPlayedTracks.size,
+        offlineReadyTracks.size,
+        searchQuery,
+        filterMode,
+        topItemsCount,
+        topRatedStamp
+    ) {
         SongsCatalogCacheKey(
             size = tracks.size,
             firstId = tracks.firstOrNull()?.id.orEmpty(),
             lastId = tracks.lastOrNull()?.id.orEmpty(),
             recentAddedSize = recentlyAddedTracks.size,
             recentPlayedSize = recentlyPlayedTracks.size,
+            offlineReadySize = offlineReadyTracks.size,
             searchQuery = searchQuery,
             filterMode = filterMode,
             topItemsCount = topItemsCount,
@@ -327,6 +360,8 @@ fun SongsScreen(
         if (isLargeCatalog) tracks.take(40) else tracks,
         recentlyAddedTracks,
         recentlyPlayedTracks,
+        offlineReadyTracks,
+        offlinePlayableTrackKeys,
         searchQuery,
         filterMode,
         topItemsCount,
@@ -341,6 +376,8 @@ fun SongsScreen(
                     tracks = seedTracks,
                     recentlyAddedTracks = recentlyAddedTracks,
                     recentlyPlayedTracks = recentlyPlayedTracks,
+                    offlineReadyTracks = offlineReadyTracks,
+                    offlinePlayableKeys = offlinePlayableTrackKeys,
                     searchQuery = searchQuery,
                     filterMode = filterMode,
                     topItemsCount = topItemsCount
@@ -352,7 +389,18 @@ fun SongsScreen(
         mutableStateOf(cachedSongsSnapshotEntry?.takeIf { it.first == fullCacheKey }?.second)
     }
 
-    LaunchedEffect(tracks, recentlyAddedTracks, recentlyPlayedTracks, searchQuery, filterMode, topItemsCount, isLargeCatalog, fullCacheKey) {
+    LaunchedEffect(
+        tracks,
+        recentlyAddedTracks,
+        recentlyPlayedTracks,
+        offlineReadyTracks,
+        offlinePlayableTrackKeys,
+        searchQuery,
+        filterMode,
+        topItemsCount,
+        isLargeCatalog,
+        fullCacheKey
+    ) {
         if (!isLargeCatalog) {
             asyncSnapshot = null
         } else {
@@ -365,6 +413,8 @@ fun SongsScreen(
                         tracks = tracks,
                         recentlyAddedTracks = recentlyAddedTracks,
                         recentlyPlayedTracks = recentlyPlayedTracks,
+                        offlineReadyTracks = offlineReadyTracks,
+                        offlinePlayableKeys = offlinePlayableTrackKeys,
                         searchQuery = searchQuery,
                         filterMode = filterMode,
                         topItemsCount = topItemsCount
@@ -593,14 +643,33 @@ fun SongsScreen(
                 }
             }
 
-            // Search Bar
+            // Search Bar + Blended Source Filter Bar (when both Device and Server sources exist)
             item(key = "songs_search") {
-                ZuneSearchBar(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    placeholder = "Search songs, artists, albums...",
-                    testTag = "search_text_field"
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ZuneSearchBar(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        placeholder = "Search all songs, artists, albums...",
+                        testTag = "search_text_field"
+                    )
+                    if (isSearchingRemoteLibrary && searchQuery.isNotBlank()) {
+                        Text(
+                            text = "Searching full Plex library...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneTextTertiary,
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp, vertical = 2.dp)
+                                .testTag("songs_remote_search_indicator")
+                        )
+                    }
+                    if (onSelectLibrarySourceFilter != null) {
+                        com.example.ui.components.LibrarySourceFilterBar(
+                            selectedFilter = librarySourceFilter,
+                            onSelectFilter = onSelectLibrarySourceFilter,
+                            visible = hasMultipleLibrarySources
+                        )
+                    }
+                }
             }
 
             // Filter Pills (A-Z, Recently Added, Recently Played, Favorites)
@@ -696,11 +765,14 @@ fun SongsScreen(
                         key = { _, trk -> "song_${letter}_${trk.id}" }
                     ) { index, track ->
                         val isCurrent = track.id == currentTrackId
+                        val trackKey = track.ratingKey.ifBlank { track.id }
                         SongItemRow(
                             index = index + 1,
                             track = track,
                             isCurrent = isCurrent,
                             isPlaying = isPlaying && isCurrent,
+                            isOfflineReady = track.isLocalDevice || trackKey in offlinePlayableTrackKeys,
+                            showSourceBadge = hasMultipleLibrarySources && librarySourceFilter == com.example.model.LibrarySourceFilter.ALL,
                             onClick = { onPlayTrack(track, activeTracks) },
                             onLongClick = onOpenAlbumForTrack?.let { openAlbum -> { openAlbum(track) } },
                             onToggleFavorite = { onToggleFavorite(track) },
@@ -721,11 +793,14 @@ fun SongsScreen(
                     key = { index, trk -> "song_flat_${filterMode}_${index}_${trk.id}" }
                 ) { index, track ->
                     val isCurrent = track.id == currentTrackId
+                    val trackKey = track.ratingKey.ifBlank { track.id }
                     SongItemRow(
                         index = index + 1,
                         track = track,
                         isCurrent = isCurrent,
                         isPlaying = isPlaying && isCurrent,
+                        isOfflineReady = track.isLocalDevice || trackKey in offlinePlayableTrackKeys,
+                        showSourceBadge = hasMultipleLibrarySources && librarySourceFilter == com.example.model.LibrarySourceFilter.ALL,
                         onClick = { onPlayTrack(track, activeTracks) },
                         onLongClick = onOpenAlbumForTrack?.let { openAlbum -> { openAlbum(track) } },
                         onToggleFavorite = { onToggleFavorite(track) },
@@ -1050,6 +1125,8 @@ fun SongItemRow(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isOfflineReady: Boolean = false,
+    showSourceBadge: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onToggleFavorite: () -> Unit,
@@ -1112,6 +1189,24 @@ fun SongItemRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (isOfflineReady) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(ZuneGreen.copy(alpha = 0.18f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .testTag("song_offline_badge_${track.id}")
+                    ) {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.example.R.string.offline_ready_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuneGreen,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 if (track.smartShuffleReason.isNotBlank()) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
@@ -1141,6 +1236,10 @@ fun SongItemRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (showSourceBadge) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    com.example.ui.components.TrackSourceBadge(sourceType = track.sourceType)
+                }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = track.bitrate.split("•").firstOrNull()?.trim() ?: "HQ",

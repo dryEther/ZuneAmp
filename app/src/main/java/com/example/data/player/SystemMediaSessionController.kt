@@ -27,6 +27,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import com.example.MainActivity
+import com.example.R
 import com.example.model.PlaybackSettings
 import com.example.model.PlaybackState
 import com.example.model.RepeatMode
@@ -130,6 +131,7 @@ class SystemMediaSessionController(
         override fun sizeOf(key: String, value: Bitmap): Int = 1
     }
     private var artworkLoadJob: Job? = null
+    private var widgetUpdateJob: Job? = null
 
     val persistentPlexClientIdentifier: String =
         com.example.data.local.PlexServerStorage.getOrCreatePersistentClientIdentifier(context)
@@ -154,6 +156,10 @@ class SystemMediaSessionController(
     private var lastMetadataSignature: String = ""
     private var lastExtrasSignature: String = ""
     private var cachedSessionExtras: Bundle = Bundle()
+    internal var lastPublishedPlaybackState: AndroidPlaybackState? = null
+        private set
+    internal var lastPublishedSessionExtras: Bundle? = null
+        private set
     @Volatile
     private var autoBrowseSnapshot: AutoBrowseSnapshot = AutoBrowseSnapshot()
 
@@ -171,6 +177,26 @@ class SystemMediaSessionController(
     }
 
     val sessionCallback = object : MediaSession.Callback() {
+        override fun onPrepare() {
+            recordRemoteCommand("MediaSession: Prepare")
+            attachedService?.notifyLibraryBrowseTreeUpdated()
+        }
+
+        override fun onPrepareFromMediaId(mediaId: String?, extras: Bundle?) {
+            recordRemoteCommand("MediaSession: Prepare MediaId")
+            if (!mediaId.isNullOrBlank()) {
+                // Pre-validate browse snapshot without forcing unwanted autoplay
+                AndroidAutoBrowseTree.resolvePlayRequest(mediaId, mergedAutoBrowseSnapshot())
+            }
+        }
+
+        override fun onPrepareFromSearch(query: String?, extras: Bundle?) {
+            recordRemoteCommand("MediaSession: Prepare Search")
+            if (!query.isNullOrBlank()) {
+                AndroidAutoBrowseTree.searchNodes(query, mergedAutoBrowseSnapshot(), maxResults = 5)
+            }
+        }
+
         override fun onPlay() {
             requestAudioFocus()
             recordRemoteCommand("MediaSession: Play")
@@ -270,8 +296,16 @@ class SystemMediaSessionController(
             } else if (onPlayTrackFromSearch?.invoke(trimmed) == true) {
                 recordRemoteCommand("Bluetooth/Voice Search: Play $trimmed")
             } else {
-                recordRemoteCommand("Bluetooth/Voice Search: Fallback Play ($trimmed)")
-                onPlay.invoke()
+                val merged = mergedAutoBrowseSnapshot()
+                val firstMatch = AndroidAutoBrowseTree.searchNodes(trimmed, merged, maxResults = 1).firstOrNull()
+                val resolved = firstMatch?.let { AndroidAutoBrowseTree.resolvePlayRequest(it.mediaId, merged) }
+                if (resolved != null && onPlayAutoResolution != null) {
+                    recordRemoteCommand("Auto Voice Search: ${resolved.label}")
+                    onPlayAutoResolution.invoke(resolved)
+                } else {
+                    recordRemoteCommand("Bluetooth/Voice Search: Fallback Play ($trimmed)")
+                    onPlay.invoke()
+                }
             }
         }
 
@@ -366,8 +400,46 @@ class SystemMediaSessionController(
     init {
         ensureNotificationChannel()
         configurePersistentMediaSession(context, mediaSession, playbackAudioAttributes, sessionCallback)
+        publishIdleAutomotiveSessionState()
         activeControllerInstance = this
         attachedService?.attachSessionTokenSafely(mediaSession.sessionToken)
+    }
+
+    /**
+     * Publishes an Android Auto compliant idle `STATE_STOPPED` PlaybackState and Automotive
+     * slot-reservation extras so the car dashboard always sees a valid, interactive MediaSession
+     * even before the first track begins playing.
+     */
+    private fun publishIdleAutomotiveSessionState() {
+        try {
+            val idleExtras = ZuneMediaSessionService.buildDefaultAutomotiveSessionExtras().apply {
+                putString(EXTRA_PLEX_CLIENT_IDENTIFIER, persistentPlexClientIdentifier)
+                putString(EXTRA_PLEX_MEDIA_SESSION_ID, persistentPlexMediaSessionId)
+            }
+            cachedSessionExtras = idleExtras
+            lastPublishedSessionExtras = idleExtras
+            mediaSession.setExtras(idleExtras)
+            val idleActions =
+                AndroidPlaybackState.ACTION_PLAY or
+                    AndroidPlaybackState.ACTION_PAUSE or
+                    AndroidPlaybackState.ACTION_STOP or
+                    AndroidPlaybackState.ACTION_PLAY_PAUSE or
+                    AndroidPlaybackState.ACTION_PREPARE or
+                    AndroidPlaybackState.ACTION_PREPARE_FROM_MEDIA_ID or
+                    AndroidPlaybackState.ACTION_PREPARE_FROM_SEARCH or
+                    AndroidPlaybackState.ACTION_PLAY_FROM_MEDIA_ID or
+                    AndroidPlaybackState.ACTION_PLAY_FROM_SEARCH
+            val stoppedState = AndroidPlaybackState.Builder()
+                .setActions(idleActions)
+                .setState(AndroidPlaybackState.STATE_STOPPED, 0L, 0.0f, SystemClock.elapsedRealtime())
+                .setExtras(idleExtras)
+                .build()
+            lastPublishedPlaybackState = stoppedState
+            mediaSession.setPlaybackState(stoppedState)
+            if (!mediaSession.isActive) {
+                mediaSession.isActive = true
+            }
+        } catch (_: Exception) {}
     }
 
     private fun ensureNotificationChannel() {
@@ -401,19 +473,30 @@ class SystemMediaSessionController(
                 settings.watchControlEnabled
 
         if (track == null || !anySystemFeatureEnabled) {
+            scheduleWidgetUpdateAsync(
+                playbackState = playbackState,
+                settings = settings,
+                artworkBitmap = if (track != null) artworkCache.get(track.thumbUrl) else null
+            )
             cancelNotificationInternal()
             attachedService?.stopForegroundSafely(removeNotification = true)
-            try {
-                if (mediaSession.isActive) {
-                    mediaSession.isActive = false
-                }
-            } catch (_: Exception) {}
+            if (!anySystemFeatureEnabled) {
+                try {
+                    if (mediaSession.isActive) {
+                        mediaSession.isActive = false
+                    }
+                } catch (_: Exception) {}
+            } else {
+                // Keep MediaSession active in STATE_STOPPED with required Android Auto actions
+                // so the car dashboard can still discover ZuneAmp and start playback with one tap.
+                publishIdleAutomotiveSessionState()
+            }
             lastNotifiedSignature = ""
             lastQueueSignature = ""
             lastMetadataSignature = ""
             lastExtrasSignature = ""
             _sessionSnapshot.value = _sessionSnapshot.value.copy(
-                isSessionActive = false,
+                isSessionActive = anySystemFeatureEnabled,
                 isServiceBound = attachedService != null || ZuneMediaSessionService.isServiceInstanceRunning,
                 isNotificationPosted = false,
                 isLockScreenInfoVisible = false,
@@ -471,8 +554,12 @@ class SystemMediaSessionController(
             ""
         }
 
+        val trackMediaId = track.ratingKey.ifBlank { track.id }
+        val isTrackOfflineReady = track.isLocalDevice ||
+            autoBrowseSnapshot.offlineReadyTracks.any { it.ratingKey.ifBlank { it.id } == trackMediaId }
+
         val metadataSignature = buildString {
-            append(track.ratingKey.ifBlank { track.id })
+            append(trackMediaId)
             append('|').append(publishedTitle)
             append('|').append(publishedArtist)
             append('|').append(publishedAlbum)
@@ -485,13 +572,14 @@ class SystemMediaSessionController(
             append('|').append(settings.lockScreenInfoEnabled)
             append('|').append(track.thumbUrl)
             append('|').append(hasCachedArtwork)
+            append('|').append(isTrackOfflineReady)
         }
 
         if (metadataSignature != lastMetadataSignature) {
             lastMetadataSignature = metadataSignature
             val artworkBitmap = getOrResolveArtwork()
             val metadataBuilder = MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, track.ratingKey.ifBlank { track.id })
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, trackMediaId)
                 .putString(MediaMetadata.METADATA_KEY_TITLE, publishedTitle)
                 .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, publishedTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, publishedArtist)
@@ -506,6 +594,13 @@ class SystemMediaSessionController(
                 .putLong(MediaMetadata.METADATA_KEY_NUM_TRACKS, playbackState.queue.size.toLong().coerceAtLeast(1L))
                 .putRating(MediaMetadata.METADATA_KEY_USER_RATING, Rating.newHeartRating(track.isFavorite))
 
+            if (isTrackOfflineReady) {
+                metadataBuilder.putLong(
+                    ZuneMediaSessionService.EXTRA_DOWNLOAD_STATUS,
+                    ZuneMediaSessionService.STATUS_DOWNLOADED
+                )
+            }
+
             if (track.year > 0 && settings.lockScreenInfoEnabled) {
                 metadataBuilder.putLong(MediaMetadata.METADATA_KEY_YEAR, track.year.toLong())
             }
@@ -517,11 +612,16 @@ class SystemMediaSessionController(
                 if (track.thumbUrl.isNotBlank()) {
                     val safeArtUri = MediaArtworkProxyProvider
                         .registerAndBuildProxyUri(context, track.thumbUrl)
-                        ?.toString()
-                    if (!safeArtUri.isNullOrBlank()) {
-                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, safeArtUri)
-                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, safeArtUri)
-                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, safeArtUri)
+                    val safeArtUriStr = safeArtUri?.toString()
+                    if (safeArtUri != null && !safeArtUriStr.isNullOrBlank()) {
+                        MediaArtworkProxyProvider.grantReadPermissionToTrustedMediaHosts(
+                            context = context,
+                            proxyUri = safeArtUri,
+                            connectedCallerPackages = attachedService?.getConnectedBrowserPackages().orEmpty()
+                        )
+                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, safeArtUriStr)
+                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, safeArtUriStr)
+                        metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, safeArtUriStr)
                     }
                 }
             }
@@ -531,7 +631,7 @@ class SystemMediaSessionController(
             } catch (_: Exception) {}
         }
 
-        // 2. Expose Up-Next Queue & Session Extras for Wear OS and Android System Media Controls
+        // 2. Expose Up-Next Queue & Session Extras for Wear OS and Android Auto / System Media Controls
         val activeQueueIndex = playbackState.queueIndex.coerceAtLeast(0)
         val effectiveQueue = playbackState.queue.ifEmpty { listOf(track) }
         val queueWindow = effectiveQueue.take(MAX_SESSION_QUEUE_ITEMS)
@@ -543,13 +643,22 @@ class SystemMediaSessionController(
         if (currentQueueSig != lastQueueSignature) {
             lastQueueSignature = currentQueueSig
             val sessionQueueItems = queueWindow.mapIndexed { idx, qTrack ->
-                val desc = MediaDescription.Builder()
+                val descBuilder = MediaDescription.Builder()
                     .setMediaId(qTrack.ratingKey.ifBlank { qTrack.id })
                     .setTitle(qTrack.title.ifBlank { "Unknown Track" })
                     .setSubtitle(qTrack.artist.ifBlank { "Unknown Artist" })
                     .setDescription(qTrack.album.ifBlank { "ZuneAmp" })
-                    .build()
-                MediaSession.QueueItem(desc, idx.toLong())
+                if (qTrack.thumbUrl.isNotBlank()) {
+                    MediaArtworkProxyProvider.registerAndBuildProxyUri(context, qTrack.thumbUrl)?.let { qArtUri ->
+                        MediaArtworkProxyProvider.grantReadPermissionToTrustedMediaHosts(
+                            context = context,
+                            proxyUri = qArtUri,
+                            connectedCallerPackages = attachedService?.getConnectedBrowserPackages().orEmpty()
+                        )
+                        descBuilder.setIconUri(qArtUri)
+                    }
+                }
+                MediaSession.QueueItem(descBuilder.build(), idx.toLong())
             }
             try {
                 mediaSession.setQueue(sessionQueueItems)
@@ -559,7 +668,8 @@ class SystemMediaSessionController(
         }
 
         val currentExtrasSig = buildString {
-            append(settings.watchControlEnabled)
+            append(trackMediaId)
+            append('|').append(settings.watchControlEnabled)
             append('|').append(settings.lockScreenInfoEnabled)
             append('|').append(playbackState.shuffle)
             append('|').append(playbackState.smartShuffle)
@@ -570,9 +680,8 @@ class SystemMediaSessionController(
         }
         if (currentExtrasSig != lastExtrasSignature) {
             lastExtrasSignature = currentExtrasSig
-            cachedSessionExtras = Bundle().apply {
-                putBoolean(ZuneMediaSessionService.EXTRA_RESERVE_SKIP_TO_PREVIOUS, true)
-                putBoolean(ZuneMediaSessionService.EXTRA_RESERVE_SKIP_TO_NEXT, true)
+            cachedSessionExtras = ZuneMediaSessionService.buildDefaultAutomotiveSessionExtras().apply {
+                putString(ZuneMediaSessionService.PLAYBACK_STATE_EXTRAS_KEY_MEDIA_ID, trackMediaId)
                 putBoolean(EXTRA_WEAR_OS_STATE_EXPOSED, settings.watchControlEnabled)
                 putBoolean(EXTRA_LOCK_SCREEN_METADATA_ACTIVE, settings.lockScreenInfoEnabled)
                 putBoolean(EXTRA_SHUFFLE_ENABLED, playbackState.shuffle)
@@ -585,11 +694,12 @@ class SystemMediaSessionController(
                 putString(EXTRA_PLEX_MEDIA_SESSION_ID, persistentPlexMediaSessionId)
             }
             try {
+                lastPublishedSessionExtras = cachedSessionExtras
                 mediaSession.setExtras(cachedSessionExtras)
             } catch (_: Exception) {}
         }
 
-        // 3. Update MediaSession PlaybackState & Watch Custom Actions
+        // 3. Update MediaSession PlaybackState & Automotive/Watch Vector Custom Actions
         val sessionStateCode = when {
             playbackState.isBuffering -> AndroidPlaybackState.STATE_BUFFERING
             playbackState.isPlaying -> AndroidPlaybackState.STATE_PLAYING
@@ -605,6 +715,9 @@ class SystemMediaSessionController(
                 AndroidPlaybackState.ACTION_FAST_FORWARD or
                 AndroidPlaybackState.ACTION_REWIND or
                 AndroidPlaybackState.ACTION_STOP or
+                AndroidPlaybackState.ACTION_PREPARE or
+                AndroidPlaybackState.ACTION_PREPARE_FROM_MEDIA_ID or
+                AndroidPlaybackState.ACTION_PREPARE_FROM_SEARCH or
                 AndroidPlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or
                 AndroidPlaybackState.ACTION_PLAY_FROM_MEDIA_ID or
                 AndroidPlaybackState.ACTION_PLAY_FROM_SEARCH or
@@ -641,25 +754,33 @@ class SystemMediaSessionController(
             val repeatLabel = "Repeat: ${playbackState.repeatMode.name}"
             val favLabel = if (track.isFavorite) "Heart: Loved" else "Heart: Add"
 
+            val shuffleIcon = if (playbackState.shuffle) R.drawable.ic_auto_shuffle_on else R.drawable.ic_auto_shuffle_off
+            val repeatIcon = when (playbackState.repeatMode) {
+                RepeatMode.ONE -> R.drawable.ic_auto_repeat_one
+                RepeatMode.ALL -> R.drawable.ic_auto_repeat_all
+                RepeatMode.OFF -> R.drawable.ic_auto_repeat_off
+            }
+            val favIcon = if (track.isFavorite) R.drawable.ic_auto_heart_on else R.drawable.ic_auto_heart_off
+
             stateBuilder.addCustomAction(
                 AndroidPlaybackState.CustomAction.Builder(
                     ACTION_WATCH_SHUFFLE,
                     shuffleLabel,
-                    android.R.drawable.ic_menu_sort_by_size
+                    shuffleIcon
                 ).build()
             )
             stateBuilder.addCustomAction(
                 AndroidPlaybackState.CustomAction.Builder(
                     ACTION_WATCH_REPEAT,
                     repeatLabel,
-                    android.R.drawable.ic_menu_rotate
+                    repeatIcon
                 ).build()
             )
             stateBuilder.addCustomAction(
                 AndroidPlaybackState.CustomAction.Builder(
                     ACTION_WATCH_FAVORITE,
                     favLabel,
-                    if (track.isFavorite) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off
+                    favIcon
                 ).build()
             )
             watchCustomActionLabels.addAll(listOf(shuffleLabel, repeatLabel, favLabel))
@@ -667,8 +788,10 @@ class SystemMediaSessionController(
 
         stateBuilder.setExtras(cachedSessionExtras)
 
+        val builtState = stateBuilder.build()
+        lastPublishedPlaybackState = builtState
         try {
-            mediaSession.setPlaybackState(stateBuilder.build())
+            mediaSession.setPlaybackState(builtState)
         } catch (_: Exception) {}
 
         // 4. Post or Cancel System Notification Window Player & Foreground Service state
@@ -709,6 +832,12 @@ class SystemMediaSessionController(
             false
         }
 
+        scheduleWidgetUpdateAsync(
+            playbackState = playbackState,
+            settings = settings,
+            artworkBitmap = resolvedArtworkBitmap ?: artworkCache.get(track.thumbUrl)
+        )
+
         val currentSnap = _sessionSnapshot.value
         _sessionSnapshot.value = SystemMediaSessionSnapshot(
             isSessionActive = true,
@@ -743,12 +872,14 @@ class SystemMediaSessionController(
 
     /**
      * Builds the browseable `MediaBrowser.MediaItem` list for `ZuneMediaSessionService.onLoadChildren`
-     * so Android Auto, Wear OS, and Android system media browsers can browse Recently Added,
-     * Quick Mixes, Playlists, Artists, and the live Play Queue.
+     * honoring Automotive App UI root constraints (tab count cap & supported flags).
      */
-    fun buildBrowserMediaItems(parentId: String): List<MediaBrowser.MediaItem> {
+    fun buildBrowserMediaItems(
+        parentId: String,
+        constraints: AutoRootConstraints = AutoRootConstraints()
+    ): List<MediaBrowser.MediaItem> {
         val merged = mergedAutoBrowseSnapshot()
-        val nodes = AndroidAutoBrowseTree.buildChildren(parentId, merged)
+        val nodes = AndroidAutoBrowseTree.buildChildren(parentId, merged, constraints)
         if (nodes.isNotEmpty()) {
             return nodes.map { node -> ZuneMediaSessionService.buildAutoMediaItem(node, context) }
         }
@@ -771,6 +902,18 @@ class SystemMediaSessionController(
                 context = context
             )
         }
+    }
+
+    fun findBrowserMediaItem(mediaId: String): MediaBrowser.MediaItem? {
+        val merged = mergedAutoBrowseSnapshot()
+        val node = AndroidAutoBrowseTree.findNodeById(mediaId, merged) ?: return null
+        return ZuneMediaSessionService.buildAutoMediaItem(node, context)
+    }
+
+    fun searchBrowserMediaItems(query: String): List<MediaBrowser.MediaItem> {
+        val merged = mergedAutoBrowseSnapshot()
+        val nodes = AndroidAutoBrowseTree.searchNodes(query, merged)
+        return nodes.map { node -> ZuneMediaSessionService.buildAutoMediaItem(node, context) }
     }
 
     private fun buildSystemMediaNotification(
@@ -842,10 +985,7 @@ class SystemMediaSessionController(
         }
 
         return builder
-            .setSmallIcon(
-                if (playbackState.isPlaying) android.R.drawable.ic_media_play
-                else android.R.drawable.ic_media_pause
-            )
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setLargeIcon(artworkBitmap)
             .setContentTitle(track.title.ifBlank { "Unknown Track" })
             .setContentText(track.artist.ifBlank { "Unknown Artist" })
@@ -1343,8 +1483,30 @@ class SystemMediaSessionController(
         )
     }
 
+    private fun scheduleWidgetUpdateAsync(
+        playbackState: PlaybackState,
+        settings: PlaybackSettings,
+        artworkBitmap: Bitmap?
+    ) {
+        widgetUpdateJob?.cancel()
+        widgetUpdateJob = scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (!com.example.widget.ZuneWidgetStateStore.hasInstalledWidgets(context)) {
+                    return@launch
+                }
+                com.example.widget.ZuneWidgetStateStore.updateFromPlayback(
+                    context = context,
+                    playbackState = playbackState,
+                    settings = settings,
+                    artworkBitmap = artworkBitmap
+                )
+            }
+        }
+    }
+
     fun release() {
         artworkLoadJob?.cancel()
+        widgetUpdateJob?.cancel()
         scope.coroutineContext[Job]?.cancel()
         artworkCache.evictAll()
         abandonAudioFocus()
@@ -1492,8 +1654,10 @@ class SystemMediaSessionController(
             }
         }
 
-        fun dispatchBroadcastAction(action: String) {
-            activeControllerInstance?.handleBroadcastOrWatchAction(action)
+        fun dispatchBroadcastAction(action: String): Boolean {
+            val controller = activeControllerInstance ?: return false
+            controller.handleBroadcastOrWatchAction(action)
+            return true
         }
 
         fun dispatchMediaButtonIntent(context: Context?, intent: Intent): Boolean {

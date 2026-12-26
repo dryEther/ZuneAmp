@@ -178,6 +178,12 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
                 "Wide Coastal Surf & Spray",
                 "Binaural Tidal Breeze Wash"
             ),
+            AtmosphereType.MIDNIGHT_VINYL to listOf(
+                "33⅓ RPM Velvet Platter & Room Tone",
+                "Warm Tube Preamp & Distant Needle Bed",
+                "Late-Night Groove Flutter & Dust Motes",
+                "Stylus Needle-Drop & Turntable Breath"
+            ),
             AtmosphereType.FIREPLACE to listOf(
                 "Resin Pocket Crackle Flurry",
                 "Deep Glowing Cedar Coals",
@@ -1171,6 +1177,7 @@ class AtmosphereAudioEngine(private val context: Context? = null) {
             activePackName = when {
                 atmosphere == AtmosphereType.RAINING -> "Living Rainstorm & Random Lightning"
                 atmosphere == AtmosphereType.BEACH_SIDE -> "Living Ocean Surf & Wave Sets"
+                atmosphere == AtmosphereType.MIDNIGHT_VINYL -> "Midnight Vinyl Turntable & Room Tone"
                 else -> desc?.packName ?: "Pure Music Playback"
             },
             activeSourceQualityLabel = if (isLiveGen) {

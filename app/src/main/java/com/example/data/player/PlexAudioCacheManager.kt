@@ -390,6 +390,10 @@ class PlexAudioCacheManager(
     private val stoppedSessionOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private val activeLiveCachingKeys = ConcurrentHashMap.newKeySet<String>()
     private val activePrefetchKeys = ConcurrentHashMap.newKeySet<String>()
+    private val completedCachedKeys = ConcurrentHashMap.newKeySet<String>()
+    private val completedKeysInitialized = AtomicBoolean(false)
+    @Volatile
+    private var lastScannedCacheDirModifiedMs: Long = -1L
     private val prefetchSessionCounter = AtomicLong(0L)
     private val candidateSessionCounter = AtomicLong(0L)
 
@@ -399,7 +403,8 @@ class PlexAudioCacheManager(
             maxRequestsPerHost = 32
         })
         .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     // Dedicated bounded client with its OWN Dispatcher for background queue prefetches so
@@ -449,8 +454,33 @@ class PlexAudioCacheManager(
         onCacheStateChanged?.invoke()
     }
 
+    private val proxyRestartLock = Any()
+
     init {
         startProxyServer()
+    }
+
+    /**
+     * Verifies the loopback HTTP streaming proxy socket is still bound and its accept loop is alive,
+     * transparently restarting it if Android Doze / long background suspension closed the socket.
+     */
+    fun ensureProxyServerRunning(): Boolean {
+        val sock = serverSocket
+        if (sock != null && !sock.isClosed && sock.localPort > 0 && isProxyRunning.get() && proxyJob?.isActive == true) {
+            return true
+        }
+        synchronized(proxyRestartLock) {
+            val recheck = serverSocket
+            if (recheck != null && !recheck.isClosed && recheck.localPort > 0 && isProxyRunning.get() && proxyJob?.isActive == true) {
+                return true
+            }
+            try { proxyJob?.cancel() } catch (_: Exception) {}
+            try { recheck?.close() } catch (_: Exception) {}
+            serverSocket = null
+            isProxyRunning.set(false)
+            startProxyServer()
+            return isProxyRunning.get() && (serverSocket?.localPort ?: -1) > 0
+        }
     }
 
     /**
@@ -464,20 +494,29 @@ class PlexAudioCacheManager(
             Log.i(TAG, "PlexAudioCacheManager loopback proxy listening on 127.0.0.1:${socket.localPort}")
 
             proxyJob = scope.launch {
-                while (isActive && !socket.isClosed) {
-                    try {
-                        val clientSocket = socket.accept()
-                        launch {
-                            handleClientConnection(clientSocket)
+                try {
+                    while (isActive && !socket.isClosed) {
+                        try {
+                            val clientSocket = socket.accept()
+                            launch {
+                                handleClientConnection(clientSocket)
+                            }
+                        } catch (e: Exception) {
+                            if (!socket.isClosed) {
+                                Log.w(TAG, "Error accepting proxy connection", e)
+                            } else {
+                                break
+                            }
                         }
-                    } catch (e: Exception) {
-                        if (!socket.isClosed) {
-                            Log.w(TAG, "Error accepting proxy connection", e)
-                        }
+                    }
+                } finally {
+                    if (serverSocket === socket) {
+                        isProxyRunning.set(false)
                     }
                 }
             }
         } catch (e: Exception) {
+            isProxyRunning.set(false)
             Log.e(TAG, "Failed to initialize loopback streaming proxy", e)
         }
     }
@@ -629,6 +668,7 @@ class PlexAudioCacheManager(
                 try {
                     file.delete()
                 } catch (_: Exception) {}
+                completedKeysInitialized.set(false)
                 return false
             }
         }
@@ -640,6 +680,7 @@ class PlexAudioCacheManager(
                 if (!valid && (isSmartCacheFile || isSurvivalCacheFile)) {
                     Log.w(TAG, "Evicting invalid/non-audio smart cache file: ${file.name}")
                     file.delete()
+                    completedKeysInitialized.set(false)
                 }
                 valid
             }
@@ -677,6 +718,10 @@ class PlexAudioCacheManager(
                 metaFile.delete()
             }
             tierCacheByKey.remove(ratingKey)
+            if (evictSurvivalToo || !getSurvivalCacheFile(ratingKey).exists()) {
+                completedCachedKeys.remove(ratingKey)
+            }
+            completedKeysInitialized.set(false)
             notifyCacheStateChanged()
         } catch (_: Exception) {}
     }
@@ -931,6 +976,8 @@ class PlexAudioCacheManager(
         }
 
         if (committed) {
+            completedCachedKeys.add(ratingKey)
+            lastScannedCacheDirModifiedMs = cacheDir.lastModified()
             trimCacheIfNeeded()
             notifyCacheStateChanged()
         }
@@ -968,6 +1015,58 @@ class PlexAudioCacheManager(
     }
 
     /**
+     * Returns `true` ONLY when [ratingKey] has a complete, offline-playable audio file on disk
+     * (permanent offline download, complete primary smart-cache file, or complete survival file).
+     * Partial `prefix_*.part` head buffers intentionally return `false` because they cannot play offline.
+     */
+    fun isTrackPlayableOffline(
+        ratingKey: String,
+        isOfflineDownloaded: Boolean = false,
+        expectedDurationMs: Long = 0L
+    ): Boolean {
+        if (ratingKey.isBlank()) return false
+        if (isOfflineDownloaded) {
+            val dl = storageManager.getOfflineDownloadFile(ratingKey)
+            if (dl.exists() && dl.length() >= 16L * 1024L) return true
+        }
+        return getBestCachedFileWithTier(ratingKey, expectedDurationMs) != null
+    }
+
+    /**
+     * Scans the active smart cache directory for all complete, offline-playable cached track keys
+     * (`trk_<key>.audio` and `surv_<key>.ogg`), excluding partial `.part` / `.tmp` buffers.
+     */
+    fun listFullyCachedTrackKeys(): Set<String> {
+        val dir = cacheDir
+        if (!dir.exists() || !dir.isDirectory) return emptySet()
+        val currentDirMod = dir.lastModified()
+        if (completedKeysInitialized.get() && currentDirMod == lastScannedCacheDirModifiedMs) {
+            return completedCachedKeys.toSet()
+        }
+        val files = dir.listFiles() ?: return emptySet()
+        val keys = LinkedHashSet<String>()
+        for (file in files) {
+            if (!file.isFile || file.length() < 16L * 1024L) continue
+            val name = file.name
+            when {
+                name.startsWith("trk_") && name.endsWith(".audio") -> {
+                    val key = name.removePrefix("trk_").removeSuffix(".audio")
+                    if (key.isNotBlank()) keys.add(key)
+                }
+                name.startsWith("surv_") && name.endsWith(".ogg") -> {
+                    val key = name.removePrefix("surv_").removeSuffix(".ogg")
+                    if (key.isNotBlank()) keys.add(key)
+                }
+            }
+        }
+        completedCachedKeys.clear()
+        completedCachedKeys.addAll(keys)
+        lastScannedCacheDirModifiedMs = dir.lastModified()
+        completedKeysInitialized.set(true)
+        return keys
+    }
+
+    /**
      * Returns the local playable File if available (checking permanent offline downloads first,
      * then primary smart cache, then survival smart cache), updating its lastModified timestamp for LRU tracking.
      */
@@ -991,6 +1090,7 @@ class PlexAudioCacheManager(
         noCache: Boolean = false,
         expectedDurationMs: Long = 0L
     ): String {
+        ensureProxyServerRunning()
         val port = proxyPort
         if (port <= 0 || !isProxyRunning.get()) {
             return directUrl
@@ -1035,6 +1135,9 @@ class PlexAudioCacheManager(
                     rangeHeader = headerLine.substringAfter(":").trim()
                 }
             }
+            // Clear the HTTP-header read timeout so long-lived streaming sockets never drop
+            // when ExoPlayer temporarily pauses reading because its buffer is full.
+            clientSocket.soTimeout = 0
 
             val requestUri = Uri.parse("http://127.0.0.1" + parts[1])
             val rid = requestUri.getQueryParameter("rid").orEmpty()
@@ -1634,99 +1737,228 @@ class PlexAudioCacheManager(
 
             val canCache = !noCache && isByteZero && ratingKey.isNotBlank() && activeLiveCachingKeys.add(ratingKey)
             var tempFile: File? = null
-            var fileOut: BufferedOutputStream? = null
-            var totalCopied = 0L
-            var completedFully = false
-            var readWindowBytes = 0L
-            var readWindowDurationNs = 0L
-            var consecutiveFreeWrites = 0
-            var backpressureDetected = false
+            var directFileOut: FileOutputStream? = null
+            val totalCopied = AtomicLong(0L)
+            val completedFully = AtomicBoolean(false)
+            var spoolJob: Job? = null
+            var spoolDoneLatch: java.util.concurrent.CountDownLatch? = null
 
             try {
                 if (canCache) {
                     tempFile = File(cacheDir, "tmp_${ratingKey}_${System.currentTimeMillis()}.part")
-                    fileOut = try {
-                        BufferedOutputStream(FileOutputStream(tempFile))
+                    directFileOut = try {
+                        FileOutputStream(tempFile)
                     } catch (_: Exception) {
                         null
                     }
                 }
-                if (servedPrefixFromDisk && partialPrefixForZero != null && fileOut != null) {
-                    try {
-                        FileInputStream(partialPrefixForZero).use { fis ->
-                            val buf = ByteArray(BUFFER_SIZE)
-                            var r: Int
-                            while (fis.read(buf).also { r = it } > 0) {
-                                fileOut.write(buf, 0, r)
-                                totalCopied += r
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
-                bodyBis.use { bis ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        val readStartNs = System.nanoTime()
-                        val read = bis.read(buffer)
-                        val readDurNs = (System.nanoTime() - readStartNs).coerceAtLeast(1_000L)
-                        if (read == -1) break
 
-                        val writeStartMs = System.currentTimeMillis()
-                        out.write(buffer, 0, read)
-                        val writeElapsedMs = System.currentTimeMillis() - writeStartMs
-                        if (writeElapsedMs >= 20L) {
-                            // Client player socket is applying backpressure (ExoPlayer buffer is full)
-                            backpressureDetected = true
-                            consecutiveFreeWrites = 0
-                            readWindowBytes = 0L
-                            readWindowDurationNs = 0L
-                        } else if (backpressureDetected) {
-                            consecutiveFreeWrites += 1
-                            if (consecutiveFreeWrites >= 4) {
-                                backpressureDetected = false
-                            }
-                        }
-
-                        fileOut?.write(buffer, 0, read)
-                        totalCopied += read
-
-                        // Continuous backpressure-filtered throughput sampling across the ENTIRE stream
-                        // using nanosecond accumulation so sub-millisecond 5G+/Wi-Fi reads never truncate to 0ms.
-                        // On Plex Universal Transcode streams, FFmpeg paces output to encoding speed rather than
-                        // true network bandwidth — ignore server-paced transcode reads unless burst speed proves
-                        // unthrottled delivery so Gigabit Wi-Fi / 5G is never poisoned down to ~150-300 kbps.
-                        if (!backpressureDetected) {
-                            readWindowBytes += read
-                            readWindowDurationNs += readDurNs
-                            if ((readWindowBytes >= 128 * 1024L && readWindowDurationNs >= 15_000_000L) ||
-                                readWindowBytes >= 512 * 1024L
-                            ) {
-                                val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
-                                val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
-                                val transcodeUnthrottledFloor = maxOf(
-                                    600,
-                                    inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
-                                )
-                                if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
-                                    onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                if (canCache && tempFile != null && directFileOut != null) {
+                    // Decoupled upstream spooling:
+                    // Drain the remote Plex stream at full network speed into tempFile on a dedicated
+                    // coroutine while the localhost socket tails tempFile at ExoPlayer's pace.
+                    // Even if ExoPlayer pauses reading for 45-90s (buffer full / user paused),
+                    // the upstream HTTP connection NEVER experiences backpressure, NEVER times out
+                    // mid-song, and commits the complete track to smart cache cleanly.
+                    var initialPrefixBytes = 0L
+                    if (servedPrefixFromDisk && partialPrefixForZero != null) {
+                        try {
+                            FileInputStream(partialPrefixForZero).use { fis ->
+                                val buf = ByteArray(BUFFER_SIZE)
+                                var r: Int
+                                while (fis.read(buf).also { r = it } > 0) {
+                                    directFileOut.write(buf, 0, r)
+                                    initialPrefixBytes += r
                                 }
-                                readWindowBytes = 0L
-                                readWindowDurationNs = 0L
+                            }
+                        } catch (_: Exception) {}
+                    }
+
+                    val spoolLock = Object()
+                    val spooledBytes = AtomicLong(initialPrefixBytes)
+                    val upstreamFinished = AtomicBoolean(false)
+                    totalCopied.set(initialPrefixBytes)
+
+                    val activeTempFile = tempFile
+                    val activeFileOut = directFileOut
+                    val doneLatch = java.util.concurrent.CountDownLatch(1)
+                    spoolDoneLatch = doneLatch
+                    spoolJob = scope.launch(Dispatchers.IO) {
+                        var readWindowBytes = 0L
+                        var readWindowDurationNs = 0L
+                        try {
+                            bodyBis.use { bis ->
+                                val buffer = ByteArray(BUFFER_SIZE)
+                                while (isActive) {
+                                    val readStartNs = System.nanoTime()
+                                    val read = bis.read(buffer)
+                                    val readDurNs = (System.nanoTime() - readStartNs).coerceAtLeast(1_000L)
+                                    if (read == -1) break
+
+                                    activeFileOut.write(buffer, 0, read)
+                                    val updatedTotal = spooledBytes.addAndGet(read.toLong())
+                                    totalCopied.set(updatedTotal)
+                                    synchronized(spoolLock) {
+                                        spoolLock.notifyAll()
+                                    }
+
+                                    readWindowBytes += read
+                                    readWindowDurationNs += readDurNs
+                                    if ((readWindowBytes >= 128 * 1024L && readWindowDurationNs >= 15_000_000L) ||
+                                        readWindowBytes >= 512 * 1024L
+                                    ) {
+                                        val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
+                                        val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
+                                        val transcodeUnthrottledFloor = maxOf(
+                                            600,
+                                            inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
+                                        )
+                                        if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
+                                            onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                                        }
+                                        readWindowBytes = 0L
+                                        readWindowDurationNs = 0L
+                                    }
+                                }
+                                completedFully.set(true)
+                                if (readWindowBytes >= 64 * 1024L && readWindowDurationNs >= 5_000_000L) {
+                                    val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
+                                    val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
+                                    val transcodeUnthrottledFloor = maxOf(
+                                        600,
+                                        inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
+                                    )
+                                    if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
+                                        onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                                    }
+                                }
+                            }
+                        } catch (e: SocketTimeoutException) {
+                            onSlowStreamDetected?.invoke(3500L)
+                            Log.w(TAG, "Upstream spool timeout for ratingKey=$ratingKey", e)
+                        } catch (e: Exception) {
+                            if (isActive) {
+                                Log.w(TAG, "Upstream spool interrupted for ratingKey=$ratingKey", e)
+                            }
+                        } finally {
+                            try { activeFileOut.close() } catch (_: Exception) {}
+                            upstreamFinished.set(true)
+                            doneLatch.countDown()
+                            synchronized(spoolLock) {
+                                spoolLock.notifyAll()
                             }
                         }
                     }
-                    out.flush()
-                    fileOut?.flush()
-                    completedFully = true
-                    if (!backpressureDetected && readWindowBytes >= 64 * 1024L && readWindowDurationNs >= 5_000_000L) {
-                        val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
-                        val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
-                        val transcodeUnthrottledFloor = maxOf(
-                            600,
-                            inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
-                        )
-                        if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
-                            onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+
+                    // Tail the growing spool file onto ExoPlayer's localhost socket at ExoPlayer's pace
+                    try {
+                        var clientOffset = initialPrefixBytes
+                        RandomAccessFile(activeTempFile, "r").use { raf ->
+                            if (clientOffset > 0L) {
+                                raf.seek(clientOffset)
+                            }
+                            val clientBuf = ByteArray(BUFFER_SIZE)
+                            while (true) {
+                                val available = spooledBytes.get() - clientOffset
+                                if (available > 0L) {
+                                    val toRead = minOf(available, clientBuf.size.toLong()).toInt()
+                                    val n = raf.read(clientBuf, 0, toRead)
+                                    if (n > 0) {
+                                        out.write(clientBuf, 0, n)
+                                        clientOffset += n
+                                        continue
+                                    }
+                                }
+                                if (upstreamFinished.get() && spooledBytes.get() <= clientOffset) {
+                                    break
+                                }
+                                synchronized(spoolLock) {
+                                    if (spooledBytes.get() <= clientOffset && !upstreamFinished.get()) {
+                                        try {
+                                            spoolLock.wait(250L)
+                                        } catch (_: InterruptedException) {
+                                            return@use
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        out.flush()
+                    } catch (e: SocketException) {
+                        // Player stopped, skipped, or sought elsewhere: cancel upstream download
+                        if (!upstreamFinished.get()) {
+                            activeLiveProxyCalls[connId]?.second?.cancel()
+                            spoolJob.cancel()
+                        }
+                    } catch (e: IOException) {
+                        if (!upstreamFinished.get()) {
+                            activeLiveProxyCalls[connId]?.second?.cancel()
+                            spoolJob.cancel()
+                        }
+                    }
+                } else {
+                    // Direct non-cached streaming path (e.g. mid-track byte Range requests or noCache=true)
+                    var readWindowBytes = 0L
+                    var readWindowDurationNs = 0L
+                    var consecutiveFreeWrites = 0
+                    var backpressureDetected = false
+                    bodyBis.use { bis ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val readStartNs = System.nanoTime()
+                            val read = bis.read(buffer)
+                            val readDurNs = (System.nanoTime() - readStartNs).coerceAtLeast(1_000L)
+                            if (read == -1) break
+
+                            val writeStartMs = System.currentTimeMillis()
+                            out.write(buffer, 0, read)
+                            val writeElapsedMs = System.currentTimeMillis() - writeStartMs
+                            if (writeElapsedMs >= 20L) {
+                                backpressureDetected = true
+                                consecutiveFreeWrites = 0
+                                readWindowBytes = 0L
+                                readWindowDurationNs = 0L
+                            } else if (backpressureDetected) {
+                                consecutiveFreeWrites += 1
+                                if (consecutiveFreeWrites >= 4) {
+                                    backpressureDetected = false
+                                }
+                            }
+
+                            totalCopied.addAndGet(read.toLong())
+
+                            if (!backpressureDetected) {
+                                readWindowBytes += read
+                                readWindowDurationNs += readDurNs
+                                if ((readWindowBytes >= 128 * 1024L && readWindowDurationNs >= 15_000_000L) ||
+                                    readWindowBytes >= 512 * 1024L
+                                ) {
+                                    val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
+                                    val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
+                                    val transcodeUnthrottledFloor = maxOf(
+                                        600,
+                                        inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
+                                    )
+                                    if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
+                                        onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                                    }
+                                    readWindowBytes = 0L
+                                    readWindowDurationNs = 0L
+                                }
+                            }
+                        }
+                        out.flush()
+                        completedFully.set(true)
+                        if (!backpressureDetected && readWindowBytes >= 64 * 1024L && readWindowDurationNs >= 5_000_000L) {
+                            val winMs = (readWindowDurationNs / 1_000_000L).coerceAtLeast(1L)
+                            val sampleKbps = ((readWindowBytes * 8L) / winMs).toInt()
+                            val transcodeUnthrottledFloor = maxOf(
+                                600,
+                                inferTierFromStreamUrl(resolvedUrl).bitrateKbps.coerceAtLeast(64) * 3
+                            )
+                            if (!isTranscodeStream || sampleKbps >= transcodeUnthrottledFloor) {
+                                onTransferBandwidthSample?.invoke(readWindowBytes, winMs)
+                            }
                         }
                     }
                 }
@@ -1738,24 +1970,27 @@ class PlexAudioCacheManager(
             } catch (e: Exception) {
                 Log.w(TAG, "Stream piping interrupted for ratingKey=$ratingKey", e)
             } finally {
-                try { fileOut?.close() } catch (_: Exception) {}
+                // Ensure background spooler finishes closing tempFile before commit or deletion
+                try { spoolDoneLatch?.await(3, TimeUnit.SECONDS) } catch (_: Exception) {}
+                try { directFileOut?.close() } catch (_: Exception) {}
                 try { response.close() } catch (_: Exception) {}
                 if (isTranscodeStream) {
                     stopPlexTranscodeSessionAsync(resolvedUrl)
                 }
                 if (canCache) {
                     activeLiveCachingKeys.remove(ratingKey)
+                    val copiedBytes = totalCopied.get()
                     val totalExpectedWithPrefix = if (expectedBytes > 0L && servedPrefixFromDisk) {
                         expectedBytes + prefixBytesToServe
                     } else {
                         expectedBytes
                     }
-                    val reachedExpectedLength = totalExpectedWithPrefix <= 0L || totalCopied >= totalExpectedWithPrefix
-                    val meetsTranscodeFloor = !isTranscodeStream || totalExpectedWithPrefix > 0L || totalCopied >= MIN_COMPLETE_TRANSCODE_CACHE_BYTES
-                    if (completedFully && reachedExpectedLength && meetsTranscodeFloor && tempFile != null && isValidCachedAudioFile(tempFile, expectedDurationMs)) {
+                    val reachedExpectedLength = totalExpectedWithPrefix <= 0L || copiedBytes >= totalExpectedWithPrefix
+                    val meetsTranscodeFloor = !isTranscodeStream || totalExpectedWithPrefix > 0L || copiedBytes >= MIN_COMPLETE_TRANSCODE_CACHE_BYTES
+                    if (completedFully.get() && reachedExpectedLength && meetsTranscodeFloor && tempFile != null && isValidCachedAudioFile(tempFile, expectedDurationMs)) {
                         val resolvedTier = inferTierFromStreamUrl(resolvedUrl)
                         if (commitCachedTierFile(ratingKey, tempFile, resolvedTier, expectedDurationMs)) {
-                            Log.i(TAG, "Cached complete audio stream ($resolvedTier): ratingKey=$ratingKey (${totalCopied / 1024} KB)")
+                            Log.i(TAG, "Cached complete audio stream ($resolvedTier): ratingKey=$ratingKey (${copiedBytes / 1024} KB)")
                         }
                     } else {
                         tempFile?.delete()
@@ -2087,6 +2322,7 @@ class PlexAudioCacheManager(
      */
     private fun trimCacheIfNeeded() {
         storageManager.trimSmartCacheIfNeeded()
+        completedKeysInitialized.set(false)
     }
 
     /**

@@ -192,6 +192,7 @@ fun ArtistDetailScreen(
                     val atmosphereTint = when (playbackSettings.selectedAtmosphere) {
                         AtmosphereType.RAINING -> Color(0xFF38BDF8).copy(alpha = 0.22f)
                         AtmosphereType.BEACH_SIDE -> Color(0xFF06B6D4).copy(alpha = 0.20f)
+                        AtmosphereType.MIDNIGHT_VINYL -> Color(0xFFF59E0B).copy(alpha = 0.22f)
                         AtmosphereType.FIREPLACE -> Color(0xFFF97316).copy(alpha = 0.24f)
                         AtmosphereType.NIGHT_FOREST -> Color(0xFF10B981).copy(alpha = 0.20f)
                         AtmosphereType.CORIOLIS_SPICE_STORM -> Color(0xFFE05A1B).copy(alpha = 0.26f)

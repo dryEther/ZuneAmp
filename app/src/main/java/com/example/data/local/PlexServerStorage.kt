@@ -273,6 +273,48 @@ class PlexServerStorage(context: Context) {
     }
 
     /**
+     * Reads the map of serverId -> raw stored token string currently persisted in SharedPreferences
+     * so transient AndroidKeyStore failures never overwrite an existing valid encrypted token with "".
+     */
+    private fun readRawStoredTokensMap(): Map<String, String> {
+        val json = prefs.getString(KEY_SERVERS_JSON, null)
+        if (json.isNullOrBlank()) return emptyMap()
+        val result = HashMap<String, String>()
+        runCatching {
+            val array = JSONArray(json)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val id = obj.optString("id", "")
+                val rawToken = obj.optString("token", "")
+                if (id.isNotBlank() && rawToken.isNotBlank()) {
+                    result[id] = rawToken
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Returns true if a non-blank raw encrypted or plaintext token is stored on disk for [serverId],
+     * even if Android Keystore transiently failed to decrypt it during cold wake.
+     */
+    @Synchronized
+    fun hasStoredCredentialsForServer(serverId: String): Boolean {
+        if (serverId.isBlank()) return false
+        return !readRawStoredTokensMap()[serverId].isNullOrBlank()
+    }
+
+    /**
+     * Fast check indicating whether at least one Plex server profile is persisted in SharedPreferences.
+     */
+    @Synchronized
+    fun hasAnySavedServer(): Boolean {
+        val json = prefs.getString(KEY_SERVERS_JSON, null)
+        if (json.isNullOrBlank()) return false
+        return runCatching { JSONArray(json).length() > 0 }.getOrDefault(false)
+    }
+
+    /**
      * Retrieves all saved server accounts from persistent App Data.
      */
     @Synchronized
@@ -283,6 +325,7 @@ class PlexServerStorage(context: Context) {
         val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, null)
         val list = mutableListOf<PlexServerEntity>()
         var needsTokenMigration = false
+        var anyDecryptFailed = false
         try {
             val array = JSONArray(json)
             for (i in 0 until array.length()) {
@@ -292,6 +335,10 @@ class PlexServerStorage(context: Context) {
 
                 val rawToken = obj.optString("token", "")
                 val decrypted = KeystoreSecretVault.decrypt(rawToken)
+                if (decrypted.decryptFailed) {
+                    anyDecryptFailed = true
+                    Log.w("PlexServerStorage", "Transient Keystore decrypt failure for server=$id; preserving stored ciphertext")
+                }
                 if (decrypted.needsMigration && decrypted.value.isNotEmpty()) {
                     needsTokenMigration = true
                 }
@@ -310,7 +357,7 @@ class PlexServerStorage(context: Context) {
                 )
                 list.add(entity)
             }
-            if (needsTokenMigration && list.isNotEmpty()) {
+            if (needsTokenMigration && !anyDecryptFailed && list.isNotEmpty()) {
                 persistServersList(list, activeId)
             }
         } catch (e: Exception) {
@@ -342,13 +389,23 @@ class PlexServerStorage(context: Context) {
     fun saveServer(server: PlexServerEntity) {
         val currentServers = getAllServers().toMutableList()
         val index = currentServers.indexOfFirst { it.id == server.id }
-        if (index >= 0) {
-            currentServers[index] = server
+        val safeServer = if (index >= 0) {
+            val existing = currentServers[index]
+            server.copy(
+                token = server.token.ifBlank { existing.token },
+                serverUrl = server.serverUrl.ifBlank { existing.serverUrl },
+                name = server.name.ifBlank { existing.name }
+            )
         } else {
-            currentServers.add(server)
+            server
+        }
+        if (index >= 0) {
+            currentServers[index] = safeServer
+        } else {
+            currentServers.add(safeServer)
         }
 
-        val activeId = if (server.isActive || currentServers.size == 1) server.id else prefs.getString(KEY_ACTIVE_SERVER_ID, server.id)
+        val activeId = if (safeServer.isActive || currentServers.size == 1) safeServer.id else prefs.getString(KEY_ACTIVE_SERVER_ID, safeServer.id)
         persistServersList(currentServers, activeId)
     }
 
@@ -500,13 +557,19 @@ class PlexServerStorage(context: Context) {
 
     private fun persistServersList(servers: List<PlexServerEntity>, activeServerId: String?) {
         try {
+            val previousRawTokens = readRawStoredTokensMap()
             val array = JSONArray()
             for (s in servers) {
                 val obj = JSONObject()
                 obj.put("id", s.id)
                 obj.put("name", s.name)
                 obj.put("serverUrl", s.serverUrl)
-                obj.put("token", KeystoreSecretVault.encrypt(s.token))
+                val encryptedToken = if (s.token.isNotBlank()) {
+                    KeystoreSecretVault.encrypt(s.token).ifBlank { previousRawTokens[s.id].orEmpty() }
+                } else {
+                    previousRawTokens[s.id].orEmpty()
+                }
+                obj.put("token", encryptedToken)
                 obj.put("selectedSectionIds", s.selectedSectionIds)
                 obj.put("availableSectionsJson", s.availableSectionsJson)
                 obj.put("isActive", s.id == activeServerId)
@@ -525,7 +588,7 @@ class PlexServerStorage(context: Context) {
                         remove(KEY_ACTIVE_SERVER_ID)
                     }
                 }
-                .apply()
+                .commit()
         } catch (e: Exception) {
             Log.e("PlexServerStorage", "Error persisting servers to App Data", e)
         }
