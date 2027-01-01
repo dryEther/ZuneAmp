@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,19 +17,32 @@ android {
     applicationId = "com.aistudio.zuneamp.pxmp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 84
-    versionName = "84.0"
+    versionCode = 85
+    versionName = "85.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  val localEnvProps = Properties().apply {
+    val envFile = rootProject.file(".env")
+    if (envFile.exists()) {
+      envFile.inputStream().use { load(it) }
+    }
+  }
+
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
+      val keystorePath = System.getenv("KEYSTORE_PATH")
+        ?: localEnvProps.getProperty("KEYSTORE_PATH")
+        ?: "${rootDir}/my-upload-key.jks"
+      storeFile = rootProject.file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+        ?: localEnvProps.getProperty("STORE_PASSWORD")
+      keyAlias = System.getenv("KEY_ALIAS")
+        ?: localEnvProps.getProperty("KEY_ALIAS")
+        ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
+        ?: localEnvProps.getProperty("KEY_PASSWORD")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -73,6 +87,10 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("STORE_PASSWORD")
+  ignoreList.add("KEY_PASSWORD")
+  ignoreList.add("KEYSTORE_PATH")
+  ignoreList.add("KEY_ALIAS")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
