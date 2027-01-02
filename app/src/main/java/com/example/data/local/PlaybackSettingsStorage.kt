@@ -68,6 +68,7 @@ class PlaybackSettingsStorage(context: Context) {
         private const val KEY_REPLAY_GAIN_MODE = "replay_gain_mode_v1"
         private const val KEY_AUTO_EQ_PER_DEVICE_ENABLED = "auto_eq_per_device_enabled_v1"
         private const val KEY_MIGRATED_SMART_MOBILE_ABR_V1 = "migrated_smart_mobile_abr_v1"
+        private const val KEY_MIGRATED_SERVER_TRANSCODE_DEFAULT_V2 = "migrated_server_transcode_default_v2"
         private const val KEY_PREDICTIVE_RADIO_CACHE_ENABLED = "predictive_radio_cache_enabled_v1"
         private const val KEY_PREDICTIVE_CACHE_WIFI_ONLY = "predictive_cache_wifi_only_v1"
         private const val KEY_PREDICTIVE_QUEUE_LOOKAHEAD = "predictive_queue_lookahead_v1"
@@ -106,7 +107,16 @@ class PlaybackSettingsStorage(context: Context) {
         val widgetShowCarModeAction = prefs.getBoolean(KEY_WIDGET_SHOW_CAR_MODE, true)
         val watchControlEnabled = prefs.getBoolean(KEY_WATCH_CONTROL_ENABLED, true)
         val bitPerfectStreamingEnabled = prefs.getBoolean(KEY_BIT_PERFECT_STREAMING_ENABLED, false)
-        val adaptiveAudioStreamingEnabled = prefs.getBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, true)
+        var adaptiveAudioStreamingEnabled = prefs.getBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, false)
+        if (!prefs.getBoolean(KEY_MIGRATED_SERVER_TRANSCODE_DEFAULT_V2, false)) {
+            // One-time upgrade from legacy adaptiveAudioStreamingEnabled=true default so Wi-Fi always
+            // streams Original directly without mid-song transcode rate cycling unless explicitly opted in.
+            adaptiveAudioStreamingEnabled = false
+            prefs.edit()
+                .putBoolean(KEY_ADAPTIVE_AUDIO_STREAMING_ENABLED, false)
+                .putBoolean(KEY_MIGRATED_SERVER_TRANSCODE_DEFAULT_V2, true)
+                .apply()
+        }
         val mobileDataMaxBitrateKbps = prefs.getInt(KEY_MOBILE_DATA_MAX_BITRATE_KBPS, 128).coerceIn(64, 320)
         var alwaysTranscodeOnMobileData = prefs.getBoolean(KEY_ALWAYS_TRANSCODE_ON_MOBILE_DATA, false)
         if (!prefs.getBoolean(KEY_MIGRATED_SMART_MOBILE_ABR_V1, false)) {

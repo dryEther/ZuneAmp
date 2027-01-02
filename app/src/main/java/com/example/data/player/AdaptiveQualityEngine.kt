@@ -78,6 +78,7 @@ class AdaptiveAbrLadderController(
     companion object {
         const val SWITCH_COOLDOWN_MS = 15_000L
         const val MIN_REMAINING_TRACK_MS_FOR_SWITCH = 15_000L
+        const val MIN_POSITION_MS_FOR_DOWNGRADE = 8_000L
 
         const val EMERGENCY_DOWNGRADE_SUSTAIN_MS = 2_000L
         const val WIFI_DEGRADATION_MEMORY_MS = 60_000L
@@ -103,6 +104,7 @@ class AdaptiveAbrLadderController(
     private var lastWifiDegradationTimeMs: Long = 0L
     private var lastWifiSustainableTier: AudioQualityTier = AudioQualityTier.ORIGINAL
     private var lastTrackKey: String = ""
+    private var midSongDowngradeCountForTrack: Int = 0
 
     /**
      * Smoothed ratio of buffer fill speed relative to playback consumption:
@@ -120,6 +122,7 @@ class AdaptiveAbrLadderController(
             lastObservedWallMs = 0L
             currentBufferFillVelocity = 1.0f
             lastSwitchTimeMs = 0L
+            midSongDowngradeCountForTrack = 0
         }
     }
 
@@ -130,6 +133,9 @@ class AdaptiveAbrLadderController(
         lastObservedBufferMs = -1L
         lastObservedWallMs = 0L
         currentBufferFillVelocity = 1.0f
+        if (!newTier.isOriginal) {
+            midSongDowngradeCountForTrack += 1
+        }
         if (snapshot.isWifiOrEthernet && !newTier.isOriginal) {
             lastWifiDegradationTimeMs = now
             lastWifiSustainableTier = newTier
@@ -194,7 +200,10 @@ class AdaptiveAbrLadderController(
             bitPerfectActive = bitPerfectActive
         )
         if (bitPerfectActive && cap == AudioQualityTier.ORIGINAL) return AudioQualityTier.ORIGINAL
-        if (!adaptiveStreamingEnabled && !(alwaysTranscodeOnMobileData && snapshot.isCellularOrMetered)) {
+        // When Adaptive Server-Side Transcoding is OFF, strictly honor the deterministic server policy:
+        // Original direct play on Wi-Fi / unrestricted networks, or exact configured server-side bitrate cap
+        // on Mobile Data when Automatic Server-Side Transcoding on Mobile Data is enabled.
+        if (!adaptiveStreamingEnabled) {
             return cap
         }
         if (!snapshot.isConnected) return AudioQualityTier.SURVIVAL_64
@@ -315,7 +324,13 @@ class AdaptiveAbrLadderController(
             resetTimers(bufferedAheadMs, now)
             return AbrSwitchDecision.Hold
         }
-        if (!adaptiveStreamingEnabled && !(alwaysTranscodeOnMobileData && snapshot.isCellularOrMetered)) {
+        if (!adaptiveStreamingEnabled) {
+            resetTimers(bufferedAheadMs, now)
+            return AbrSwitchDecision.Hold
+        }
+        // Never downgrade while a freshly started uncached track is still completing initial buffering.
+        // Initial connection/buffering at position 0..8s is NOT a mid-song stall.
+        if (positionMs < MIN_POSITION_MS_FOR_DOWNGRADE) {
             resetTimers(bufferedAheadMs, now)
             return AbrSwitchDecision.Hold
         }
@@ -359,18 +374,40 @@ class AdaptiveAbrLadderController(
             return AbrSwitchDecision.Hold
         }
 
-        // Cooldown between consecutive emergency step-downs (bypassed if actively stalling at < 2.5s)
+        // Prevent repeated rate cycling on a single track:
+        // On unmetered Wi-Fi/Ethernet, allow at most ONE emergency step-down per track and ONLY when
+        // measured throughput is genuinely below the active stream's bitrate (never on healthy Wi-Fi!).
+        val isUnmeteredWifi = snapshot.isWifiOrEthernet && !snapshot.isMetered
+        if (isUnmeteredWifi && midSongDowngradeCountForTrack >= 1) {
+            downgradeConditionSinceMs = 0L
+            return AbrSwitchDecision.Hold
+        }
+
+        // Cooldown between consecutive emergency step-downs. Never bypass cooldown after a switch
+        // has already been performed on this track so the player can never rapidly cycle transcode rates.
         val inCooldown = lastSwitchTimeMs > 0L && (now - lastSwitchTimeMs) < SWITCH_COOLDOWN_MS
+        if (inCooldown) {
+            return AbrSwitchDecision.Hold
+        }
 
         val effectiveSourceKbps = sourceBitrateKbps.coerceAtLeast(if (isLosslessSource) 950 else 320)
         val activeBitrate = activeTier.effectiveBitrateKbps(effectiveSourceKbps).coerceAtLeast(64)
         val throughputRatio = snapshot.sustainedThroughputKbps.toFloat() / activeBitrate.toFloat()
 
+        // On unmetered Wi-Fi, ignore transient buffering blips unless measured transfer samples
+        // confirm the link truly cannot sustain the active bitrate.
+        if (isUnmeteredWifi && (!snapshot.hasMeasuredSamples || throughputRatio >= 1.15f)) {
+            downgradeConditionSinceMs = 0L
+            return AbrSwitchDecision.Hold
+        }
+
         // Detect genuine starvation: buffer is low AND draining slower than playback, OR actively rebuffering.
         val isActivelyDraining = bufferedAheadMs < HEALTHY_BUFFER_CEILING_MS &&
             (bufferDropped || currentBufferFillVelocity < 0.85f)
         val criticallyLowAndDraining = bufferedAheadMs in 1L until EMERGENCY_BUFFER_FLOOR_MS && isActivelyDraining
-        val stallingNow = isCurrentlyBuffering && bufferedAheadMs < EMERGENCY_BUFFER_FLOOR_MS + 1_000L
+        val stallingNow = isCurrentlyBuffering &&
+            bufferedAheadMs < EMERGENCY_BUFFER_FLOOR_MS + 1_000L &&
+            (!isUnmeteredWifi || (snapshot.hasMeasuredSamples && throughputRatio < 1.0f))
         val recentStallWithLowBuffer = snapshot.recentRebufferCount >= 1 &&
             bufferedAheadMs < EMERGENCY_BUFFER_FLOOR_MS + 1_000L &&
             (isActivelyDraining || throughputRatio < 1.35f)
@@ -389,12 +426,8 @@ class AdaptiveAbrLadderController(
         }
 
         val urgentStarvation = (bufferedAheadMs in 1L until URGENT_STARVATION_BUFFER_MS && isActivelyDraining) ||
-            stallingNow ||
+            (stallingNow && !isUnmeteredWifi) ||
             snapshot.recentRebufferCount >= 2
-
-        if (inCooldown && !urgentStarvation) {
-            return AbrSwitchDecision.Hold
-        }
 
         if (downgradeConditionSinceMs == 0L) {
             downgradeConditionSinceMs = now
@@ -466,8 +499,9 @@ class AdaptiveAbrLadderController(
             bitPerfectActive = bitPerfectActive
         )
 
-        // Survival mode: weak signal, high jitter, low throughput, or repeated stalls -> buffer 3 to 5 (or configured) tracks at 64-96 kbps
-        if (snapshot.isSurvivalModeActive && !bitPerfectActive) {
+        // Survival mode: only when Adaptive Server-Side Transcoding is enabled (never force 64-96 kbps
+        // survival transcodes when adaptive transcoding is off or Bit-Perfect is active).
+        if (adaptiveStreamingEnabled && snapshot.isSurvivalModeActive && !bitPerfectActive) {
             val survivalTier = minTier(
                 if (snapshot.sustainedThroughputKbps < 260 || snapshot.signalLevel <= 1 || snapshot.recentRebufferCount >= 2) {
                     AudioQualityTier.SURVIVAL_64

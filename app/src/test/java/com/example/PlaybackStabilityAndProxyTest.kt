@@ -183,4 +183,77 @@ class PlaybackStabilityAndProxyTest {
             serverThread.join(1000L)
         }
     }
+
+    @Test
+    fun wifiUncachedTrackWithBitPerfectOffStreamsDirectOriginalWithoutTranscodeCascade(): Unit {
+        val context: android.content.Context = androidx.test.core.app.ApplicationProvider.getApplicationContext()
+        val settingsStorage = com.example.data.local.PlaybackSettingsStorage(context)
+        val defaultSettings = settingsStorage.getSettings()
+        assertFalse(
+            "Default adaptiveAudioStreamingEnabled must be false so Wi-Fi never cycles transcode rates",
+            defaultSettings.adaptiveAudioStreamingEnabled
+        )
+
+        val manager = com.example.data.player.MusicPlayerManager(context)
+        try {
+            manager.updatePlaybackSettings(
+                defaultSettings.copy(
+                    bitPerfectStreamingEnabled = false,
+                    adaptiveAudioStreamingEnabled = false,
+                    alwaysTranscodeOnMobileData = true,
+                    mobileDataMaxBitrateKbps = 192
+                )
+            )
+            manager.updateActiveServer(
+                serverUrl = "https://plex.example.com:32400",
+                token = "test-token-wifi",
+                candidates = listOf("https://192-168-1-20.abcd.plex.direct:32400")
+            )
+            manager.networkMonitor.overrideNetworkStateForTesting(
+                type = com.example.data.player.NetworkType.WIFI,
+                isMetered = false,
+                isConnected = true
+            )
+
+            val track = com.example.model.Track(
+                id = "uncached_wifi_1",
+                ratingKey = "uncached_wifi_1",
+                title = "Random Uncached Song",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 240_000L,
+                streamUrl = "https://plex.example.com:32400/library/parts/901/1/song.flac?X-Plex-Token=test-token-wifi",
+                format = "FLAC",
+                bitrate = "980 kbps"
+            )
+
+            val playableUrl = manager.getPlayableUrl(track)
+            assertTrue(
+                "Uncached Wi-Fi track with Bit-Perfect OFF must stream direct /library/parts/ Original: $playableUrl",
+                playableUrl.contains("/library/parts/")
+            )
+
+            val candidates = manager.buildAdaptiveCandidateUrls(track, playableUrl)
+            assertTrue(
+                "Direct Wi-Fi failover candidates must NOT inject cascading reduced-bitrate Ogg transcodes: $candidates",
+                candidates.none { it.contains("start.ogg", ignoreCase = true) || it.contains("directPlay=0", ignoreCase = true) }
+            )
+
+            // Switching to Mobile Data with Server-Side Transcoding ON should produce a clean server-side transcode URL
+            manager.networkMonitor.overrideNetworkStateForTesting(
+                type = com.example.data.player.NetworkType.CELLULAR,
+                isMetered = true,
+                isConnected = true
+            )
+            val mobileUrl = manager.getPlayableUrl(track)
+            assertTrue(
+                "Mobile Data with Server-Side Transcoding ON must request Plex server-side transcode: $mobileUrl",
+                mobileUrl.contains("/music/:/transcode/universal/start.ogg") &&
+                    mobileUrl.contains("directPlay=0") &&
+                    mobileUrl.contains("maxAudioBitrate=192")
+            )
+        } finally {
+            manager.release()
+        }
+    }
 }

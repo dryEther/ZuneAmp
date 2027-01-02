@@ -794,9 +794,9 @@ data class PlaybackSettings(
     val widgetShowCarModeAction: Boolean = true,
     val watchControlEnabled: Boolean = true,
     val bitPerfectStreamingEnabled: Boolean = false,
-    val adaptiveAudioStreamingEnabled: Boolean = true,
+    val adaptiveAudioStreamingEnabled: Boolean = false,
     val alwaysTranscodeOnMobileData: Boolean = false,
-    val mobileDataMaxBitrateKbps: Int = 128, // Optional Data Saver Cap: 64, 96, 128, 192, 256, 320 kbps Ogg Opus on cellular
+    val mobileDataMaxBitrateKbps: Int = 128, // Server-side transcode cap on cellular: 64, 96, 128, 192, 256, 320 kbps Ogg Opus
     val usbDacSupportEnabled: Boolean = true,
     val usbDacAutoBitPerfect: Boolean = true,
     val usbDacUnplugAutoPause: Boolean = true,

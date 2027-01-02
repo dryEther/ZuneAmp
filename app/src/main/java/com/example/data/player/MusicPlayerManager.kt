@@ -141,6 +141,8 @@ class MusicPlayerManager(private val context: Context) {
     @Volatile
     private var lastAbrEvaluationRealtimeMs: Long = 0L
     @Volatile
+    private var hasTrackStartedPlayback: Boolean = false
+    @Volatile
     var isOfflineModeForced: Boolean = false
         private set
     var onOfflinePlaybackBlocked: ((Track?) -> Unit)? = null
@@ -221,13 +223,30 @@ class MusicPlayerManager(private val context: Context) {
         }
         networkMonitor.onAdaptiveBitrateChanged = { _, _ ->
             val track = _playbackState.value.currentTrack
-            val nextRate = resolveTargetBitrateForTrack(track)
-            val label = resolveQualityLabelForTrack(track, nextRate)
-            _playbackState.update {
-                it.copy(
-                    effectiveAudioBitrateKbps = if (isPlayingFromLocalCacheFile) activePlayingTier.bitrateKbps else nextRate,
-                    adaptiveAudioQualityLabel = if (isPlayingFromLocalCacheFile) resolveQualityLabelForTrack(track, activePlayingTier.bitrateKbps) else label
-                )
+            if (!currentSettings.adaptiveAudioStreamingEnabled || isPlayingFromLocalCacheFile) {
+                val fixedTier = if (isPlayingFromLocalCacheFile) activePlayingTier else resolveTargetTierForTrack(track)
+                val fixedLabel = resolveQualityLabelForTrack(track, fixedTier.bitrateKbps)
+                _playbackState.update {
+                    it.copy(
+                        effectiveAudioBitrateKbps = fixedTier.bitrateKbps,
+                        adaptiveAudioQualityLabel = fixedLabel
+                    )
+                }
+            } else {
+                // Keep live quality display aligned with the actual playing stream tier while playing,
+                // so a background throughput sample never falsely flips an active Original stream into transcode mode.
+                val displayBitrate = if (_playbackState.value.isPlaying && activePlayingTier.isOriginal && !networkMonitor.isOnMobileData()) {
+                    0
+                } else {
+                    resolveTargetBitrateForTrack(track)
+                }
+                val label = resolveQualityLabelForTrack(track, displayBitrate)
+                _playbackState.update {
+                    it.copy(
+                        effectiveAudioBitrateKbps = displayBitrate,
+                        adaptiveAudioQualityLabel = label
+                    )
+                }
             }
         }
         networkMonitor.onAggressiveBufferOpportunityChanged = { shouldBufferAggressively, netState ->
@@ -1828,9 +1847,17 @@ class MusicPlayerManager(private val context: Context) {
                 if (exoPlayer !== boundPlayer) return
                 when (state) {
                     Player.STATE_BUFFERING -> {
-                        val wasPlayingMidTrack = _playbackState.value.isPlaying && _playbackState.value.positionMs > 1500L
+                        val elapsedSinceLoad = (android.os.SystemClock.elapsedRealtime() - lastTrackLoadRealtimeMs).coerceAtLeast(0L)
+                        val wasPlayingMidTrack = hasTrackStartedPlayback &&
+                            _playbackState.value.isPlaying &&
+                            _playbackState.value.positionMs > 8_000L &&
+                            elapsedSinceLoad >= 8_000L
                         val recentlySought = lastManualSeekPositionMs >= 0L ||
                             (android.os.SystemClock.elapsedRealtime() - lastManualSeekRealtimeMs) < 5_000L
+                        val isUnmeteredWifi = !networkMonitor.isOnMobileData() &&
+                            networkMonitor.connectivityState.value.let {
+                                (it.type == NetworkType.WIFI || it.type == NetworkType.ETHERNET) && !it.isMetered
+                            }
                         _playbackState.update {
                             it.copy(
                                 isBuffering = true,
@@ -1841,12 +1868,20 @@ class MusicPlayerManager(private val context: Context) {
                         if (boundPlayer.playWhenReady) {
                             startBufferingStallWatchdog(boundPlayer)
                         }
-                        if (wasPlayingMidTrack && !recentlySought && !isEffectiveBitPerfectActive()) {
+                        if (wasPlayingMidTrack &&
+                            !recentlySought &&
+                            !isEffectiveBitPerfectActive() &&
+                            currentSettings.adaptiveAudioStreamingEnabled &&
+                            (!isUnmeteredWifi || elapsedSinceLoad >= 15_000L)
+                        ) {
                             networkMonitor.recordSlowResponseOrStall(isRebufferStall = true)
                         }
                     }
                     Player.STATE_READY -> {
                         isTransitioningMediaItem = false
+                        if (boundPlayer.playWhenReady) {
+                            hasTrackStartedPlayback = true
+                        }
                         bufferingWatchdogJob?.cancel()
                         bufferingWatchdogJob = null
                         consecutiveTrackFailureCount = 0
@@ -2258,7 +2293,15 @@ class MusicPlayerManager(private val context: Context) {
             audioCacheManager.cancelLiveStreamsForTrack(trackKey)
         }
         audioCacheManager.stopPlexTranscodeSessionAsync(currentAttemptUrl)
-        if (!isEffectiveBitPerfectActive()) {
+        val isUnmeteredWifi = !networkMonitor.isOnMobileData() &&
+            networkMonitor.connectivityState.value.let {
+                (it.type == NetworkType.WIFI || it.type == NetworkType.ETHERNET) && !it.isMetered
+            }
+        val shouldServerTranscodeOnMobile = currentSettings.alwaysTranscodeOnMobileData && networkMonitor.isOnMobileData()
+        val preferDirectOriginalRecovery = isEffectiveBitPerfectActive() ||
+            (!shouldServerTranscodeOnMobile && (!currentSettings.adaptiveAudioStreamingEnabled || isUnmeteredWifi))
+
+        if (!isEffectiveBitPerfectActive() && currentSettings.adaptiveAudioStreamingEnabled && !isUnmeteredWifi) {
             networkMonitor.recordSlowResponseOrStall(ttfbMs = 2500L, isRebufferStall = true)
         }
         val expectedDur = maxOf(_playbackState.value.durationMs, track.durationMs)
@@ -2289,11 +2332,45 @@ class MusicPlayerManager(private val context: Context) {
             val isDirectPartAttempt = currentAttemptUrl?.contains("/library/parts/") == true
 
             val rawFallbackUrl = when {
+                // On Wi-Fi / direct-first mode, ALWAYS retry Original direct stream first (Stage 0)
+                // instead of immediately downgrading to a reduced-bitrate server transcode.
+                stage == 0 && preferDirectOriginalRecovery -> {
+                    val freshDirect = withContext(Dispatchers.IO) {
+                        resolveDirectPartUrlFromMetadata(track)?.also { resolved ->
+                            if (trackKey.isNotBlank()) {
+                                onStreamUrlResolved?.invoke(trackKey, resolved)
+                            }
+                        }
+                    }
+                    freshDirect
+                        ?: buildBitPerfectDirectUrl(track, offsetSeconds = 0L, sessionScope = "rec")
+                        ?: buildUniversalTranscodeUrl(
+                            track = track,
+                            maxBitrate = 320,
+                            directStream = 1,
+                            offsetSeconds = 0L,
+                            sessionScope = "rec"
+                        )
+                }
+                stage == 1 && preferDirectOriginalRecovery -> {
+                    buildBitPerfectDirectUrl(track, offsetSeconds = 0L, sessionScope = "rec")
+                        ?: buildUniversalTranscodeUrl(
+                            track = track,
+                            maxBitrate = 320,
+                            directStream = 1,
+                            offsetSeconds = 0L,
+                            sessionScope = "rec"
+                        )
+                }
                 stage == 0 && !isEffectiveBitPerfectActive() && !isOggAttempt -> {
-                    val fallbackRate = networkMonitor.resolveRecommendedAudioBitrateKbps(
-                        isLosslessSource = true,
-                        bitPerfectActive = false
-                    ).coerceIn(64, 160)
+                    val fallbackRate = if (shouldServerTranscodeOnMobile) {
+                        currentSettings.mobileDataMaxBitrateKbps.coerceIn(64, 320)
+                    } else {
+                        networkMonitor.resolveRecommendedAudioBitrateKbps(
+                            isLosslessSource = true,
+                            bitPerfectActive = false
+                        ).coerceIn(96, 256)
+                    }
                     buildPlexOggTranscodeUrl(
                         track = track,
                         maxBitrate = fallbackRate,
@@ -2308,9 +2385,14 @@ class MusicPlayerManager(private val context: Context) {
                     )
                 }
                 stage <= 1 && !isEffectiveBitPerfectActive() && !isMp3TranscodeAttempt -> {
+                    val serverBitrate = if (shouldServerTranscodeOnMobile) {
+                        currentSettings.mobileDataMaxBitrateKbps.coerceIn(64, 320)
+                    } else {
+                        320
+                    }
                     buildUniversalTranscodeUrl(
                         track = track,
-                        maxBitrate = 192,
+                        maxBitrate = serverBitrate,
                         offsetSeconds = resumeOffsetSec,
                         sessionScope = "rec"
                     ) ?: buildUniversalTranscodeUrl(
@@ -2350,7 +2432,7 @@ class MusicPlayerManager(private val context: Context) {
                         }
                     } ?: buildUniversalTranscodeUrl(
                         track = track,
-                        maxBitrate = 192,
+                        maxBitrate = 320,
                         offsetSeconds = resumeOffsetSec,
                         sessionScope = "rec"
                     )
@@ -3333,6 +3415,9 @@ class MusicPlayerManager(private val context: Context) {
         val isOnCellular = networkMonitor.isOnMobileData()
         val rewrittenRaw = rewriteWithActiveServer(track.streamUrl.trim())
         val directPartsUrl = if (rewrittenRaw.contains("/library/parts/")) sanitizeStreamUrl(rewrittenRaw) else null
+        val isPrimaryServerTranscode = primaryUrl.contains("/music/:/transcode/", ignoreCase = true) &&
+            !primaryUrl.contains("directPlay=1", ignoreCase = true) &&
+            !primaryUrl.contains("directStream=1", ignoreCase = true)
 
         val recBitrate = resolveTargetBitrateForTrack(track)
         if (primaryOffsetSec > 0L) {
@@ -3380,32 +3465,39 @@ class MusicPlayerManager(private val context: Context) {
                     sessionScope = "cand"
                 )
             )
-        } else if (!isBitPerfect || recBitrate > 0) {
-            if (recBitrate == 0) {
-                // Fast Wi-Fi / internet: prioritize direct FLAC/original streams first, with Ogg/MP3 only as failover
-                addIfUnique(sameHostCandidates, directPartsUrl)
-                addIfUnique(sameHostCandidates, buildBitPerfectDirectUrl(track, sessionScope = "cand"))
+        } else if (isPrimaryServerTranscode || (!isBitPerfect && recBitrate > 0)) {
+            // Explicit server-side transcode stream (e.g., Mobile Data Server-Side Transcoding):
+            // include clean server-side transcode codec failovers (Opus -> Vorbis -> MP3).
+            val targetBitrate = if (recBitrate > 0) {
+                recBitrate
+            } else {
+                safeQueryParam(parsedPrimaryUri, "maxAudioBitrate")?.toIntOrNull()?.coerceIn(64, 320) ?: 192
             }
-            val stepDownBitrates = when {
-                recBitrate == 0 || recBitrate >= 320 -> listOf(256, 192, 128, 96, 64)
-                recBitrate >= 256 -> listOf(192, 128, 96, 64)
-                recBitrate >= 192 -> listOf(128, 96, 64)
-                recBitrate >= 128 -> listOf(96, 64)
-                recBitrate >= 96 -> listOf(64)
-                else -> listOf(64)
+            val stepDownBitrates = if (currentSettings.adaptiveAudioStreamingEnabled || isPrimaryServerTranscode) {
+                when {
+                    targetBitrate >= 320 -> listOf(256, 192, 128, 96, 64)
+                    targetBitrate >= 256 -> listOf(192, 128, 96, 64)
+                    targetBitrate >= 192 -> listOf(128, 96, 64)
+                    targetBitrate >= 128 -> listOf(96, 64)
+                    else -> listOf(64)
+                }
+            } else {
+                listOf(targetBitrate)
             }
             for (fallbackRate in stepDownBitrates) {
                 addIfUnique(sameHostCandidates, buildPlexOggTranscodeUrl(track, maxBitrate = fallbackRate, audioCodec = "opus", sessionScope = "cand"))
             }
-            val vorbisFallbackRate = stepDownBitrates.firstOrNull() ?: 128
+            val vorbisFallbackRate = stepDownBitrates.firstOrNull() ?: targetBitrate
             addIfUnique(sameHostCandidates, buildPlexOggTranscodeUrl(track, maxBitrate = vorbisFallbackRate, audioCodec = "vorbis", sessionScope = "cand"))
             addIfUnique(sameHostCandidates, buildUniversalTranscodeUrl(track, maxBitrate = vorbisFallbackRate.coerceAtLeast(128), directStream = 0, sessionScope = "cand"))
             addIfUnique(sameHostCandidates, buildUniversalTranscodeUrl(track, maxBitrate = 320, directStream = 1, sessionScope = "cand"))
             addIfUnique(sameHostCandidates, directPartsUrl)
         } else {
+            // Direct Original stream (Wi-Fi / unmetered, or Bit-Perfect, or Adaptive OFF):
+            // NEVER inject cascading reduced-bitrate transcodes!
+            // Keep Original direct playback & alternate host routes identical to Bit-Perfect.
             addIfUnique(sameHostCandidates, directPartsUrl)
             addIfUnique(sameHostCandidates, buildBitPerfectDirectUrl(track, sessionScope = "cand"))
-            addIfUnique(sameHostCandidates, buildUniversalTranscodeUrl(track, maxBitrate = 320, directStream = 1, sessionScope = "cand"))
         }
 
         // Prioritize alternate server host routes (Remote WAN -> Plex Relay -> LAN on Wi-Fi).
@@ -4621,6 +4713,7 @@ class MusicPlayerManager(private val context: Context) {
                 }
             }
             pendingResumeOnNetworkRestore = false
+            hasTrackStartedPlayback = false
             val player = getOrCreateExoPlayer()
             val bitPerfectActive = isEffectiveBitPerfectActive()
             val isAlreadyFullOffline = isPermanentlyOffline || (cachedTier == AudioQualityTier.ORIGINAL)
@@ -4628,9 +4721,10 @@ class MusicPlayerManager(private val context: Context) {
                 networkMonitor.isOnMobileData() &&
                 !isAlreadyFullOffline
             val isExplicitFallbackTranscode = isFallback && resolvedBaseUrl.contains("/music/:/transcode/", ignoreCase = true)
+            val resolvedTargetTier = if (ioTrack != null) resolveTargetTierForTrack(ioTrack) else AudioQualityTier.ORIGINAL
             val wantsDirectOriginalStream = !isExplicitFallbackTranscode &&
                 !shouldTranscodeOnMobileData &&
-                (bitPerfectActive || _playbackState.value.effectiveAudioBitrateKbps == 0)
+                (bitPerfectActive || resolvedTargetTier.isOriginal)
             // Check local library index first so we avoid network roundtrips if /library/parts/ is already known
             val localDirectUrl = if (ioTrack != null && ioTrack.streamUrl.contains("/library/parts/")) {
                 sanitizeStreamUrl(rewriteWithActiveServer(ioTrack.streamUrl.trim()))
@@ -5789,6 +5883,11 @@ class MusicPlayerManager(private val context: Context) {
                     val nowRealtime = android.os.SystemClock.elapsedRealtime()
                     val recentlySought = lastManualSeekPositionMs >= 0L || (nowRealtime - lastManualSeekRealtimeMs) < 5_000L
                     if (currentTrack != null &&
+                        currentSettings.adaptiveAudioStreamingEnabled &&
+                        hasTrackStartedPlayback &&
+                        !isTransitioningMediaItem &&
+                        elapsedSinceTrackLoad >= AdaptiveAbrLadderController.MIN_POSITION_MS_FOR_DOWNGRADE &&
+                        pos >= AdaptiveAbrLadderController.MIN_POSITION_MS_FOR_DOWNGRADE &&
                         !recentlySought &&
                         !seamlessAbrCoordinator.isHandoffInProgress &&
                         (nowRealtime - lastAbrEvaluationRealtimeMs) >= 2_000L

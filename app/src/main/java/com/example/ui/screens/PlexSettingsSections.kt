@@ -1573,9 +1573,9 @@ internal fun SettingsSoundAndPlaybackSection(
                     iconColor = PlexGold,
                     title = "Lossless Audio",
                     subtitle = if (playbackSettings.bitPerfectStreamingEnabled) {
-                        "Always stream original studio quality on unmetered networks"
+                        "Direct bit-perfect playback with all EQ & effects bypassed"
                     } else {
-                        "Off — Allow adaptive streaming based on network speed"
+                        "Off — Direct original stream on Wi-Fi; allows Zune Effect, Vinyl & EQ"
                     },
                     checked = playbackSettings.bitPerfectStreamingEnabled,
                     onCheckedChange = { enabled ->
@@ -1588,14 +1588,18 @@ internal fun SettingsSoundAndPlaybackSection(
 
                 AppleDivider()
 
-                // Row 3b: Adaptive Network Audio Quality (hidden when forced Lossless is ON)
+                // Row 3b: Adaptive Server-Side Transcoding (hidden when forced Lossless is ON)
                 AnimatedVisibility(visible = !playbackSettings.bitPerfectStreamingEnabled) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         AppleToggleRow(
                             icon = Icons.Default.CloudSync,
                             iconColor = ZuneCyan,
-                            title = "Adaptive Network Audio Quality",
-                            subtitle = "Automatically transcode to Ogg only when bandwidth is slow",
+                            title = "Adaptive Server-Side Transcoding",
+                            subtitle = if (playbackSettings.adaptiveAudioStreamingEnabled) {
+                                "Ask Plex server to transcode to Ogg only when bandwidth is severely congested"
+                            } else {
+                                "Off — Always stream original quality directly from server with no automatic bitrate switching"
+                            },
                             checked = playbackSettings.adaptiveAudioStreamingEnabled,
                             onCheckedChange = { enabled ->
                                 onUpdatePlaybackSettings?.invoke(
@@ -1614,9 +1618,9 @@ internal fun SettingsSoundAndPlaybackSection(
                     iconColor = ZuneGreen,
                     title = "Automatic Server-Side Transcoding on Mobile Data",
                     subtitle = if (playbackSettings.alwaysTranscodeOnMobileData) {
-                        "Transcode non-offline tracks server-side to ${playbackSettings.mobileDataMaxBitrateKbps} kbps Ogg on mobile data for consistent playback without excessive data usage"
+                        "Plex server transcodes non-offline tracks to ${playbackSettings.mobileDataMaxBitrateKbps} kbps Ogg on mobile data (original quality on Wi-Fi)"
                     } else {
-                        "Off — Stream full un-transcoded quality even over mobile data"
+                        "Off — Stream full original quality directly from server on Wi-Fi and mobile data"
                     },
                     checked = playbackSettings.alwaysTranscodeOnMobileData,
                     onCheckedChange = { enabled ->

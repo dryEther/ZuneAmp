@@ -548,4 +548,144 @@ class AdaptiveQualityEngineTest {
             )
         )
     }
+
+    @Test
+    fun uncachedWifiStartupBufferingNeverTriggersTranscodeDowngrades() {
+        var nowMs = 10_000L
+        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
+        controller.onTrackChanged("rk_uncached_random")
+
+        val freshWifi = NetworkStabilitySnapshot(
+            transportType = NetworkType.WIFI,
+            isConnected = true,
+            isMetered = false,
+            sustainedThroughputKbps = 15_000,
+            stabilityScore = 0.90f,
+            hasMeasuredSamples = false
+        )
+
+        // Simulate tapping an uncached random track on Wi-Fi with Bit-Perfect OFF:
+        // ExoPlayer is in STATE_BUFFERING with 0ms buffered at pos=0..4s while opening the FLAC stream.
+        for (posMs in listOf(0L, 1_500L, 4_000L, 7_500L)) {
+            nowMs += 2_000L
+            val decision = controller.evaluateMidSongTransition(
+                activeTier = AudioQualityTier.ORIGINAL,
+                isPlayingFromLocalCache = false,
+                isOfflineDownloaded = false,
+                positionMs = posMs,
+                durationMs = 240_000L,
+                bufferedAheadMs = 0L,
+                snapshot = freshWifi,
+                sourceBitrateKbps = 950,
+                isLosslessSource = true,
+                alwaysTranscodeOnMobileData = false,
+                mobileDataMaxBitrateKbps = 128,
+                adaptiveStreamingEnabled = true,
+                bitPerfectActive = false,
+                isCurrentlyBuffering = true
+            )
+            assertEquals(
+                "Initial buffering of uncached Wi-Fi song at pos=${posMs}ms must NEVER downgrade",
+                AbrSwitchDecision.Hold,
+                decision
+            )
+        }
+    }
+
+    @Test
+    fun serverSideTranscodingPolicyLocksExactRateWithoutMidSongCycling() {
+        var nowMs = 10_000L
+        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
+        controller.onTrackChanged("rk_server_policy")
+
+        val cellular = NetworkStabilitySnapshot(
+            transportType = NetworkType.CELLULAR,
+            isConnected = true,
+            isMetered = true,
+            sustainedThroughputKbps = 400,
+            stabilityScore = 0.40f,
+            signalLevel = 1,
+            isSurvivalModeActive = true,
+            hasMeasuredSamples = true
+        )
+
+        // Adaptive OFF + Server-Side Mobile Transcode ON @ 192 kbps -> locks cleanly to HIGH_192, never cycles rates!
+        val mobileTier = controller.resolveInitialTierForNewTrack(
+            snapshot = cellular,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = true,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = false,
+            bitPerfectActive = false,
+            isAvailableOffline = false
+        )
+        assertEquals(AudioQualityTier.HIGH_192, mobileTier)
+
+        val midSongDecision = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.HIGH_192,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 30_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 1_000L,
+            snapshot = cellular,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = true,
+            mobileDataMaxBitrateKbps = 192,
+            adaptiveStreamingEnabled = false,
+            bitPerfectActive = false,
+            isCurrentlyBuffering = true
+        )
+        assertEquals(
+            "When adaptive rate switching is OFF, server-side transcoding must never cycle rates mid-song",
+            AbrSwitchDecision.Hold,
+            midSongDecision
+        )
+    }
+
+    @Test
+    fun wifiNeverCascadesMultipleMidSongTranscodeDowngradesOnSameTrack() {
+        var nowMs = 10_000L
+        val controller = AdaptiveAbrLadderController(clockMs = { nowMs })
+        controller.onTrackChanged("rk_single_step_wifi")
+
+        val slowWifi = NetworkStabilitySnapshot(
+            transportType = NetworkType.WIFI,
+            isConnected = true,
+            isMetered = false,
+            sustainedThroughputKbps = 350,
+            stabilityScore = 0.65f,
+            recentRebufferCount = 1,
+            hasMeasuredSamples = true
+        )
+
+        // Commit one downgrade on this track
+        controller.onSwitchCommitted(AudioQualityTier.HIGH_192, slowWifi)
+
+        // Even well after cooldown with buffering active, unmetered Wi-Fi must NOT keep stepping down again
+        nowMs += 30_000L
+        val secondAttempt = controller.evaluateMidSongTransition(
+            activeTier = AudioQualityTier.HIGH_192,
+            isPlayingFromLocalCache = false,
+            isOfflineDownloaded = false,
+            positionMs = 55_000L,
+            durationMs = 240_000L,
+            bufferedAheadMs = 1_500L,
+            snapshot = slowWifi,
+            sourceBitrateKbps = 950,
+            isLosslessSource = true,
+            alwaysTranscodeOnMobileData = false,
+            mobileDataMaxBitrateKbps = 128,
+            adaptiveStreamingEnabled = true,
+            bitPerfectActive = false,
+            isCurrentlyBuffering = true
+        )
+        assertEquals(
+            "Wi-Fi must never cycle through multiple transcode rates on the same track",
+            AbrSwitchDecision.Hold,
+            secondAttempt
+        )
+    }
 }
